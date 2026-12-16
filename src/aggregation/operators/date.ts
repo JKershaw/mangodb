@@ -4,6 +4,30 @@
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
+import { MongoServerError } from '../../errors.ts';
+import { isValidTimeUnit } from '../date-utils.ts';
+import { renderValue } from './string.ts';
+
+/**
+ * Convert an evaluated value to a Date the way the date operators do:
+ * null/missing stay null, an ObjectId yields its timestamp, and any other
+ * non-date fails.
+ */
+function toDateOrNull(value: unknown): Date | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (typeof (value as { getTimestamp?: unknown }).getTimestamp === 'function') {
+    return (value as { getTimestamp: () => Date }).getTimestamp();
+  }
+  throw new MongoServerError(
+    `can't convert from BSON type ${getBSONTypeName(value)} to Date`,
+    16006
+  );
+}
 
 /**
  * Helper to extract and validate a date value for date operators.
@@ -15,15 +39,10 @@ function extractDateValue(
   operatorName: string,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const value = evaluate(args, doc, vars);
+  const value = toDateOrNull(evaluate(args, doc, vars));
 
-  if (value === null || value === undefined) {
+  if (value === null) {
     return null;
-  }
-
-  if (!(value instanceof Date)) {
-    const typeName = getBSONTypeName(value);
-    throw new Error(`${operatorName} requires a date, found: ${typeName}`);
   }
 
   if (isNaN(value.getTime())) {
@@ -153,16 +172,50 @@ function formatDate(date: Date, format: string): string {
     .replace(/%V/g, pad2(isoWeek));
 }
 
+/** Format specifiers $dateToString accepts. */
+const DATE_FORMAT_CHARS = new Set('bBdGHjLmMSuUVwYzZ%'.split(''));
+
+function validateDateFormat(format: string): void {
+  for (let i = 0; i < format.length; i++) {
+    if (format[i] !== '%') continue;
+    if (i + 1 >= format.length) {
+      throw new MongoServerError("Unmatched '%' at end of format string", 18535);
+    }
+    const c = format[i + 1];
+    if (!DATE_FORMAT_CHARS.has(c)) {
+      throw new MongoServerError(`Invalid format character '%${c}' in format string`, 18536);
+    }
+    i++;
+  }
+}
+
 export function evalDateToString(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { date: unknown; format?: string; onNull?: unknown };
-  const dateValue = evaluate(spec.date, doc, vars);
+  const spec = args as { date: unknown; format?: unknown; onNull?: unknown };
 
-  if (dateValue === null || dateValue === undefined) {
+  let format = '%Y-%m-%dT%H:%M:%S.%LZ';
+  if (spec.format !== undefined) {
+    const formatValue = evaluate(spec.format, doc, vars);
+    if (formatValue === null || formatValue === undefined) {
+      return null;
+    }
+    if (typeof formatValue !== 'string') {
+      throw new MongoServerError(
+        `$dateToString requires that 'format' be a string, found: ${getBSONTypeName(formatValue)} with value ${renderValue(formatValue, true)}`,
+        18533
+      );
+    }
+    validateDateFormat(formatValue);
+    format = formatValue;
+  }
+
+  const rawDate = evaluate(spec.date, doc, vars);
+
+  if (rawDate === null || rawDate === undefined) {
     if (spec.onNull !== undefined) {
       const onNullValue = evaluate(spec.onNull, doc, vars);
       return onNullValue as string | null;
@@ -170,16 +223,12 @@ export function evalDateToString(
     return null;
   }
 
-  if (!(dateValue instanceof Date)) {
-    const typeName = getBSONTypeName(dateValue);
-    throw new Error(`can't convert from BSON type ${typeName} to Date`);
-  }
+  const dateValue = toDateOrNull(rawDate) as Date;
 
   if (isNaN(dateValue.getTime())) {
     throw new Error(`$dateToString requires a valid date`);
   }
 
-  const format = spec.format || '%Y-%m-%dT%H:%M:%S.%LZ';
   return formatDate(dateValue, format);
 }
 
@@ -307,34 +356,6 @@ export function evalIsoDayOfWeek(
 }
 
 /**
- * Helper to get time unit in milliseconds.
- */
-function _getTimeUnitMs(unit: string): number {
-  switch (unit) {
-    case 'year':
-      return 365 * 24 * 60 * 60 * 1000; // Approximate
-    case 'quarter':
-      return 91 * 24 * 60 * 60 * 1000; // Approximate
-    case 'month':
-      return 30 * 24 * 60 * 60 * 1000; // Approximate
-    case 'week':
-      return 7 * 24 * 60 * 60 * 1000;
-    case 'day':
-      return 24 * 60 * 60 * 1000;
-    case 'hour':
-      return 60 * 60 * 1000;
-    case 'minute':
-      return 60 * 1000;
-    case 'second':
-      return 1000;
-    case 'millisecond':
-      return 1;
-    default:
-      throw new Error(`Invalid time unit: ${unit}`);
-  }
-}
-
-/**
  * $dateAdd - Adds a specified amount to a date.
  */
 export function evalDateAdd(
@@ -343,20 +364,65 @@ export function evalDateAdd(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const spec = args as { startDate: unknown; unit: string; amount: unknown };
-  const startDate = evaluate(spec.startDate, doc, vars);
-  const amount = evaluate(spec.amount, doc, vars) as number;
+  return dateArithmetic('$dateAdd', args, doc, vars, evaluate, 1);
+}
 
-  if (startDate === null || startDate === undefined) {
+/**
+ * Validate the time unit argument of $dateAdd/$dateSubtract/$dateDiff.
+ */
+function checkTimeUnit(op: string, unit: unknown): string {
+  if (typeof unit !== 'string') {
+    throw new MongoServerError(
+      `${op} requires 'unit' to be a string, but got ${getBSONTypeName(unit)}`,
+      5439013
+    );
+  }
+  if (!isValidTimeUnit(unit)) {
+    throw new MongoServerError(
+      `${op} parameter 'unit' value parsing failed :: caused by :: unknown time unit value: ${unit}`,
+      9
+    );
+  }
+  return unit;
+}
+
+function dateArithmetic(
+  op: string,
+  args: unknown,
+  doc: Document,
+  vars: VariableContext | undefined,
+  evaluate: EvaluateExpressionFn,
+  sign: 1 | -1
+): Date | null {
+  const spec = args as { startDate: unknown; unit: unknown; amount: unknown };
+  const startValue = evaluate(spec.startDate, doc, vars);
+  const unitValue = evaluate(spec.unit, doc, vars);
+  const amountValue = evaluate(spec.amount, doc, vars);
+
+  if (
+    startValue === null ||
+    startValue === undefined ||
+    unitValue === null ||
+    unitValue === undefined ||
+    amountValue === null ||
+    amountValue === undefined
+  ) {
     return null;
   }
 
-  if (!(startDate instanceof Date)) {
-    const typeName = getBSONTypeName(startDate);
-    throw new Error(`$dateAdd requires a date, found: ${typeName}`);
+  const unit = checkTimeUnit(op, unitValue);
+
+  let startDate: Date;
+  try {
+    startDate = toDateOrNull(startValue) as Date;
+  } catch {
+    throw new MongoServerError(`${op} requires startDate to be convertible to a date`, 5166403);
   }
 
-  const unit = spec.unit.toLowerCase();
+  if (typeof amountValue !== 'number' || !Number.isInteger(amountValue)) {
+    throw new MongoServerError(`${op} expects integer amount of time units`, 5166405);
+  }
+  const amount = amountValue * sign;
   const date = new Date(startDate.getTime());
 
   switch (unit) {
@@ -387,8 +453,6 @@ export function evalDateAdd(
     case 'millisecond':
       date.setUTCMilliseconds(date.getUTCMilliseconds() + amount);
       break;
-    default:
-      throw new Error(`Invalid time unit: ${unit}`);
   }
 
   return date;
@@ -403,13 +467,7 @@ export function evalDateSubtract(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const spec = args as { startDate: unknown; unit: string; amount: unknown };
-  const negatedSpec = {
-    startDate: spec.startDate,
-    unit: spec.unit,
-    amount: { $multiply: [spec.amount, -1] },
-  };
-  return evalDateAdd(negatedSpec, doc, vars, evaluate);
+  return dateArithmetic('$dateSubtract', args, doc, vars, evaluate, -1);
 }
 
 /**
@@ -421,20 +479,37 @@ export function evalDateDiff(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const spec = args as { startDate: unknown; endDate: unknown; unit: string };
-  const startDate = evaluate(spec.startDate, doc, vars);
-  const endDate = evaluate(spec.endDate, doc, vars);
+  const spec = args as { startDate: unknown; endDate: unknown; unit: unknown };
+  const startValue = evaluate(spec.startDate, doc, vars);
+  const endValue = evaluate(spec.endDate, doc, vars);
+  const unitValue = evaluate(spec.unit, doc, vars);
 
-  if (startDate === null || endDate === null) {
+  if (
+    startValue === null ||
+    startValue === undefined ||
+    endValue === null ||
+    endValue === undefined ||
+    unitValue === null ||
+    unitValue === undefined
+  ) {
     return null;
   }
 
-  if (!(startDate instanceof Date) || !(endDate instanceof Date)) {
-    throw new Error('$dateDiff requires date arguments');
-  }
+  const unit = checkTimeUnit('$dateDiff', unitValue);
+  const toDiffDate = (name: string, value: unknown): Date => {
+    try {
+      return toDateOrNull(value) as Date;
+    } catch {
+      throw new MongoServerError(
+        `$dateDiff requires '${name}' to be a date, but got ${getBSONTypeName(value)}`,
+        5166307
+      );
+    }
+  };
+  const startDate = toDiffDate('startDate', startValue);
+  const endDate = toDiffDate('endDate', endValue);
 
   const diffMs = endDate.getTime() - startDate.getTime();
-  const unit = spec.unit.toLowerCase();
 
   switch (unit) {
     case 'year':
@@ -459,10 +534,8 @@ export function evalDateDiff(
       return Math.floor(diffMs / (60 * 1000));
     case 'second':
       return Math.floor(diffMs / 1000);
-    case 'millisecond':
-      return diffMs;
     default:
-      throw new Error(`Invalid time unit: ${unit}`);
+      return diffMs;
   }
 }
 
@@ -488,43 +561,81 @@ export function evalDateFromParts(
     isoDayOfWeek?: unknown;
   };
 
-  if ('isoWeekYear' in spec) {
-    // ISO week date format
-    const isoWeekYear = evaluate(spec.isoWeekYear, doc, vars) as number;
-    const isoWeek = spec.isoWeek !== undefined ? (evaluate(spec.isoWeek, doc, vars) as number) : 1;
-    const isoDayOfWeek =
-      spec.isoDayOfWeek !== undefined ? (evaluate(spec.isoDayOfWeek, doc, vars) as number) : 1;
+  const iso = 'isoWeekYear' in spec;
+  const names = iso
+    ? (['isoWeekYear', 'isoWeek', 'isoDayOfWeek'] as const)
+    : (['year', 'month', 'day'] as const);
+  const defaults: Record<string, number> = {
+    month: 1,
+    day: 1,
+    isoWeek: 1,
+    isoDayOfWeek: 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millisecond: 0,
+  };
+  const parts: Record<string, number> = {};
+  const specRecord = spec as Record<string, unknown>;
+  for (const name of [...names, 'hour', 'minute', 'second', 'millisecond']) {
+    if (specRecord[name] === undefined && name in defaults) {
+      parts[name] = defaults[name];
+      continue;
+    }
+    const value = evaluate(specRecord[name], doc, vars);
+    if (value === null || value === undefined) {
+      return null;
+    }
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new MongoServerError(
+        `'${name}' must evaluate to an integer, found ${getBSONTypeName(value)} with value ${renderValue(value, true)}`,
+        40515
+      );
+    }
+    parts[name] = value;
+  }
+  for (const name of Object.keys(parts)) {
+    const value = parts[name];
+    if (name === 'year' || name === 'isoWeekYear') {
+      if (value < 1 || value > 9999) {
+        throw new MongoServerError(
+          `'${name}' must evaluate to an integer in the range 1 to 9999, found ${value}`,
+          name === 'year' ? 40523 : 31095
+        );
+      }
+    } else if (value < -32768 || value > 32767) {
+      throw new MongoServerError(
+        `'${name}' must evaluate to a value in the range [-32768, 32767]; value ${value} is not in range`,
+        31034
+      );
+    }
+  }
 
-    if (isoWeekYear === null) return null;
-
+  if (iso) {
     // Find Jan 4 of the ISO week year (always in week 1)
-    const jan4 = new Date(Date.UTC(isoWeekYear, 0, 4));
+    const jan4 = new Date(Date.UTC(parts.isoWeekYear, 0, 4));
     const jan4DayOfWeek = jan4.getUTCDay() || 7;
     const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
 
-    // Add weeks and days
-    const targetDate = new Date(
+    return new Date(
       startOfISOWeek1.getTime() +
-        (isoWeek - 1) * 7 * 24 * 60 * 60 * 1000 +
-        (isoDayOfWeek - 1) * 24 * 60 * 60 * 1000
+        (parts.isoWeek - 1) * 7 * 24 * 60 * 60 * 1000 +
+        (parts.isoDayOfWeek - 1) * 24 * 60 * 60 * 1000 +
+        Date.UTC(1970, 0, 1, parts.hour, parts.minute, parts.second, parts.millisecond)
     );
-
-    return targetDate;
-  } else {
-    // Regular date format
-    const year = evaluate(spec.year, doc, vars) as number;
-    const month = spec.month !== undefined ? (evaluate(spec.month, doc, vars) as number) : 1;
-    const day = spec.day !== undefined ? (evaluate(spec.day, doc, vars) as number) : 1;
-    const hour = spec.hour !== undefined ? (evaluate(spec.hour, doc, vars) as number) : 0;
-    const minute = spec.minute !== undefined ? (evaluate(spec.minute, doc, vars) as number) : 0;
-    const second = spec.second !== undefined ? (evaluate(spec.second, doc, vars) as number) : 0;
-    const millisecond =
-      spec.millisecond !== undefined ? (evaluate(spec.millisecond, doc, vars) as number) : 0;
-
-    if (year === null) return null;
-
-    return new Date(Date.UTC(year, month - 1, day, hour, minute, second, millisecond));
   }
+
+  return new Date(
+    Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+      parts.millisecond
+    )
+  );
 }
 
 /**
@@ -537,15 +648,10 @@ export function evalDateToParts(
   evaluate: EvaluateExpressionFn
 ): Record<string, number> | null {
   const spec = args as { date: unknown; iso8601?: boolean };
-  const dateValue = evaluate(spec.date, doc, vars);
+  const dateValue = toDateOrNull(evaluate(spec.date, doc, vars));
 
-  if (dateValue === null || dateValue === undefined) {
+  if (dateValue === null) {
     return null;
-  }
-
-  if (!(dateValue instanceof Date)) {
-    const typeName = getBSONTypeName(dateValue);
-    throw new Error(`$dateToParts requires a date, found: ${typeName}`);
   }
 
   if (spec.iso8601) {
@@ -621,7 +727,10 @@ export function evalDateFromString(
     if (spec.onError !== undefined) {
       return evaluate(spec.onError, doc, vars) as Date | null;
     }
-    throw new Error('$dateFromString requires a string');
+    throw new MongoServerError(
+      `$dateFromString requires that 'dateString' be a string, found: ${getBSONTypeName(dateString)} with value ${renderValue(dateString, true)}`,
+      241
+    );
   }
 
   // Try to parse ISO format by default
@@ -631,7 +740,8 @@ export function evalDateFromString(
     if (spec.onError !== undefined) {
       return evaluate(spec.onError, doc, vars) as Date | null;
     }
-    throw new Error(`Cannot parse date from string: ${dateString}`);
+    // The server appends timelib's parse diagnostics, which are not reproduced.
+    throw new MongoServerError(`Error parsing date string '${dateString}'`, 241);
   }
 
   return date;

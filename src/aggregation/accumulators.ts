@@ -5,6 +5,7 @@ import type { Document } from '../types.ts';
 import { compareValuesForSort } from '../utils.ts';
 import { valuesEqual } from '../document-utils.ts';
 import { evaluateExpression } from './expression.ts';
+import { MongoServerError } from '../errors.ts';
 
 export interface Accumulator {
   accumulate(doc: Document): void;
@@ -306,6 +307,6 @@ export function createAccumulator(op: string, expr: unknown): Accumulator {
     case '$stdDevSamp':
       return new StdDevSampAccumulator(expr);
     default:
-      throw new Error(`unknown group operator '${op}'`);
+      throw new MongoServerError(`unknown group operator '${op}'`, 15952);
   }
 }

@@ -8,12 +8,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import {
-  createTestClient,
-  getTestModeName,
-  isMongoDBMode,
-  type TestClient,
-} from '../../test-harness.ts';
+import { createTestClient, getTestModeName, type TestClient } from '../../test-harness.ts';
 
 describe(`Sparse Index Tests (${getTestModeName()})`, () => {
   let client: TestClient;
@@ -1229,23 +1224,12 @@ describe(`Text Index Options Tests (${getTestModeName()})`, () => {
       );
     });
 
-    // MongoDB accepts non-integer weights (truncates to integer)
-    // MangoDB validates for integers - skip in MongoDB mode
-    if (!isMongoDBMode()) {
-      it('should reject non-integer weight', async () => {
-        const collection = client.db(dbName).collection('weights_float');
-
-        await assert.rejects(
-          async () => {
-            await collection.createIndex({ content: 'text' }, { weights: { content: 5.5 } });
-          },
-          (err: Error) => {
-            assert(err.message.includes('weight') || err.message.includes('integer'));
-            return true;
-          }
-        );
-      });
-    }
+    // MongoDB accepts non-integer weights
+    it('should accept non-integer weight', async () => {
+      const collection = client.db(dbName).collection('weights_float');
+      const name = await collection.createIndex({ content: 'text' }, { weights: { content: 5.5 } });
+      assert.strictEqual(name, 'content_text');
+    });
   });
 
   describe('default_language Option', () => {
@@ -1264,22 +1248,11 @@ describe(`Text Index Options Tests (${getTestModeName()})`, () => {
     });
 
     // MongoDB ignores default_language on non-text indexes (no error)
-    // MangoDB validates this - skip in MongoDB mode
-    if (!isMongoDBMode()) {
-      it('should reject default_language without text index', async () => {
-        const collection = client.db(dbName).collection('lang_no_text');
-
-        await assert.rejects(
-          async () => {
-            await collection.createIndex({ field: 1 }, { default_language: 'french' });
-          },
-          (err: Error) => {
-            assert(err.message.includes('default_language') || err.message.includes('text'));
-            return true;
-          }
-        );
-      });
-    }
+    it('should accept default_language without text index', async () => {
+      const collection = client.db(dbName).collection('lang_no_text');
+      const name = await collection.createIndex({ field: 1 }, { default_language: 'french' });
+      assert.strictEqual(name, 'field_1');
+    });
 
     it('should combine weights and default_language', async () => {
       const collection = client.db(dbName).collection('text_combined');

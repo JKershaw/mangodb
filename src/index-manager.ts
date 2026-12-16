@@ -5,13 +5,15 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getValueByPath, transformValue } from './document-utils.ts';
+import { getValueByPath, transformValue, valuesEqual } from './document-utils.ts';
 import {
+  MongoServerError,
   DuplicateKeyError,
   IndexNotFoundError,
   CannotDropIdIndexError,
   InvalidIndexOptionsError,
 } from './errors.ts';
+import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import { compareScalarValues } from './utils.ts';
@@ -50,6 +52,165 @@ export interface IndexData {
 const DEFAULT_ID_INDEX: IndexInfo = { v: 2, key: { _id: 1 }, name: '_id_' };
 
 /**
+ * Index options the driver forwards to the server, in the order it accepts
+ * them (it drops anything else; `version` is sent as `v`).
+ */
+const DRIVER_INDEX_OPTIONS = new Set([
+  'background',
+  'unique',
+  'name',
+  'partialFilterExpression',
+  'sparse',
+  'hidden',
+  'expireAfterSeconds',
+  'storageEngine',
+  'collation',
+  'version',
+  'weights',
+  'default_language',
+  'language_override',
+  'textIndexVersion',
+  '2dsphereIndexVersion',
+  'bits',
+  'min',
+  'max',
+  'bucketSize',
+  'wildcardProjection',
+]);
+
+/** Fields the server accepts in an `_id` index specification. */
+const ID_INDEX_FIELDS = new Set(['name', 'key', 'v', 'collation', 'background', 'ns']);
+
+type SpecField = [string, unknown];
+
+/**
+ * The index specification exactly as the driver sends it: the user's options
+ * in their order, then `name` (unless given) and `key`.
+ */
+function specFields(
+  keySpec: IndexKeySpec,
+  options: Record<string, unknown>,
+  name: string
+): SpecField[] {
+  const fields: SpecField[] = [];
+  for (const [field, value] of Object.entries(options)) {
+    if (!DRIVER_INDEX_OPTIONS.has(field) || value === undefined) continue;
+    fields.push([field === 'version' ? 'v' : field, value]);
+  }
+  if (!fields.some(([field]) => field === 'name')) fields.push(['name', name]);
+  fields.push(['key', keySpec]);
+  return fields;
+}
+
+/** Render specification fields as the server prints a document. */
+function renderSpec(fields: SpecField[]): string {
+  return formatBsonDocument(Object.fromEntries(fields));
+}
+
+/** A collation with the server's defaults filled in (ICU 57.1). */
+function normalizeCollation(collation: object): Record<string, unknown> {
+  return {
+    locale: undefined,
+    caseLevel: false,
+    caseFirst: 'off',
+    strength: 3,
+    numericOrdering: false,
+    alternate: 'non-ignorable',
+    maxVariable: 'punct',
+    normalization: false,
+    backwards: false,
+    ...collation,
+    version: '57.1',
+  };
+}
+
+/** The index a createIndex call asks for, as the server would store it. */
+function requestedIndex(
+  keySpec: IndexKeySpec,
+  options: CreateIndexOptions,
+  name: string
+): Record<string, unknown> {
+  const index: Record<string, unknown> = { v: 2, key: keySpec, name };
+  for (const [field, value] of Object.entries(options)) {
+    if (!DRIVER_INDEX_OPTIONS.has(field) || field === 'name' || value === undefined) continue;
+    index[field] = value;
+  }
+  if (Object.values(keySpec).includes('2dsphere')) index['2dsphereIndexVersion'] = 3;
+  return index;
+}
+
+/**
+ * An index specification in the server's normalized field order (as in
+ * index conflict and index build messages): `v`, `unique`, `hidden`, `key`,
+ * `name`, the other options, then the full collation.
+ */
+function normalizedSpec(index: Record<string, unknown> | IndexInfo): string {
+  const idx = index as Record<string, unknown>;
+  const key = idx.key as IndexKeySpec;
+  const isWildcard = Object.keys(key).some((k) => k.endsWith('$**'));
+  const fields: SpecField[] = [['v', idx.v ?? 2]];
+  if (idx.unique) fields.push(['unique', true]);
+  if (idx.hidden) fields.push(['hidden', true]);
+  fields.push(['key', key], ['name', idx.name]);
+  for (const [field, value] of Object.entries(idx)) {
+    if (['v', 'unique', 'hidden', 'key', 'name', 'collation', 'min', 'max'].includes(field)) {
+      continue;
+    }
+    if (value === undefined || value === false) continue;
+    // Wildcard indexes are stored sparse by MangoDB; the server does not show it.
+    if (field === 'sparse' && isWildcard) continue;
+    fields.push([field, value]);
+  }
+  if (idx.collation) fields.push(['collation', normalizeCollation(idx.collation as object)]);
+  return renderSpec(fields);
+}
+
+/** Options that make two indexes on the same key different indexes. */
+function sameIdentity(existing: IndexInfo, options: CreateIndexOptions): boolean {
+  return (
+    !!existing.unique === !!options.unique &&
+    !!existing.sparse === !!options.sparse &&
+    valuesEqual(existing.partialFilterExpression, options.partialFilterExpression) &&
+    valuesEqual(
+      existing.collation ? normalizeCollation(existing.collation) : undefined,
+      options.collation ? normalizeCollation(options.collation) : undefined
+    ) &&
+    valuesEqual(existing.wildcardProjection, options.wildcardProjection)
+  );
+}
+
+/** Options that may differ only if the index name differs too. */
+function sameNonIdentifying(existing: IndexInfo, options: CreateIndexOptions): boolean {
+  return (
+    existing.expireAfterSeconds === options.expireAfterSeconds &&
+    !!existing.hidden === !!options.hidden
+  );
+}
+
+/**
+ * The dotted path at which a document holds an array along `path`, or null.
+ * `{ a: [{ b: 1 }] }` has one at `a` for path `a.b`.
+ */
+function arrayAlongPath(doc: unknown, path: string): string | null {
+  const segments = path.split('.');
+  let current: unknown = doc;
+  for (let i = 0; i < segments.length; i++) {
+    if (current === null || typeof current !== 'object') return null;
+    current = (current as Record<string, unknown>)[segments[i]];
+    if (Array.isArray(current)) return segments.slice(0, i + 1).join('.');
+  }
+  return null;
+}
+
+/** The server's error for a document with an array in a hashed field. */
+function hashedArrayError(path: string): MongoServerError {
+  return new MongoServerError(
+    `Error: hashed indexes do not currently support array values. Found array at path: ${path}`,
+    16766
+  );
+}
+
+/**
  * IndexManager handles index operations for a MangoDB collection.
  * Stores index metadata in a separate JSON file and manages index creation,
  * deletion, and unique constraint validation.
@@ -58,6 +219,8 @@ export class IndexManager {
   private readonly indexFilePath: string;
   private readonly dbName: string;
   private readonly collectionName: string;
+  /** Stands in for the server's collection UUID in index build errors. */
+  private readonly collectionUUID = randomUUID();
 
   /** In-memory index data structures for query optimization */
   private indexData: Map<string, IndexData> = new Map();
@@ -590,159 +753,241 @@ export class IndexManager {
 
   /**
    * Create an index on the collection.
-   * If an index with the same key specification already exists, returns its name.
+   * Creating an index that already exists (same name, key and options) is a
+   * no-op. Specifications, conflicts with existing indexes and failures
+   * building the index over `existingDocs` raise the server's errors.
    * @param keySpec - Fields to index (e.g., { email: 1 })
    * @param options - Index options (unique, name, sparse, expireAfterSeconds, partialFilterExpression)
-   * @returns The name of the created or existing index
-   * @throws InvalidIndexOptionsError if sparse and partialFilterExpression are both specified
-   * @throws InvalidIndexOptionsError if expireAfterSeconds is used on _id field
-   * @throws InvalidIndexOptionsError if expireAfterSeconds is out of valid range
+   * @param existingDocs - The collection's documents, to build the index over
+   * @returns The name of the index
+   * @throws MongoServerError with the server's message and code
    */
-  async createIndex(keySpec: IndexKeySpec, options: CreateIndexOptions = {}): Promise<string> {
-    // Validate: cannot combine sparse and partialFilterExpression
-    if (options.sparse && options.partialFilterExpression) {
-      throw new InvalidIndexOptionsError("cannot mix 'partialFilterExpression' with 'sparse'");
-    }
-
-    // Validate TTL options
-    if (options.expireAfterSeconds !== undefined) {
-      // Check if it's a valid number
-      if (typeof options.expireAfterSeconds !== 'number' || isNaN(options.expireAfterSeconds)) {
-        throw new InvalidIndexOptionsError('expireAfterSeconds must be a number');
-      }
-
-      // Check range: must be between 0 and 2147483647 (max 32-bit signed integer)
-      if (options.expireAfterSeconds < 0 || options.expireAfterSeconds > 2147483647) {
-        throw new InvalidIndexOptionsError('expireAfterSeconds must be between 0 and 2147483647');
-      }
-
-      // TTL cannot be used on _id field
-      const indexFields = Object.keys(keySpec);
-      if (indexFields.length === 1 && indexFields[0] === '_id') {
-        throw new InvalidIndexOptionsError(
-          "The field 'expireAfterSeconds' is not valid for an _id index"
-        );
-      }
-
-      // TTL indexes must be single-field indexes
-      if (indexFields.length > 1) {
-        throw new InvalidIndexOptionsError(
-          'TTL indexes are single-field indexes, compound indexes do not support TTL'
-        );
-      }
-    }
-
-    // Validate hashed index restrictions
-    const hashedFields = Object.entries(keySpec).filter(([, v]) => v === 'hashed');
-    if (hashedFields.length > 0) {
-      // Cannot be unique
-      if (options.unique) {
-        throw new InvalidIndexOptionsError('hashed indexes cannot be unique');
-      }
-      // Cannot have multiple hashed fields in one index
-      if (hashedFields.length > 1) {
-        throw new InvalidIndexOptionsError('can only have one hashed index field');
-      }
-    }
-
-    // Validate wildcard index restrictions
-    const wildcardFields = Object.keys(keySpec).filter((k) => k.includes('$**'));
-    if (wildcardFields.length > 0) {
-      // Cannot be unique
-      if (options.unique) {
-        throw new InvalidIndexOptionsError('wildcard indexes cannot be unique');
-      }
-      // Cannot be compound
-      if (Object.keys(keySpec).length > 1) {
-        throw new InvalidIndexOptionsError('wildcard indexes cannot be compound');
-      }
-      // Validate wildcardProjection if provided
-      if (options.wildcardProjection) {
-        const nonIdKeys = Object.keys(options.wildcardProjection).filter((k) => k !== '_id');
-        const nonIdValues = nonIdKeys.map((k) => options.wildcardProjection![k]);
-        const hasInclusion = nonIdValues.some((v) => v === 1);
-        const hasExclusion = nonIdValues.some((v) => v === 0);
-        if (hasInclusion && hasExclusion) {
-          throw new InvalidIndexOptionsError(
-            'wildcardProjection cannot mix inclusion and exclusion'
-          );
-        }
-      }
-    }
-
-    // Validate hidden option
-    if (options.hidden === true) {
-      const isIdIndex = Object.keys(keySpec).length === 1 && '_id' in keySpec;
-      if (isIdIndex) {
-        throw new InvalidIndexOptionsError('cannot hide _id index');
-      }
-    }
-
-    // Validate text index options
-    const hasTextIndex = Object.values(keySpec).includes('text');
-
-    if (options.weights) {
-      if (!hasTextIndex) {
-        throw new InvalidIndexOptionsError('weights option requires a text index');
-      }
-      // Validate weight values
-      for (const [field, weight] of Object.entries(options.weights)) {
-        if (
-          typeof weight !== 'number' ||
-          weight < 1 ||
-          weight > 99999 ||
-          !Number.isInteger(weight)
-        ) {
-          throw new InvalidIndexOptionsError(
-            `weight for field '${field}' must be an integer between 1 and 99999`
-          );
-        }
-      }
-    }
-
-    if (options.default_language !== undefined) {
-      if (!hasTextIndex) {
-        throw new InvalidIndexOptionsError('default_language option requires a text index');
-      }
-    }
-
-    // Validate collation option
-    if (options.collation) {
-      if (hasTextIndex) {
-        throw new InvalidIndexOptionsError('text indexes do not support collation');
-      }
-      if (!options.collation.locale || options.collation.locale.trim() === '') {
-        throw new InvalidIndexOptionsError('collation locale is required');
-      }
-    }
-
-    const indexes = await this.loadIndexes();
+  async createIndex<T extends Document>(
+    keySpec: IndexKeySpec,
+    options: CreateIndexOptions = {},
+    existingDocs: T[] = []
+  ): Promise<string> {
     const indexName = options.name || this.generateIndexName(keySpec);
+    const opts = options as Record<string, unknown>;
+    const spec = specFields(keySpec, opts, indexName);
+    const specStr = renderSpec(spec);
+    const specWithV = renderSpec([...spec, ['v', 2]]);
+    const keyFields = Object.keys(keySpec);
+    const keyValues = Object.values(keySpec);
 
-    const existingBySpec = indexes.find((idx) => this.keySpecsEqual(idx.key, keySpec));
-    if (existingBySpec) {
-      return existingBySpec.name;
+    // _id index: only a handful of fields are allowed, and only {_id: 1}.
+    if (keyFields.length === 1 && keyFields[0] === '_id' && typeof keySpec._id === 'number') {
+      const invalid = spec.find(([field]) => !ID_INDEX_FIELDS.has(field));
+      if (invalid) {
+        throw new MongoServerError(
+          `The field '${invalid[0]}' is not valid for an _id index specification. Specification: ${specWithV}`,
+          197
+        );
+      }
+      if (keySpec._id !== 1) {
+        throw new MongoServerError(
+          `The field 'key' for an _id index must be {_id: 1}, but got ${formatBsonDocument(keySpec)}`,
+          2
+        );
+      }
+      // Creating the _id index again is a no-op.
+      return indexName;
     }
 
-    // Check for geo index types and validate
-    const geoFields = this.extractGeoFields(keySpec);
-    if (geoFields.length > 0) {
-      // Validate: cannot have multiple geo fields in one index
-      if (geoFields.length > 1) {
-        throw new InvalidIndexOptionsError('only one geo index type allowed per index');
+    // TTL options are checked while the command is parsed.
+    if (options.expireAfterSeconds !== undefined) {
+      const ttl = options.expireAfterSeconds as unknown;
+      const ttlError = (reason: string) =>
+        new InvalidIndexOptionsError(`. Index spec: ${specStr} :: caused by :: ${reason}`);
+      if (typeof ttl !== 'number') {
+        throw ttlError(
+          `TTL index 'expireAfterSeconds' option must be numeric, but received a type of '${bsonTypeName(ttl)}`
+        );
       }
+      if (Number.isNaN(ttl)) {
+        throw ttlError("TTL index 'expireAfterSeconds' option must not be NaN");
+      }
+      if (ttl < 0) {
+        throw ttlError("TTL index 'expireAfterSeconds' option cannot be less than 0");
+      }
+      if (ttl > 2147483647) {
+        throw ttlError(
+          "TTL index 'expireAfterSeconds' must be within the range of a 32-bit integer"
+        );
+      }
+      if (keyFields.length > 1) {
+        throw new InvalidIndexOptionsError(
+          `TTL indexes are single-field indexes, compound indexes do not support TTL. Index spec: ${specStr}`
+        );
+      }
+    }
 
-      // Validate: cannot have both 2d and 2dsphere on same field across indexes
-      const existingGeoIndexes = await this.getGeoIndexes();
-      for (const geoField of geoFields) {
-        const existingOnField = existingGeoIndexes.find((g) => g.field === geoField.field);
-        if (existingOnField && existingOnField.type !== geoField.type) {
-          throw new InvalidIndexOptionsError(
-            `can't have 2 geo indexes on the same field: already have ${existingOnField.type} index on '${geoField.field}'`
+    // Collation must name a locale.
+    if (options.collation !== undefined) {
+      const collation = options.collation as unknown as Record<string, unknown>;
+      const prefix = `failed to add collation information to index spec for index creation: ${specWithV} :: caused by :: `;
+      if (!('locale' in collation)) {
+        throw new MongoServerError(
+          `${prefix}BSON field 'collation.locale' is missing but a required field`,
+          40414,
+          'IDLFailedToParse'
+        );
+      }
+      if (typeof collation.locale !== 'string') {
+        throw new MongoServerError(
+          `${prefix}BSON field 'collation.locale' is the wrong type '${bsonTypeName(collation.locale)}', expected type 'string'`,
+          14
+        );
+      }
+      if (collation.locale === '') {
+        throw new MongoServerError(
+          `${prefix}Field 'locale' cannot be the empty string in: ${formatBsonDocument(collation)}`,
+          2
+        );
+      }
+      if (collation.locale.trim() === '') {
+        throw new MongoServerError(
+          `${prefix}Field 'locale' is invalid in: ${formatBsonDocument(collation)}`,
+          2
+        );
+      }
+    }
+
+    // "Error in specification" checks.
+    const inSpec = (rendered: string, reason: string, code = 67) =>
+      new MongoServerError(`Error in specification ${rendered} :: caused by :: ${reason}`, code);
+    const plugins = new Set(
+      keyValues
+        .map((v, i) =>
+          keyFields[i].endsWith('$**') ? 'wildcard' : typeof v === 'string' ? v : null
+        )
+        .filter((p) => p !== null)
+    );
+    if (plugins.size > 1) {
+      throw inSpec(specStr, "Can't use more than one index plugin for a single index.");
+    }
+    const isWildcard = plugins.has('wildcard');
+    const isText = plugins.has('text');
+    if (isWildcard) {
+      if (keyFields.length > 1 && '$**' in keySpec && !options.wildcardProjection) {
+        throw inSpec(
+          specStr,
+          "Compound wildcard indexes on all fields must also specify 'wildcardProjection' option"
+        );
+      }
+      if (options.wildcardProjection) {
+        let mode: 0 | 1 | undefined;
+        for (const [field, value] of Object.entries(options.wildcardProjection)) {
+          if (field === '_id') continue;
+          const v = value ? 1 : 0;
+          if (mode === undefined) {
+            mode = v;
+          } else if (v !== mode) {
+            throw inSpec(
+              specStr,
+              `Failed to parse projection: wildcardProjection :: caused by :: Cannot do ${v ? 'inclusion' : 'exclusion'} on field ${field} in ${mode ? 'inclusion' : 'exclusion'} projection`,
+              31254
+            );
+          }
+        }
+      }
+    }
+    if (options.weights !== undefined && !isText) {
+      throw inSpec(
+        specStr,
+        `Invalid index specification ${specStr}; the field 'weights' can only be specified with text indexes`
+      );
+    }
+    if (options.sparse && options.partialFilterExpression) {
+      throw inSpec(specWithV, 'cannot mix "partialFilterExpression" and "sparse" options');
+    }
+    if (isWildcard && options.unique) {
+      throw inSpec(specWithV, "Index type 'wildcard' does not support the 'unique' option");
+    }
+    if (isText && options.weights) {
+      for (const weight of Object.values(options.weights) as unknown[]) {
+        if (typeof weight !== 'number') {
+          throw inSpec(specWithV, 'weight for text index needs numeric type');
+        }
+        if (!(weight > 0 && weight < 100000)) {
+          throw inSpec(
+            specWithV,
+            `text index weight must be in the exclusive interval (0,100000) but found: ${String(Math.trunc(weight))}`
           );
         }
       }
     }
+    if (isText && options.collation) {
+      const collation = formatBsonDocument(normalizeCollation(options.collation));
+      const rest = spec.filter(([field]) => field !== 'collation');
+      throw inSpec(
+        `${renderSpec(rest).slice(0, -2)}, v: 2, collation: ${collation} }`,
+        `Index type 'text' does not support collation: ${collation}`
+      );
+    }
+
+    // Conflicts with an index that already exists.
+    const indexes = await this.loadIndexes();
+    const requested = normalizedSpec({ ...requestedIndex(keySpec, options, indexName) });
+    const sameName = indexes.find((idx) => idx.name === indexName);
+    if (sameName) {
+      const existing = normalizedSpec(sameName);
+      const keysMatch = this.keySpecsEqual(sameName.key, keySpec);
+      if (!keysMatch || !sameIdentity(sameName, options)) {
+        throw new MongoServerError(
+          `An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: ${requested}, existing index: ${existing}`,
+          86
+        );
+      }
+      if (!sameNonIdentifying(sameName, options)) {
+        throw new MongoServerError(
+          `An equivalent index already exists with the same name but different options. Requested index: ${requested}, existing index: ${existing}`,
+          85
+        );
+      }
+      return indexName;
+    }
+    for (const idx of indexes) {
+      if (this.keySpecsEqual(idx.key, keySpec) && sameIdentity(idx, options)) {
+        if (sameNonIdentifying(idx, options)) {
+          throw new MongoServerError(`Index already exists with a different name: ${idx.name}`, 85);
+        }
+        throw new MongoServerError(
+          `An equivalent index already exists with a different name and options. Requested index: ${requested}, existing index: ${normalizedSpec(idx)}`,
+          85
+        );
+      }
+    }
+
+    // Failures of the index build itself.
+    const buildFailure = (reason: string, code: number) =>
+      new MongoServerError(
+        `${this.buildFailedPrefix()}Caught exception during index builder ((None)) initialization on namespace ${this.dbName}.${this.collectionName} (${this.collectionUUID}). 1 index specs provided. First index spec: ${requested} :: caused by :: ${reason}`,
+        code
+      );
+    const hashedFields = keyFields.filter((f) => keySpec[f] === 'hashed');
+    if (hashedFields.length > 0 && options.unique) {
+      throw buildFailure(
+        'Currently hashed indexes cannot guarantee uniqueness. Use a regular index.',
+        16764
+      );
+    }
+    if (hashedFields.length > 1) {
+      throw buildFailure(
+        `A maximum of one index field is allowed to be hashed but found ${hashedFields.length} for 'key' ${formatBsonDocument(keySpec)}`,
+        31303
+      );
+    }
+    const twoDFields = keyFields.filter((f) => keySpec[f] === '2d');
+    if (twoDFields.length > 1) {
+      throw buildFailure("can't have 2 geo fields", 16800);
+    }
+    if (twoDFields.length === 1 && keySpec[keyFields[0]] !== '2d') {
+      throw buildFailure('2d has to be first in index', 16801);
+    }
+
+    const geoFields = this.extractGeoFields(keySpec);
+    const wildcardFields = keyFields.filter((k) => k.includes('$**'));
 
     const newIndex: IndexInfo = {
       v: 2,
@@ -809,6 +1054,9 @@ export class IndexManager {
       }
     }
 
+    // Build the index over the existing documents.
+    this.checkIndexBuild(newIndex, existingDocs);
+
     indexes.push(newIndex);
     await this.saveIndexes(indexes);
 
@@ -845,14 +1093,7 @@ export class IndexManager {
   async dropIndex(indexNameOrSpec: string | IndexKeySpec): Promise<void> {
     const indexes = await this.loadIndexes();
 
-    let indexName: string;
-    if (typeof indexNameOrSpec === 'string') {
-      indexName = indexNameOrSpec;
-    } else {
-      indexName = this.generateIndexName(indexNameOrSpec);
-    }
-
-    if (indexName === '_id_') {
+    if (indexNameOrSpec === '_id_') {
       throw new CannotDropIdIndexError();
     }
 
@@ -860,9 +1101,13 @@ export class IndexManager {
       throw new CannotDropIdIndexError();
     }
 
-    const indexIdx = indexes.findIndex((idx) => idx.name === indexName);
+    // By name, or by key specification (whatever the index is called).
+    const indexIdx =
+      typeof indexNameOrSpec === 'string'
+        ? indexes.findIndex((idx) => idx.name === indexNameOrSpec)
+        : indexes.findIndex((idx) => this.keySpecsEqual(idx.key, indexNameOrSpec));
     if (indexIdx === -1) {
-      throw new IndexNotFoundError(indexName);
+      throw new IndexNotFoundError(indexNameOrSpec);
     }
 
     indexes.splice(indexIdx, 1);
@@ -919,9 +1164,11 @@ export class IndexManager {
    * @returns A string representation of the hashed value
    * @throws Error if value is an array (hashed indexes don't support arrays)
    */
-  private hashValue(value: unknown): string {
+  private hashValue(value: unknown, field: string): string {
     if (Array.isArray(value)) {
-      throw new Error('hashed indexes do not support array values');
+      // Unreachable for documents written through MangoDB (writes are
+      // rejected by checkUniqueConstraints); kept for older data files.
+      throw hashedArrayError(field);
     }
 
     // Truncate floating-point to integer (MongoDB behavior)
@@ -955,7 +1202,7 @@ export class IndexManager {
 
       if (direction === 'hashed') {
         // For hashed indexes, hash the value (arrays will throw)
-        result[field] = this.hashValue(normalizedValue);
+        result[field] = this.hashValue(normalizedValue, field);
       } else {
         result[field] = normalizedValue;
       }
@@ -992,95 +1239,178 @@ export class IndexManager {
   }
 
   /**
-   * Check unique constraints for documents being inserted or updated.
-   * Validates that no unique index constraints would be violated by the operation.
-   * Handles sparse indexes (skip if all indexed fields missing) and partial indexes
-   * (only enforce uniqueness for documents matching the filter).
+   * Check the documents being inserted or updated against the collection's
+   * indexes: no array in a hashed field, no duplicate key in a unique index
+   * (the _id index is always unique). Handles sparse indexes (skip if all
+   * indexed fields missing) and partial indexes (only enforce uniqueness for
+   * documents matching the filter).
    * @param docs - Documents to be inserted or updated
    * @param existingDocs - All existing documents in the collection
    * @param excludeIds - Document IDs to exclude from constraint checking (for updates)
    * @throws DuplicateKeyError if a unique constraint would be violated
+   * @throws MongoServerError (16766) for an array in a hashed field
    */
   async checkUniqueConstraints<T extends Document>(
     docs: T[],
     existingDocs: T[],
     excludeIds: Set<string> = new Set()
   ): Promise<void> {
+    const errors = await this.collectWriteErrors(docs, existingDocs, excludeIds, true);
+    if (errors.length > 0) throw errors[0].error;
+  }
+
+  /**
+   * Like {@link checkUniqueConstraints}, but reports which documents fail:
+   * each document is checked against the existing ones and the documents
+   * before it that passed (as a bulk insert would apply them).
+   * @param stopAtFirst - Stop at the first failure (an ordered write)
+   * @returns The failures, by position in `docs`
+   */
+  async collectWriteErrors<T extends Document>(
+    docs: T[],
+    existingDocs: T[],
+    excludeIds: Set<string> = new Set(),
+    stopAtFirst = false
+  ): Promise<Array<{ index: number; error: MongoServerError }>> {
     const indexes = await this.loadIndexes();
-    const uniqueIndexes = indexes.filter((idx) => idx.unique);
+    const hashedFields = indexes.flatMap((idx) =>
+      Object.entries(idx.key)
+        .filter(([, type]) => type === 'hashed')
+        .map(([field]) => field)
+    );
+    // The _id index is always unique.
+    const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
 
-    if (uniqueIndexes.length === 0) {
-      return;
-    }
-
-    const existingValues = new Map<string, Map<string, T>>();
-    for (const idx of uniqueIndexes) {
-      const valueMap = new Map<string, T>();
-      const indexFields = Object.keys(idx.key);
-      const isSparse = idx.sparse === true;
-      const partialFilter = idx.partialFilterExpression;
-
-      for (const doc of existingDocs) {
-        const docId = (doc as { _id?: unknown })._id;
-        if (docId !== undefined) {
-          const idStr =
-            typeof (docId as { toHexString?: () => string }).toHexString === 'function'
-              ? (docId as { toHexString(): string }).toHexString()
-              : String(docId);
-          if (excludeIds.has(idStr)) {
-            continue;
-          }
-        }
-
-        // For sparse indexes: skip if ALL indexed fields are missing
-        if (isSparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) {
-          continue;
-        }
-
-        // For partial indexes: skip if document doesn't match the filter
-        if (partialFilter && !this.matchesPartialFilter(doc, partialFilter)) {
-          continue;
-        }
-
-        const keyValue = this.extractKeyValue(doc, idx.key);
-        const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
-        valueMap.set(keyStr, doc);
+    /** The index key of a document, or null if the index skips it. */
+    const keyFor = (
+      doc: T,
+      idx: IndexInfo
+    ): { keyStr: string; keyValue: Record<string, unknown> } | null => {
+      if (idx.sparse === true && !this.shouldIncludeInSparseIndex(doc, Object.keys(idx.key))) {
+        return null;
       }
-      existingValues.set(idx.name, valueMap);
+      if (
+        idx.partialFilterExpression &&
+        !this.matchesPartialFilter(doc, idx.partialFilterExpression)
+      ) {
+        return null;
+      }
+      const keyValue = this.extractKeyValue(doc, idx.key);
+      return { keyStr: JSON.stringify(transformValue(keyValue, 'serialize')), keyValue };
+    };
+
+    const existingValues = new Map<string, Set<string>>();
+    if (docs.length > 0) {
+      for (const idx of uniqueIndexes) {
+        const keys = new Set<string>();
+        for (const doc of existingDocs) {
+          const docId = (doc as { _id?: unknown })._id;
+          if (docId !== undefined && excludeIds.size > 0) {
+            const idStr =
+              typeof (docId as { toHexString?: () => string }).toHexString === 'function'
+                ? (docId as { toHexString(): string }).toHexString()
+                : String(docId);
+            if (excludeIds.has(idStr)) {
+              continue;
+            }
+          }
+          const key = keyFor(doc, idx);
+          if (key) keys.add(key.keyStr);
+        }
+        existingValues.set(idx.name, keys);
+      }
     }
 
-    for (const doc of docs) {
+    const errors: Array<{ index: number; error: MongoServerError }> = [];
+    docLoop: for (let i = 0; i < docs.length; i++) {
+      const doc = docs[i];
+      for (const field of hashedFields) {
+        const arrayPath = arrayAlongPath(doc, field);
+        if (arrayPath !== null) {
+          errors.push({ index: i, error: hashedArrayError(arrayPath) });
+          if (stopAtFirst) break docLoop;
+          continue docLoop;
+        }
+      }
+      const added: Array<[Set<string>, string]> = [];
       for (const idx of uniqueIndexes) {
-        const indexFields = Object.keys(idx.key);
-        const isSparse = idx.sparse === true;
-        const partialFilter = idx.partialFilterExpression;
-
-        // For sparse indexes: skip if ALL indexed fields are missing
-        if (isSparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) {
-          continue;
+        const key = keyFor(doc, idx);
+        if (!key) continue;
+        const keys = existingValues.get(idx.name)!;
+        if (keys.has(key.keyStr)) {
+          errors.push({
+            index: i,
+            error: new DuplicateKeyError(
+              this.dbName,
+              this.collectionName,
+              idx.name,
+              idx.key,
+              key.keyValue
+            ),
+          });
+          // This document is not written: take back the keys it added.
+          for (const [set, keyStr] of added) set.delete(keyStr);
+          if (stopAtFirst) break docLoop;
+          continue docLoop;
         }
+        keys.add(key.keyStr);
+        added.push([keys, key.keyStr]);
+      }
+    }
+    return errors;
+  }
 
-        // For partial indexes: skip if document doesn't match the filter
-        if (partialFilter && !this.matchesPartialFilter(doc, partialFilter)) {
-          continue;
-        }
+  /** "Index build failed: <uuid>: Collection <ns> ( <uuid> ) :: caused by :: " */
+  private buildFailedPrefix(): string {
+    return `Index build failed: ${randomUUID()}: Collection ${this.dbName}.${this.collectionName} ( ${this.collectionUUID} ) :: caused by :: `;
+  }
 
-        const keyValue = this.extractKeyValue(doc, idx.key);
-        const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
-        const valueMap = existingValues.get(idx.name)!;
-
-        if (valueMap.has(keyStr)) {
-          throw new DuplicateKeyError(
-            this.dbName,
-            this.collectionName,
-            idx.name,
-            idx.key,
-            keyValue
+  /**
+   * Build a new index over the existing documents the way the server does,
+   * failing on arrays in a hashed field and on duplicates for a unique index.
+   */
+  private checkIndexBuild<T extends Document>(index: IndexInfo, docs: T[]): void {
+    for (const [field, type] of Object.entries(index.key)) {
+      if (type !== 'hashed') continue;
+      for (const doc of docs) {
+        const arrayPath = arrayAlongPath(doc, field);
+        if (arrayPath !== null) {
+          const inner = hashedArrayError(arrayPath);
+          throw new MongoServerError(
+            `${this.buildFailedPrefix()}collection scan stopped. totalRecords: 0; durationMillis: 0ms; phase: collection scan; collectionScanPosition: (None); readSource: kNoTimestamp :: caused by :: ${inner.message}`,
+            16766
           );
         }
-
-        valueMap.set(keyStr, doc);
       }
+    }
+    if (!index.unique) return;
+    const seen = new Set<string>();
+    const indexFields = Object.keys(index.key);
+    for (const doc of docs) {
+      if (index.sparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) continue;
+      if (
+        index.partialFilterExpression &&
+        !this.matchesPartialFilter(doc, index.partialFilterExpression)
+      ) {
+        continue;
+      }
+      const keyValue = this.extractKeyValue(doc, index.key);
+      const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
+      if (seen.has(keyStr)) {
+        const error = new DuplicateKeyError(
+          this.dbName,
+          this.collectionName,
+          index.name,
+          index.key,
+          keyValue
+        );
+        const message = this.buildFailedPrefix() + error.message;
+        error.message = message;
+        error.errmsg = message;
+        error.errorResponse = { ...error.errorResponse, errmsg: message };
+        throw error;
+      }
+      seen.add(keyStr);
     }
   }
 

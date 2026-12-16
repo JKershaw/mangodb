@@ -3,6 +3,7 @@
  */
 
 import type { IndexKeySpec } from './types.ts';
+import { formatBsonDocument } from './bson-format.ts';
 
 /**
  * MongoDB error codes used by MangoDB error classes.
@@ -17,7 +18,7 @@ export const MONGO_ERROR_CODES = {
   INVALID_NAMESPACE: 73,
   CANNOT_DROP_ID_INDEX: 72,
   DUPLICATE_KEY: 11000,
-  BAD_VALUE: 17007,
+  BAD_VALUE: 2,
 } as const;
 
 /**
@@ -61,14 +62,16 @@ const CODE_NAMES: Record<number, string> = {
   96: 'OperationFailed',
   121: 'DocumentValidationFailure',
   166: 'CommandNotSupportedOnView',
+  168: 'InvalidPipelineOperator',
   197: 'InvalidIndexSpecificationOption',
   211: 'KeyNotFound',
   224: 'QueryFeatureNotAllowed',
   241: 'ConversionFailure',
   291: 'NoQueryExecutionPlans',
-  5107201: 'Location5107201',
   11000: 'DuplicateKey',
-  17007: 'Location17007',
+  13113: 'MergeStageNoMatchingDocument',
+  40414: 'IDLFailedToParse',
+  40415: 'IDLUnknownField',
 };
 
 /**
@@ -153,11 +156,10 @@ export class DuplicateKeyError extends MongoServerError {
     keyPattern: IndexKeySpec,
     keyValue: Record<string, unknown>
   ) {
-    const keyStr = Object.entries(keyValue)
-      .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
-      .join(', ');
+    // The key is printed the way the server prints BSON: `{ a: "x" }`,
+    // `{ _id: ObjectId('...') }`, `{ d: new Date(1704164645678) }`.
     super(
-      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: { ${keyStr} }`,
+      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatBsonDocument(keyValue)}`,
       MONGO_ERROR_CODES.DUPLICATE_KEY
     );
     this.keyPattern = keyPattern;
@@ -187,11 +189,16 @@ export class IndexNotFoundError extends MongoServerError {
   /**
    * Create a new IndexNotFoundError.
    *
-   * @param indexName - Name of the index that was not found
+   * @param index - Name of the index that was not found, or the key
+   *   specification it was looked up by
    */
-  constructor(indexName: string) {
-    // MongoDB uses "index not found with name [indexName]"
-    super(`index not found with name [${indexName}]`, MONGO_ERROR_CODES.INDEX_NOT_FOUND);
+  constructor(index: string | IndexKeySpec) {
+    super(
+      typeof index === 'string'
+        ? `index not found with name [${index}]`
+        : `can't find index with key: ${formatBsonDocument(index)}`,
+      MONGO_ERROR_CODES.INDEX_NOT_FOUND
+    );
   }
 }
 
@@ -244,9 +251,17 @@ export class TextIndexRequiredError extends MongoServerError {
 
   /**
    * Create a new TextIndexRequiredError.
+   *
+   * @param missingNamespace - `db.collection` when the collection does not
+   *   exist; the server then names it in the message
    */
-  constructor() {
-    super('text index required for $text query', MONGO_ERROR_CODES.INDEX_NOT_FOUND);
+  constructor(missingNamespace?: string) {
+    super(
+      missingNamespace === undefined
+        ? 'text index required for $text query'
+        : `text index required for $text query (no such collection '${missingNamespace}')`,
+      MONGO_ERROR_CODES.INDEX_NOT_FOUND
+    );
   }
 }
 
@@ -299,17 +314,28 @@ export class InvalidIndexOptionsError extends MongoServerError {
  * ```
  */
 export class BadHintError extends MongoServerError {
-  /** MongoDB error code for bad hint */
-  declare readonly code: typeof MONGO_ERROR_CODES.BAD_VALUE;
+  /** The server reports a bad hint as BadValue (2). */
+  declare readonly code: 2;
+
+  /** The hint that was specified (index name or key pattern). */
+  readonly hint: string | Record<string, unknown>;
 
   /**
    * Create a new BadHintError.
    *
+   * The server's message does not name the hint; it dumps the planner's view
+   * of the query instead (`Tree:` is the parsed filter, `$and` for `{}`).
+   *
    * @param hint - The hint that was specified (index name or key pattern)
+   * @param ns - `db.collection` the query ran against
+   * @param queryTree - The planner's rendering of the filter
    */
-  constructor(hint: string | Record<string, unknown>) {
-    const hintStr = typeof hint === 'string' ? hint : JSON.stringify(hint);
-    super(`planner returned error: bad hint - ${hintStr}`, MONGO_ERROR_CODES.BAD_VALUE);
+  constructor(hint: string | Record<string, unknown>, ns = '', queryTree = '$and') {
+    super(
+      `error processing query: ns=${ns}Tree: ${queryTree}\nSort: {}\nProj: {}\n planner returned error :: caused by :: hint provided does not correspond to an existing index`,
+      2
+    );
+    this.hint = hint;
   }
 }
 

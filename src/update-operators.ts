@@ -16,6 +16,8 @@ import {
   matchesPullCondition,
   matchesFilter,
 } from './query-matcher.ts';
+import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
+import { bsonTypeName, formatBsonValue } from './bson-format.ts';
 
 /**
  * Context for positional update operators.
@@ -174,7 +176,10 @@ function resolveSegments(
     if (matchedIndex === undefined) {
       // No matched index found - try to use 0 as default or skip
       // In MongoDB, using $ without a matching query is an error
-      throw new Error(`The positional operator did not find the match needed from the query.`);
+      throw new MongoServerError(
+        'The positional operator did not find the match needed from the query.',
+        2
+      );
     }
 
     const newPath = currentPath ? `${currentPath}.${matchedIndex}` : String(matchedIndex);
@@ -204,7 +209,10 @@ function resolveSegments(
     const filter = findArrayFilter(identifier, context?.arrayFilters);
 
     if (!filter) {
-      throw new Error(`No array filter found for identifier '${identifier}'`);
+      throw new MongoServerError(
+        `No array filter found for identifier '${identifier}' in path '${segments.join('.')}'`,
+        2
+      );
     }
 
     const arrayPath = currentPath || segments.slice(0, index).join('.');
@@ -279,7 +287,8 @@ function applyArrayPush(
   doc: Record<string, unknown>,
   path: string,
   value: unknown,
-  unique: boolean
+  unique: boolean,
+  docId: string
 ): void {
   const currentValue = getValueAtPath(doc, path);
   const isModifier = isPushEachModifier(value);
@@ -295,9 +304,16 @@ function applyArrayPush(
     setValueByPath(doc, path, arr);
   } else if (Array.isArray(currentValue)) {
     arr = currentValue;
+  } else if (unique) {
+    throw new MongoServerError(
+      `Cannot apply $addToSet to non-array field. Field named '${lastSegment(path)}' has non-array type ${bsonTypeName(currentValue)}`,
+      2
+    );
   } else {
-    const fieldType = currentValue === null ? 'null' : typeof currentValue;
-    throw new Error(`The field '${path}' must be an array but is of type ${fieldType}`);
+    throw new MongoServerError(
+      `The field '${path}' must be an array but is of type ${bsonTypeName(currentValue)} in document ${docId}`,
+      2
+    );
   }
 
   // Add values (with uniqueness check if needed)
@@ -317,9 +333,6 @@ function applyArrayPush(
 
   // Apply $position - insert at specific index
   if (position !== undefined) {
-    if (!Number.isInteger(position)) {
-      throw new Error('$position must be an integer');
-    }
     // Negative positions count from end
     const insertAt =
       position < 0 ? Math.max(0, arr.length + position) : Math.min(position, arr.length);
@@ -332,10 +345,7 @@ function applyArrayPush(
   // Apply $sort - sort the array after adding
   if (sortSpec !== undefined) {
     if (typeof sortSpec === 'number') {
-      // Sort array of primitives
-      if (sortSpec !== 1 && sortSpec !== -1) {
-        throw new Error('$sort must be 1 or -1 for primitive arrays');
-      }
+      // Sort array of primitives (1 or -1, checked by validateUpdateDocument)
       arr.sort((a, b) => {
         const cmp = compareValues(a, b);
         return sortSpec === 1 ? cmp : -cmp;
@@ -359,9 +369,6 @@ function applyArrayPush(
 
   // Apply $slice - limit array size
   if (sliceValue !== undefined) {
-    if (!Number.isInteger(sliceValue)) {
-      throw new Error('$slice must be an integer');
-    }
     if (sliceValue === 0) {
       // Remove all elements
       arr.length = 0;
@@ -375,6 +382,225 @@ function applyArrayPush(
       const keep = -sliceValue;
       if (arr.length > keep) {
         arr.splice(0, arr.length - keep);
+      }
+    }
+  }
+}
+
+/** The last component of a dotted path (`a.b` → `b`). */
+function lastSegment(path: string): string {
+  return path.slice(path.lastIndexOf('.') + 1);
+}
+
+/** `$inc`/`$mul` applied to a field that holds a non-number. */
+function nonNumericTarget(
+  op: '$inc' | '$mul',
+  docId: string,
+  path: string,
+  value: unknown
+): MongoServerError {
+  return new MongoServerError(
+    `Cannot apply ${op} to a value of non-numeric type. ${docId} has the field '${lastSegment(path)}' of non-numeric type ${bsonTypeName(value)}`,
+    14
+  );
+}
+
+function isPlainModifierObject(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !(value instanceof Date) &&
+    bsonTypeName(value) === 'object'
+  );
+}
+
+/** Check the `$each` modifiers of a `$push`/`$addToSet` value. */
+function validateEachModifiers(op: '$push' | '$addToSet', value: unknown): void {
+  if (!isPlainModifierObject(value) || !('$each' in value)) return;
+  if (!Array.isArray(value.$each)) {
+    if (op === '$push') {
+      throw new MongoServerError(
+        `The argument to $each in $push must be an array but it was of type: ${bsonTypeName(value.$each)}`,
+        2
+      );
+    }
+    throw new MongoServerError(
+      `The argument to $each in $addToSet must be an array but it was of type ${bsonTypeName(value.$each)}`,
+      14
+    );
+  }
+  if (op !== '$push') return;
+  if ('$position' in value && !Number.isInteger(value.$position)) {
+    throw new MongoServerError(
+      `The value for $position must be an integer value, not of type: ${bsonTypeName(value.$position)}`,
+      2
+    );
+  }
+  if ('$slice' in value && !Number.isInteger(value.$slice)) {
+    throw new MongoServerError(
+      `The value for $slice must be an integer value but was given type: ${bsonTypeName(value.$slice)}`,
+      2
+    );
+  }
+  if ('$sort' in value) {
+    const sort = value.$sort;
+    if (isPlainModifierObject(sort)) {
+      if (Object.values(sort).some((dir) => dir !== 1 && dir !== -1)) {
+        throw new MongoServerError('The sort element value must be either 1 or -1', 2);
+      }
+    } else if (sort !== 1 && sort !== -1) {
+      throw new MongoServerError('The $sort element value must be either 1 or -1', 2);
+    }
+  }
+}
+
+/** Check one `$currentDate` spec. */
+function validateCurrentDate(spec: unknown): void {
+  if (typeof spec === 'boolean') return;
+  if (!isPlainModifierObject(spec)) {
+    throw new MongoServerError(
+      `${bsonTypeName(spec)} is not valid type for $currentDate. Please use a boolean ('true') or a $type expression ({$type: 'timestamp/date'}).`,
+      2
+    );
+  }
+  for (const [key, type] of Object.entries(spec)) {
+    if (key !== '$type') {
+      throw new MongoServerError(`Unrecognized $currentDate option: ${key}`, 2);
+    }
+    if (type !== 'date' && type !== 'timestamp') {
+      throw new MongoServerError(
+        "The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {field : {$type: 'date'}}}",
+        2
+      );
+    }
+  }
+}
+
+/** Check one `$bit` spec. */
+function validateBit(spec: unknown): void {
+  if (!isPlainModifierObject(spec)) {
+    throw new MongoServerError(
+      `The $bit modifier is not compatible with a ${bsonTypeName(spec)}. You must pass in an embedded document: {$bit: {field: {and/or/xor: #}}`,
+      2
+    );
+  }
+  const ops = Object.entries(spec);
+  if (ops.length === 0) {
+    throw new MongoServerError(
+      'You must pass in at least one bitwise operation. The format is: {$bit: {field: {and/or/xor: #}}',
+      2
+    );
+  }
+  for (const [op, operand] of ops) {
+    if (op !== 'and' && op !== 'or' && op !== 'xor') {
+      throw new MongoServerError(
+        `The $bit modifier only supports 'and', 'or', and 'xor', not '${op}' which is an unknown operator: {${op}: ${formatBsonValue(operand)}}`,
+        2
+      );
+    }
+    if (typeof operand !== 'number' || !Number.isInteger(operand)) {
+      throw new MongoServerError(
+        `The $bit modifier field must be an Integer(32/64 bit); a '${bsonTypeName(operand)}' is not supported here: {${op}: ${formatBsonValue(operand)}}`,
+        2
+      );
+    }
+  }
+}
+
+/** Every `$[identifier]` in an update path must have an array filter. */
+function validateArrayFilterIdentifiers(path: string, arrayFilters?: ArrayFilter[]): void {
+  for (const segment of path.split('.')) {
+    const parsed = parsePathSegment(segment);
+    if (parsed.type === '$[identifier]') {
+      const identifier = parsed.value as string;
+      if (!findArrayFilter(identifier, arrayFilters)) {
+        throw new MongoServerError(
+          `No array filter found for identifier '${identifier}' in path '${path}'`,
+          2
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Check an update document the way the server does while parsing it, before
+ * any document is matched: these errors are raised even when nothing matches,
+ * and carry no "Plan executor error" prefix.
+ *
+ * @param update - The update operators document
+ * @param arrayFilters - The update's arrayFilters, for `$[identifier]` paths
+ * @throws MongoServerError with the server's message and code
+ */
+export function validateUpdateDocument(
+  update: UpdateOperators,
+  arrayFilters?: ArrayFilter[]
+): void {
+  for (const [op, fields] of Object.entries(update)) {
+    if (fields === null || typeof fields !== 'object') continue;
+    for (const [path, value] of Object.entries(fields as Record<string, unknown>)) {
+      validateArrayFilterIdentifiers(path, arrayFilters);
+      switch (op) {
+        case '$inc':
+        case '$mul':
+          if (typeof value !== 'number') {
+            const verb = op === '$inc' ? 'increment' : 'multiply';
+            throw new MongoServerError(
+              `Cannot ${verb} with non-numeric argument: {${path}: ${formatBsonValue(value)}}`,
+              14
+            );
+          }
+          break;
+        case '$pop':
+          if (typeof value !== 'number') {
+            throw new MongoServerError(
+              `Expected a number in: ${path}: ${formatBsonValue(value)}`,
+              9
+            );
+          }
+          if (!Number.isInteger(value)) {
+            throw new MongoServerError(
+              `Expected an integer: ${path}: ${formatBsonValue(value)}`,
+              9
+            );
+          }
+          if (value !== 1 && value !== -1) {
+            throw new MongoServerError(`$pop expects 1 or -1, found: ${formatBsonValue(value)}`, 9);
+          }
+          break;
+        case '$pullAll':
+          if (!Array.isArray(value)) {
+            throw new MongoServerError(
+              `$pullAll requires an array argument but was given a ${bsonTypeName(value)}`,
+              2
+            );
+          }
+          break;
+        case '$rename':
+          if (typeof value !== 'string') {
+            throw new MongoServerError(
+              `The 'to' field for $rename must be a string: ${path}: ${formatBsonValue(value)}`,
+              2
+            );
+          }
+          if (value === path) {
+            throw new MongoServerError(
+              `The source and target field for $rename must differ: ${path}: ${formatBsonValue(value)}`,
+              2
+            );
+          }
+          break;
+        case '$currentDate':
+          validateCurrentDate(value);
+          break;
+        case '$bit':
+          validateBit(value);
+          break;
+        case '$push':
+        case '$addToSet':
+          validateEachModifiers(op, value);
+          break;
       }
     }
   }
@@ -421,7 +647,12 @@ export function applyUpdateOperators<T extends Document>(
   update: UpdateOperators,
   context?: PositionalContext
 ): T {
+  validateUpdateDocument(update, context?.arrayFilters);
   const result = cloneDocument(doc);
+  // The server names the document by its _id in some messages: `{_id: 1}`.
+  const idValue = (doc as { _id?: unknown })._id;
+  const idPair = idValue === undefined ? '' : `_id: ${formatBsonValue(idValue)}`;
+  const docId = `{${idPair}}`;
 
   // Apply $set
   if (update.$set) {
@@ -446,14 +677,18 @@ export function applyUpdateOperators<T extends Document>(
   // Apply $inc
   if (update.$inc) {
     for (const [path, increment] of Object.entries(update.$inc)) {
-      if (typeof increment !== 'number') {
-        throw new Error(`Cannot increment with non-numeric argument: { ${path}: "${increment}" }`);
-      }
       const resolvedPaths = resolvePositionalPaths(result, path, context);
       for (const resolvedPath of resolvedPaths) {
         const currentValue = getValueAtPath(result as Record<string, unknown>, resolvedPath);
-        const numericCurrent = typeof currentValue === 'number' ? currentValue : 0;
-        setValueByPath(result as Record<string, unknown>, resolvedPath, numericCurrent + increment);
+        if (currentValue !== undefined && typeof currentValue !== 'number') {
+          throw nonNumericTarget('$inc', docId, resolvedPath, currentValue);
+        }
+        const numericCurrent = currentValue ?? 0;
+        setValueByPath(
+          result as Record<string, unknown>,
+          resolvedPath,
+          numericCurrent + (increment as number)
+        );
       }
     }
   }
@@ -461,24 +696,20 @@ export function applyUpdateOperators<T extends Document>(
   // Apply $push
   if (update.$push) {
     for (const [path, value] of Object.entries(update.$push)) {
-      applyArrayPush(result as Record<string, unknown>, path, value, false);
+      applyArrayPush(result as Record<string, unknown>, path, value, false, docId);
     }
   }
 
   // Apply $addToSet
   if (update.$addToSet) {
     for (const [path, value] of Object.entries(update.$addToSet)) {
-      applyArrayPush(result as Record<string, unknown>, path, value, true);
+      applyArrayPush(result as Record<string, unknown>, path, value, true, docId);
     }
   }
 
   // Apply $pop
   if (update.$pop) {
     for (const [path, direction] of Object.entries(update.$pop)) {
-      if (direction !== 1 && direction !== -1) {
-        throw new Error('$pop expects 1 or -1');
-      }
-
       const currentValue = getValueAtPath(result as Record<string, unknown>, path);
 
       if (currentValue === undefined) {
@@ -486,7 +717,10 @@ export function applyUpdateOperators<T extends Document>(
       }
 
       if (!Array.isArray(currentValue)) {
-        throw new Error(`Cannot apply $pop to a non-array value`);
+        throw new MongoServerError(
+          `Path '${path}' contains an element of non-array type '${bsonTypeName(currentValue)}'`,
+          14
+        );
       }
 
       if (currentValue.length > 0) {
@@ -509,7 +743,7 @@ export function applyUpdateOperators<T extends Document>(
       }
 
       if (!Array.isArray(currentValue)) {
-        throw new Error(`Cannot apply $pull to a non-array value`);
+        throw new MongoServerError('Cannot apply $pull to a non-array value', 2);
       }
 
       const filteredArray = currentValue.filter((elem) => {
@@ -545,10 +779,6 @@ export function applyUpdateOperators<T extends Document>(
   // Apply $pullAll - remove all matching values from array
   if (update.$pullAll) {
     for (const [path, valuesToRemove] of Object.entries(update.$pullAll)) {
-      if (!Array.isArray(valuesToRemove)) {
-        throw new Error(`$pullAll requires an array argument`);
-      }
-
       const currentValue = getValueAtPath(result as Record<string, unknown>, path);
 
       if (currentValue === undefined) {
@@ -556,11 +786,12 @@ export function applyUpdateOperators<T extends Document>(
       }
 
       if (!Array.isArray(currentValue)) {
-        throw new Error(`Cannot apply $pullAll to a non-array value`);
+        // The server implements $pullAll as a $pull and reports it as one.
+        throw new MongoServerError('Cannot apply $pull to a non-array value', 2);
       }
 
       const filteredArray = currentValue.filter(
-        (elem) => !valuesToRemove.some((v) => valuesEqual(elem, v))
+        (elem) => !(valuesToRemove as unknown[]).some((v) => valuesEqual(elem, v))
       );
 
       currentValue.length = 0;
@@ -607,9 +838,7 @@ export function applyUpdateOperators<T extends Document>(
         if (currentValue === undefined) {
           setValueByPath(result as Record<string, unknown>, resolvedPath, 0);
         } else if (typeof currentValue !== 'number') {
-          throw new Error(
-            `Cannot apply $mul to a value of non-numeric type. Field '${resolvedPath}' has non-numeric type ${typeof currentValue}`
-          );
+          throw nonNumericTarget('$mul', docId, resolvedPath, currentValue);
         } else {
           setValueByPath(
             result as Record<string, unknown>,
@@ -624,19 +853,12 @@ export function applyUpdateOperators<T extends Document>(
   // Apply $rename - rename fields
   if (update.$rename) {
     for (const [oldPath, newPath] of Object.entries(update.$rename)) {
-      // Validate newPath is a string
-      if (typeof newPath !== 'string') {
-        throw new Error(`The 'to' field for $rename must be a string: ${oldPath}`);
-      }
-      // MongoDB errors if source and destination are the same
-      if (oldPath === newPath) {
-        throw new Error(`The source and destination field for $rename must differ: ${oldPath}`);
-      }
+      // newPath is a string that differs from oldPath (validateUpdateDocument)
       const value = getValueAtPath(result as Record<string, unknown>, oldPath);
       if (value !== undefined) {
         // Only rename if the old field exists
         deleteValueByPath(result as Record<string, unknown>, oldPath);
-        setValueByPath(result as Record<string, unknown>, newPath, value);
+        setValueByPath(result as Record<string, unknown>, newPath as string, value);
       }
     }
   }
@@ -645,26 +867,14 @@ export function applyUpdateOperators<T extends Document>(
   if (update.$currentDate) {
     for (const [path, spec] of Object.entries(update.$currentDate)) {
       const now = new Date();
-      if (spec === true || spec === false) {
-        // MongoDB treats both true and false as "set to current date"
-        setValueByPath(result as Record<string, unknown>, path, now);
-      } else if (typeof spec === 'object' && spec !== null && '$type' in spec) {
-        const typeSpec = spec as { $type: string };
-        if (typeSpec.$type === 'date') {
-          setValueByPath(result as Record<string, unknown>, path, now);
-        } else if (typeSpec.$type === 'timestamp') {
-          // For timestamp, use numeric milliseconds
-          // (MongoDB uses a Timestamp object, but we use numeric for simplicity)
-          setValueByPath(result as Record<string, unknown>, path, now.getTime());
-        } else {
-          // Invalid $type value - MongoDB errors on this
-          throw new Error(
-            `The '$type' string field is required to be 'date' or 'timestamp': {$currentDate: {${path}: {$type: '${typeSpec.$type}'}}}`
-          );
-        }
+      // The spec was checked by validateUpdateDocument: a boolean (true and
+      // false both mean "now") or { $type: 'date' | 'timestamp' }.
+      if ((spec as { $type?: string }).$type === 'timestamp') {
+        // For timestamp, use numeric milliseconds
+        // (MongoDB uses a Timestamp object, but we use numeric for simplicity)
+        setValueByPath(result as Record<string, unknown>, path, now.getTime());
       } else {
-        // Invalid spec format (not boolean, not an object with $type)
-        throw new Error(`$currentDate: expected boolean or { $type: 'date' | 'timestamp' }`);
+        setValueByPath(result as Record<string, unknown>, path, now);
       }
     }
   }
@@ -672,10 +882,6 @@ export function applyUpdateOperators<T extends Document>(
   // Apply $bit - bitwise operations (and, or, xor)
   if (update.$bit) {
     for (const [path, operations] of Object.entries(update.$bit)) {
-      if (typeof operations !== 'object' || operations === null) {
-        throw new Error(`$bit requires an object with and/or/xor operations`);
-      }
-
       let currentValue = getValueAtPath(result as Record<string, unknown>, path);
 
       // If field doesn't exist, initialize to 0
@@ -684,32 +890,24 @@ export function applyUpdateOperators<T extends Document>(
       }
 
       if (typeof currentValue !== 'number' || !Number.isInteger(currentValue)) {
-        throw new Error(`Cannot apply $bit to a non-integer value`);
+        throw new MongoServerError(
+          `Cannot apply $bit to a value of non-integral type.${idPair} has the field ${lastSegment(path)} of non-integer type ${bsonTypeName(currentValue)}`,
+          2
+        );
       }
 
       let intValue = currentValue;
 
-      const ops = operations as Record<string, unknown>;
+      // Operands are integers (validateUpdateDocument)
+      const ops = operations as Record<string, number>;
       if ('and' in ops) {
-        const andValue = ops.and;
-        if (typeof andValue !== 'number' || !Number.isInteger(andValue)) {
-          throw new Error(`$bit and value must be an integer`);
-        }
-        intValue = intValue & andValue;
+        intValue = intValue & ops.and;
       }
       if ('or' in ops) {
-        const orValue = ops.or;
-        if (typeof orValue !== 'number' || !Number.isInteger(orValue)) {
-          throw new Error(`$bit or value must be an integer`);
-        }
-        intValue = intValue | orValue;
+        intValue = intValue | ops.or;
       }
       if ('xor' in ops) {
-        const xorValue = ops.xor;
-        if (typeof xorValue !== 'number' || !Number.isInteger(xorValue)) {
-          throw new Error(`$bit xor value must be an integer`);
-        }
-        intValue = intValue ^ xorValue;
+        intValue = intValue ^ ops.xor;
       }
 
       setValueByPath(result as Record<string, unknown>, path, intValue);
@@ -778,35 +976,38 @@ export function createDocumentFromFilter<T extends Document>(filter: Filter<T>):
 }
 
 /**
- * Validate that a replacement document doesn't contain update operators.
- *
- * Ensures that a document intended for replacement operations (like replaceOne)
- * doesn't contain any update operator fields (keys starting with '$'). In MongoDB,
- * replacement documents must be plain documents without operators, whereas update
- * documents use operators like $set, $inc, etc.
+ * Validate a replacement document the way the driver does before sending it:
+ * a replacement whose FIRST key starts with '$' is taken for an update
+ * document and rejected client-side. A '$' key further in is left to the
+ * server (see {@link checkReplacementFields}).
  *
  * @param replacement - The replacement document to validate
- * @throws Error if the document contains any keys starting with '$'
+ * @throws MongoInvalidArgumentError if the first key starts with '$'
  * @example
- * // Valid replacement document
- * validateReplacement({ name: "Alice", age: 30 })
- * // No error thrown
- *
- * @example
- * // Invalid - contains update operator
+ * validateReplacement({ name: "Alice", age: 30 }) // ok
  * validateReplacement({ $set: { name: "Alice" } })
- * // Throws: "Replacement document must not contain update operators (keys starting with '$')"
- *
- * @example
- * // Invalid - mixed content
- * validateReplacement({ name: "Alice", $inc: { count: 1 } })
- * // Throws: "Replacement document must not contain update operators (keys starting with '$')"
+ * // Throws: "Replacement document must not contain atomic operators"
  */
 export function validateReplacement<T extends Document>(replacement: T): void {
+  const keys = Object.keys(replacement);
+  if (keys.length > 0 && keys[0].startsWith('$')) {
+    throw new MongoInvalidArgumentError('Replacement document must not contain atomic operators');
+  }
+}
+
+/**
+ * The server's check of a replacement document as it replaces a matched
+ * document: no top-level field may start with '$'. (Nothing is checked when
+ * no document matches.)
+ *
+ * @throws MongoServerError DollarPrefixedFieldName (52)
+ */
+export function checkReplacementFields<T extends Document>(replacement: T): void {
   for (const key of Object.keys(replacement)) {
     if (key.startsWith('$')) {
-      throw new Error(
-        "Replacement document must not contain update operators (keys starting with '$')"
+      throw new MongoServerError(
+        `The dollar ($) prefixed field '${key}' in '${key}' is not allowed in the context of an update's replacement document. Consider using an aggregation pipeline with $replaceWith.`,
+        52
       );
     }
   }
