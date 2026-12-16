@@ -294,7 +294,7 @@ MangoDB stores data as JSON, not BSON. This affects some types:
 | `NaN` | Stored as NaN | Stored as `null` |
 | `Infinity` | Stored as Infinity | Stored as `null` |
 | `-Infinity` | Stored as -Infinity | Stored as `null` |
-| Binary data | Native BinData | Base64 string |
+| Binary data | Native BinData | `{ $binary: { base64, subType } }`, read back as `Binary` |
 | Decimal128 | Native decimal | JavaScript number |
 
 ### ObjectId Serialization
@@ -316,6 +316,19 @@ Dates are serialized as ISO strings:
 // In file:
 { "createdAt": { "$date": "2023-06-15T14:30:00.000Z" } }
 ```
+
+### Binary Serialization
+
+`Buffer`, `Uint8Array` and `Binary` values are serialized as extended JSON and read back as
+a `Binary` (as the driver returns them):
+
+```javascript
+// In file:
+{ "data": { "$binary": { "base64": "AQID", "subType": "00" } } }
+```
+
+Store file contents with `GridFSBucket` rather than in documents: collection files are
+rewritten whole on every write, while GridFS bytes are plain files beside them.
 
 ---
 

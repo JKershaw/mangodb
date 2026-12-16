@@ -33,7 +33,7 @@ jobs:
 
     services:
       mongodb:
-        image: mongo:8
+        image: mongo:8.2  # pinned: mongo 8.3 no longer errors on dropIndex of a missing index, which the suite asserts
         ports:
           - 27017:27017
         options: >-
@@ -109,7 +109,7 @@ jobs:
 
     services:
       mongodb:
-        image: mongo:8
+        image: mongo:8.2  # pinned: mongo 8.3 no longer errors on dropIndex of a missing index, which the suite asserts
         ports:
           - 27017:27017
         options: >-

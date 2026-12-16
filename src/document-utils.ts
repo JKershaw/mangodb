@@ -1,8 +1,65 @@
 /**
  * Document utilities for serialization, path access, comparison, and cloning.
  */
-import { ObjectId } from 'bson';
+import { Binary, ObjectId } from 'bson';
 import type { Document } from './types.ts';
+
+/**
+ * Check whether a value is BSON binary data: a bson `Binary`, or a
+ * `Uint8Array` (which includes Node's `Buffer`).
+ * @description The driver stores all three as BSON binData and reads them
+ * back as a `Binary`. `Binary` is detected by its `_bsontype` tag rather than
+ * `instanceof`, so a `Binary` from another copy of the bson package (such as
+ * the one bundled with the `mongodb` driver) is recognised too.
+ * @param value - The value to check
+ * @returns True if the value is binary data
+ */
+export function isBinaryValue(value: unknown): value is Binary | Uint8Array {
+  return (
+    value instanceof Uint8Array ||
+    (value !== null &&
+      typeof value === 'object' &&
+      (value as { _bsontype?: unknown })._bsontype === 'Binary')
+  );
+}
+
+/**
+ * Normalise binary data to its bytes and BSON subtype.
+ * A plain `Uint8Array`/`Buffer` is subtype 0 (generic), as in the driver.
+ */
+export function binaryParts(value: Binary | Uint8Array): { bytes: Uint8Array; subType: number } {
+  if (value instanceof Uint8Array) {
+    return { bytes: value, subType: Binary.SUBTYPE_DEFAULT };
+  }
+  // Binary.buffer can be larger than the payload; `position` is its length.
+  return { bytes: value.buffer.subarray(0, value.position), subType: value.sub_type };
+}
+
+/**
+ * Copy binary data into a new `Binary`, the type the driver returns for
+ * binData fields.
+ */
+export function toBinary(value: Binary | Uint8Array): Binary {
+  const { bytes, subType } = binaryParts(value);
+  return new Binary(Buffer.from(bytes), subType);
+}
+
+/**
+ * Type guard for serialized Binary format ({ $binary: { base64, subType } }),
+ * the MongoDB Extended JSON v2 canonical form.
+ */
+export function isSerializedBinary(
+  value: unknown
+): value is { $binary: { base64: string; subType: string } } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const inner = (value as { $binary?: unknown }).$binary;
+  return (
+    inner !== null &&
+    typeof inner === 'object' &&
+    typeof (inner as { base64?: unknown }).base64 === 'string' &&
+    typeof (inner as { subType?: unknown }).subType === 'string'
+  );
+}
 
 /**
  * Type guard for serialized ObjectId format.
@@ -47,7 +104,7 @@ export function isSerializedDate(value: unknown): value is { $date: string } {
 /**
  * Check if a value is a plain object (not null, not array, not special type).
  * @description Determines if a value is a plain JavaScript object, excluding null, arrays,
- * ObjectId instances, and Date instances.
+ * ObjectId instances, Date instances and binary data (Binary, Buffer, Uint8Array).
  * @param value - The value to check
  * @returns True if the value is a plain object, false otherwise
  * @example
@@ -62,13 +119,14 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
     typeof value === 'object' &&
     !Array.isArray(value) &&
     !(value instanceof ObjectId) &&
-    !(value instanceof Date)
+    !(value instanceof Date) &&
+    !isBinaryValue(value)
   );
 }
 
 /**
  * Transform a single value for serialization or deserialization.
- * @description Recursively transforms a value between MongoDB types (ObjectId, Date) and their
+ * @description Recursively transforms a value between MongoDB types (ObjectId, Date, binary) and their
  * JSON-serializable representations. Handles nested objects and arrays.
  * @param value - The value to transform
  * @param mode - Either "serialize" (to JSON format) or "deserialize" (from JSON format)
@@ -90,12 +148,29 @@ export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'
     if (value instanceof Date) {
       return { $date: value.toISOString() };
     }
+    // Checked before the array/plain-object branches below, which would
+    // otherwise write a Buffer's bytes as { "0": .., "1": .. }.
+    if (isBinaryValue(value)) {
+      const { bytes, subType } = binaryParts(value);
+      return {
+        $binary: {
+          base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+          subType: subType.toString(16).padStart(2, '0'),
+        },
+      };
+    }
   } else {
     if (isSerializedObjectId(value)) {
       return new ObjectId(value.$oid);
     }
     if (isSerializedDate(value)) {
       return new Date(value.$date);
+    }
+    if (isSerializedBinary(value)) {
+      return new Binary(
+        Buffer.from(value.$binary.base64, 'base64'),
+        parseInt(value.$binary.subType, 16)
+      );
     }
   }
 
@@ -135,7 +210,8 @@ export function transformDocument(
 /**
  * Serialize a document for JSON storage.
  * @description Converts a MongoDB document to a JSON-serializable format by transforming
- * ObjectIds to { $oid: string } and Dates to { $date: string }.
+ * ObjectIds to { $oid: string }, Dates to { $date: string } and binary data (Binary, Buffer,
+ * Uint8Array) to { $binary: { base64, subType } }.
  * @param doc - The document to serialize
  * @returns The serialized document with all special types converted to JSON-safe format
  * @example
@@ -150,7 +226,8 @@ export function serializeDocument<T extends Document>(doc: T): Record<string, un
 /**
  * Deserialize a document from JSON storage.
  * @description Converts a JSON-serialized document back to its original MongoDB format by
- * transforming { $oid: string } to ObjectIds and { $date: string } to Dates.
+ * transforming { $oid: string } to ObjectIds, { $date: string } to Dates and
+ * { $binary: { base64, subType } } to Binary (the type the driver returns for binData).
  * @param doc - The serialized document to deserialize
  * @returns The deserialized document with all special types restored
  * @example
@@ -373,15 +450,29 @@ function _getBSONTypeOrder(value: unknown): number {
     !Array.isArray(value) &&
     !(value instanceof Date) &&
     !(value instanceof RegExp) &&
-    !(value instanceof ObjectId)
+    !(value instanceof ObjectId) &&
+    !isBinaryValue(value)
   )
     return 4; // Object
   if (Array.isArray(value)) return 5; // Array
+  if (isBinaryValue(value)) return 6; // BinData
   if (value instanceof ObjectId) return 7; // ObjectId
   if (typeof value === 'boolean') return 8; // Boolean
   if (value instanceof Date) return 9; // Date
   if (value instanceof RegExp) return 11; // RegExp
   return 100; // Unknown types go last
+}
+
+/**
+ * Compare two binary values in MongoDB's binData order: length first, then
+ * subtype, then the bytes.
+ */
+export function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
+  const pa = binaryParts(a);
+  const pb = binaryParts(b);
+  if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
+  if (pa.subType !== pb.subType) return pa.subType - pb.subType;
+  return Buffer.compare(pa.bytes, pb.bytes);
 }
 
 export function compareValues(a: unknown, b: unknown): number {
@@ -403,6 +494,10 @@ export function compareValues(a: unknown, b: unknown): number {
 
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() - b.getTime();
+  }
+
+  if (isBinaryValue(a) && isBinaryValue(b)) {
+    return compareBinary(a, b);
   }
 
   if (typeof a === typeof b) {
@@ -444,6 +539,10 @@ export function compareValues(a: unknown, b: unknown): number {
 export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boolean {
   if (a instanceof ObjectId && b instanceof ObjectId) {
     return a.equals(b);
+  }
+
+  if (isBinaryValue(a) || isBinaryValue(b)) {
+    return isBinaryValue(a) && isBinaryValue(b) && compareBinary(a, b) === 0;
   }
 
   if (a instanceof Date && b instanceof Date) {
@@ -520,6 +619,9 @@ export function cloneValue(value: unknown): unknown {
     return new ObjectId(value.toHexString());
   } else if (value instanceof Date) {
     return new Date(value.getTime());
+  } else if (isBinaryValue(value)) {
+    // A Buffer/Uint8Array becomes a Binary, as the driver returns it.
+    return toBinary(value);
   } else if (Array.isArray(value)) {
     return value.map((item) => cloneValue(item));
   } else if (value && typeof value === 'object') {

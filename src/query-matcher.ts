@@ -3,7 +3,13 @@
  */
 import { ObjectId } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
-import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
+import {
+  getValuesByPath,
+  getValueByPath,
+  compareValues,
+  valuesEqual,
+  isBinaryValue,
+} from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
@@ -57,6 +63,7 @@ export function getBSONTypeCode(value: unknown): number {
   if (Array.isArray(value)) return BSON_TYPE_ALIASES.array;
   if (value instanceof Date) return BSON_TYPE_ALIASES.date;
   if (value instanceof RegExp) return BSON_TYPE_ALIASES.regex;
+  if (isBinaryValue(value)) return BSON_TYPE_ALIASES.binData;
   if (
     value instanceof ObjectId ||
     (value && typeof (value as { toHexString?: unknown }).toHexString === 'function')

@@ -8,8 +8,9 @@
  * - If MONGODB_URI is not set: Tests run against MangoDB
  */
 
-import { MongoClient } from 'mongodb';
-import { MangoClient } from '../src/index.ts';
+import { MongoClient, GridFSBucket as MongoGridFSBucket, type Db as MongoDb } from 'mongodb';
+import { MangoClient, GridFSBucket as MangoGridFSBucket, type MangoDb } from '../src/index.ts';
+import type { Readable, Writable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -90,6 +91,7 @@ export interface FindOptions {
   projection?: Document;
   sort?: Document;
   skip?: number;
+  limit?: number;
 }
 
 export interface CollationOptions {
@@ -308,4 +310,73 @@ export async function createTestClient(): Promise<{
       cleanup,
     };
   }
+}
+
+// GridFS (MAN-46)
+
+export interface TestGridFSFile {
+  _id: unknown;
+  length: number;
+  chunkSize: number;
+  filename: string;
+  uploadDate: Date;
+  metadata?: Document;
+  contentType?: string;
+  aliases?: string[];
+}
+
+export interface TestGridFSUploadStream extends Writable {
+  id: unknown;
+  gridFSFile: TestGridFSFile | null;
+  abort(): Promise<void>;
+}
+
+export interface TestGridFSDownloadStream extends Readable {
+  start(start?: number): this;
+  end(end?: number): this;
+  abort(): Promise<void>;
+}
+
+export interface TestGridFSBucket {
+  openUploadStream(
+    filename: string,
+    options?: {
+      metadata?: Document;
+      chunkSizeBytes?: number;
+      contentType?: string;
+      aliases?: string[];
+    }
+  ): TestGridFSUploadStream;
+  openUploadStreamWithId(
+    id: unknown,
+    filename: string,
+    options?: { metadata?: Document; chunkSizeBytes?: number }
+  ): TestGridFSUploadStream;
+  openDownloadStream(
+    id: unknown,
+    options?: { start?: number; end?: number }
+  ): TestGridFSDownloadStream;
+  openDownloadStreamByName(
+    filename: string,
+    options?: { start?: number; end?: number; revision?: number }
+  ): TestGridFSDownloadStream;
+  find(filter?: Document, options?: FindOptions): TestCursor<TestGridFSFile>;
+  delete(id: unknown): Promise<void>;
+  rename(id: unknown, filename: string): Promise<void>;
+  drop(): Promise<void>;
+}
+
+/**
+ * Create a GridFSBucket for the database under test: the driver's class in
+ * MongoDB mode, MangoDB's otherwise. Everything after construction is the
+ * same code on both, as an app switching on MONGODB_URI would write it.
+ */
+export function createGridFSBucket(
+  db: TestDb,
+  options?: { bucketName?: string; chunkSizeBytes?: number }
+): TestGridFSBucket {
+  if (isMongoDBMode()) {
+    return new MongoGridFSBucket(db as unknown as MongoDb, options) as unknown as TestGridFSBucket;
+  }
+  return new MangoGridFSBucket(db as unknown as MangoDb, options) as unknown as TestGridFSBucket;
 }
