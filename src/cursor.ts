@@ -2,9 +2,12 @@ import {
   applyProjection,
   getValueByPath,
   compareValuesForSort,
+  plannerErrorMessage,
+  projectionMode,
   type ProjectionSpec,
 } from './utils.ts';
-import { BadHintError } from './errors.ts';
+import { MongoServerError } from './errors.ts';
+import { GeoIndexRequiredError } from './geo/errors.ts';
 import type { IndexInfo } from './types.ts';
 
 type Document = Record<string, unknown>;
@@ -111,6 +114,10 @@ export class IndexCursor {
 export interface CursorOptions {
   /** If true, documents are pre-sorted by geo distance and should not be re-sorted */
   geoSorted?: boolean;
+  /** `<db>.<collection>`, used in planner error messages */
+  namespace?: string;
+  /** The find filter, used in planner error messages */
+  filter?: Record<string, unknown>;
 }
 
 export class MangoCursor<T extends Document = Document> {
@@ -122,6 +129,8 @@ export class MangoCursor<T extends Document = Document> {
   private hintSpec: HintSpec | null = null;
   private readonly hintValidator: HintValidator | null = null;
   private readonly geoSorted: boolean = false;
+  private readonly namespace?: string;
+  private readonly filter?: Record<string, unknown>;
 
   /**
    * Creates a new MangoCursor instance.
@@ -141,6 +150,8 @@ export class MangoCursor<T extends Document = Document> {
     this.projectionSpec = projection || null;
     this.hintValidator = hintValidator || null;
     this.geoSorted = options?.geoSorted ?? false;
+    this.namespace = options?.namespace;
+    this.filter = options?.filter;
   }
 
   /**
@@ -201,9 +212,10 @@ export class MangoCursor<T extends Document = Document> {
    * Useful for pagination when combined with limit().
    * Returns this cursor for chaining.
    *
+   * A negative value fails when the cursor is executed (as on the server).
+   *
    * @param n - Number of documents to skip (must be non-negative)
    * @returns This cursor instance for method chaining
-   * @throws Error if n is negative (matches MongoDB behavior)
    *
    * @example
    * ```typescript
@@ -217,9 +229,6 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   skip(n: number): MangoCursor<T> {
-    if (n < 0) {
-      throw new Error('Skip value must be non-negative');
-    }
     this.skipValue = n;
     return this;
   }
@@ -261,7 +270,8 @@ export class MangoCursor<T extends Document = Document> {
    * 6. Projection - Shapes the documents by including/excluding fields
    *
    * @returns Promise resolving to an array of documents matching the query and cursor options
-   * @throws BadHintError if hint specifies a non-existent index
+   * @throws MongoServerError if skip is negative, the projection mixes inclusion and
+   *   exclusion, or the hint specifies a non-existent index
    *
    * @example
    * ```typescript
@@ -285,6 +295,16 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   async toArray(): Promise<T[]> {
+    if (this.skipValue !== null && this.skipValue < 0) {
+      throw new MongoServerError(
+        `BSON field 'skip' value must be >= 0, actual value '${this.skipValue}'`,
+        2
+      );
+    }
+    if (this.projectionSpec) {
+      projectionMode(this.projectionSpec);
+    }
+
     // Validate hint if specified (but not for $natural which is always valid)
     if (this.hintSpec) {
       const isNaturalHint = typeof this.hintSpec === 'object' && '$natural' in this.hintSpec;
@@ -292,12 +312,29 @@ export class MangoCursor<T extends Document = Document> {
       if (!isNaturalHint && this.hintValidator) {
         const isValid = await this.hintValidator(this.hintSpec);
         if (!isValid) {
-          throw new BadHintError(this.hintSpec);
+          throw new MongoServerError(
+            plannerErrorMessage(
+              this.describeQuery(),
+              'hint provided does not correspond to an existing index'
+            ),
+            2
+          );
         }
       }
     }
 
-    let docs = await this.fetchDocuments();
+    let docs: T[];
+    try {
+      docs = await this.fetchDocuments();
+    } catch (err) {
+      if (err instanceof GeoIndexRequiredError) {
+        throw new GeoIndexRequiredError(
+          err.operator,
+          plannerErrorMessage(this.describeQuery(), 'unable to find index for $geoNear query')
+        );
+      }
+      throw err;
+    }
 
     // Handle $natural hint for scan direction
     if (this.hintSpec && typeof this.hintSpec === 'object' && '$natural' in this.hintSpec) {
@@ -360,5 +397,19 @@ export class MangoCursor<T extends Document = Document> {
     }
 
     return docs;
+  }
+
+  /**
+   * Describe this query the way the server prints it in planner errors.
+   */
+  private describeQuery() {
+    return {
+      namespace: this.namespace,
+      filter: this.filter,
+      sort: this.sortSpec,
+      projection: this.projectionSpec,
+      limit: this.limitValue,
+      skip: this.skipValue,
+    };
   }
 }

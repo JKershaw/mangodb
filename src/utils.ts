@@ -13,6 +13,7 @@ import {
   type ProjectionMeta,
 } from './types.ts';
 import { matchesFilter } from './query-matcher.ts';
+import { MongoServerError } from './errors.ts';
 
 type Document = Record<string, unknown>;
 
@@ -329,7 +330,7 @@ export function compareValuesForSort(a: unknown, b: unknown, direction: 1 | -1):
  * @param projection - The projection specification (field names to 1 or 0)
  * @returns A new document with only the projected fields (does not modify original)
  *
- * @throws {Error} If projection mixes inclusion and exclusion modes (except for _id)
+ * @throws {MongoServerError} If projection mixes inclusion and exclusion modes (except for _id)
  *
  * @example
  * // Inclusion projection - only include specified fields
@@ -361,7 +362,7 @@ export function compareValuesForSort(a: unknown, b: unknown, direction: 1 | -1):
  * @example
  * // Mixing inclusion and exclusion throws error
  * applyProjection(user, { name: 1, password: 0 });
- * // Throws: Error("Cannot mix inclusion and exclusion in projection")
+ * // Throws: MongoServerError("Cannot do exclusion on field password in inclusion projection")
  */
 /**
  * Check if a projection value is $slice operator.
@@ -447,6 +448,33 @@ function applyElemMatchProjection(
   return [];
 }
 
+/**
+ * Determine a find projection's mode from its plain 1/0 fields (projection
+ * operators and `_id` don't take part), rejecting a mix the way the server does.
+ *
+ * @throws {MongoServerError} If the projection mixes inclusion and exclusion
+ */
+export function projectionMode(projection: ProjectionSpec): 'inclusion' | 'exclusion' | null {
+  let mode: 'inclusion' | 'exclusion' | null = null;
+  for (const key of Object.keys(projection)) {
+    if (key === '_id') continue;
+    const value = projection[key];
+    if (value !== 0 && value !== 1) continue;
+    const fieldMode = value === 1 ? 'inclusion' : 'exclusion';
+    if (mode === null) {
+      mode = fieldMode;
+    } else if (fieldMode !== mode) {
+      throw fieldMode === 'exclusion'
+        ? new MongoServerError(`Cannot do exclusion on field ${key} in inclusion projection`, 31254)
+        : new MongoServerError(
+            `Cannot do inclusion on field ${key} in exclusion projection`,
+            31253
+          );
+    }
+  }
+  return mode;
+}
+
 export function applyProjection<T extends Document>(
   doc: T,
   projection: ProjectionSpec,
@@ -457,17 +485,13 @@ export function applyProjection<T extends Document>(
 
   // Determine if this is inclusion or exclusion mode
   // _id: 0 doesn't count for determining mode
-  // Projection operators ($slice, $elemMatch, $meta) are treated as inclusion
+  // Projection operators ($slice, $elemMatch, $meta) alone are treated as inclusion
   const nonIdKeys = keys.filter((k) => k !== '_id');
-  const hasInclusion = nonIdKeys.some(
-    (k) => projection[k] === 1 || isProjectionOperator(projection[k])
-  );
-  const hasExclusion = nonIdKeys.some((k) => projection[k] === 0);
 
-  // Can't mix inclusion and exclusion (except for _id)
-  if (hasInclusion && hasExclusion) {
-    throw new Error('Cannot mix inclusion and exclusion in projection');
-  }
+  const mode = projectionMode(projection);
+  const hasInclusion =
+    mode === 'inclusion' ||
+    (mode === null && nonIdKeys.some((k) => isProjectionOperator(projection[k])));
 
   const result: Record<string, unknown> = {};
 
@@ -546,4 +570,187 @@ export function applyProjection<T extends Document>(
   }
 
   return result as T;
+}
+
+// ---------------------------------------------------------------------------
+// Server-style value rendering for error messages
+// ---------------------------------------------------------------------------
+
+const INT32_MAX = 2147483647;
+
+/**
+ * Render a number the way C's `%.<precision>g` does (the server formats
+ * doubles in error messages this way): shortest of fixed/exponent notation,
+ * trailing zeros removed, exponent with at least two digits.
+ */
+export function formatServerNumber(n: number, precision = 16): string {
+  if (Number.isNaN(n)) return 'nan';
+  if (n === Infinity) return 'inf';
+  if (n === -Infinity) return '-inf';
+  if (n === 0) return '0';
+  const [mantissa, expStr] = n.toExponential(precision - 1).split('e');
+  const exp = Number(expStr);
+  const strip = (s: string) => (s.includes('.') ? s.replace(/\.?0+$/, '') : s);
+  if (exp < -4 || exp >= precision) {
+    const sign = exp < 0 ? '-' : '+';
+    return `${strip(mantissa)}e${sign}${String(Math.abs(exp)).padStart(2, '0')}`;
+  }
+  return strip(n.toFixed(Math.max(0, precision - 1 - exp)));
+}
+
+/**
+ * True when the driver would send this JS number as a BSON int32.
+ */
+function isInt32(n: number): boolean {
+  return Number.isInteger(n) && Math.abs(n) <= INT32_MAX && !Object.is(n, -0);
+}
+
+/**
+ * Render a value the way the server prints BSON in error messages,
+ * e.g. `{ a: [ 1, "x" ] }`, `1.5`, `2.0`, `nan`.
+ */
+export function formatServerValue(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null) return 'null';
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'boolean') return String(value);
+  if (typeof value === 'number') {
+    if (isInt32(value)) return String(value);
+    const s = formatServerNumber(value);
+    return /^-?\d+$/.test(s) ? `${s}.0` : s;
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0 ? '[]' : `[ ${value.map(formatServerValue).join(', ')} ]`;
+  }
+  if (value instanceof Date) return `new Date(${value.getTime()})`;
+  if (value instanceof RegExp) return `/${value.source}/${value.flags}`;
+  if (value instanceof ObjectId) return `ObjectId('${value.toHexString()}')`;
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return '{}';
+    return `{ ${entries.map(([k, v]) => formatServerElement(k, v)).join(', ')} }`;
+  }
+  return String(value);
+}
+
+/**
+ * Render a BSON element (`key: value`) the way the server prints it.
+ */
+export function formatServerElement(key: string, value: unknown): string {
+  return `${key}: ${formatServerValue(value)}`;
+}
+
+/**
+ * The server's type name for a value (as in "instead got type string").
+ * A missing value is reported as `missing`.
+ */
+export function serverTypeName(value: unknown): string {
+  if (value === undefined) return 'missing';
+  if (value === null) return 'null';
+  if (typeof value === 'string') return 'string';
+  if (typeof value === 'boolean') return 'bool';
+  if (typeof value === 'number') return isInt32(value) ? 'int' : 'double';
+  if (Array.isArray(value)) return 'array';
+  if (value instanceof Date) return 'date';
+  if (value instanceof RegExp) return 'regex';
+  if (value instanceof ObjectId) return 'objectId';
+  return 'object';
+}
+
+/** Planner match-type order used to sort predicates in a canonical query tree. */
+const PREDICATE_ORDER: Record<string, number> = {
+  $size: 4,
+  $eq: 5,
+  $lte: 6,
+  $lt: 7,
+  $gt: 8,
+  $gte: 9,
+  $regex: 10,
+  $mod: 11,
+  $exists: 12,
+  $in: 13,
+  $near: 100,
+  $nearSphere: 100,
+};
+
+/**
+ * Render a filter as the server's canonical query tree (as printed in
+ * planner errors). Covers equality, comparison and $near predicates; other
+ * operators are printed in the same `path $op value` form.
+ */
+function describeQueryTree(filter: Record<string, unknown>): string {
+  const leaves: { rank: number; path: string; text: string }[] = [];
+  for (const [path, value] of Object.entries(filter)) {
+    if (path.startsWith('$')) continue;
+    const isOps =
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      !(value instanceof Date) &&
+      !(value instanceof RegExp) &&
+      !(value instanceof ObjectId) &&
+      Object.keys(value).length > 0 &&
+      Object.keys(value).every((k) => k.startsWith('$'));
+    if (!isOps) {
+      leaves.push({ rank: 5, path, text: `${path} $eq ${formatServerValue(value)}` });
+      continue;
+    }
+    const ops = value as Record<string, unknown>;
+    for (const [op, arg] of Object.entries(ops)) {
+      if (op === '$maxDistance' || op === '$minDistance') continue;
+      if (op === '$near' || op === '$nearSphere') {
+        const spec = arg as Record<string, unknown> | null;
+        const max =
+          ops.$maxDistance ??
+          (spec && !Array.isArray(spec) && typeof spec === 'object'
+            ? spec.$maxDistance
+            : undefined);
+        const maxdist = typeof max === 'number' ? max : Number.MAX_VALUE;
+        leaves.push({
+          rank: 100,
+          path,
+          text: `GEONEAR  field=${path} maxdist=${formatServerNumber(maxdist, 6)} isNearSphere=${
+            op === '$nearSphere' ? 1 : 0
+          }`,
+        });
+        continue;
+      }
+      const rendered =
+        op === '$in' && Array.isArray(arg)
+          ? `[ ${arg.map(formatServerValue).join(' ')}]`
+          : formatServerValue(arg);
+      leaves.push({ rank: PREDICATE_ORDER[op] ?? 50, path, text: `${path} ${op} ${rendered}` });
+    }
+  }
+  leaves.sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (leaves.length === 0) return '$and';
+  if (leaves.length === 1) return leaves[0].text;
+  return ['$and', ...leaves.map((l) => `    ${l.text}`)].join('\n');
+}
+
+/**
+ * Details of a find operation, as the server prints them in planner errors.
+ */
+export interface PlannerQueryDescription {
+  namespace?: string;
+  filter?: Record<string, unknown>;
+  sort?: Record<string, unknown> | null;
+  projection?: Record<string, unknown> | null;
+  limit?: number | null;
+  skip?: number | null;
+}
+
+/**
+ * Build the server's "error processing query" planner error message.
+ */
+export function plannerErrorMessage(query: PlannerQueryDescription, cause: string): string {
+  const limit = query.limit ? ` limit=${query.limit}` : '';
+  const skip = query.skip ? ` skip=${query.skip}` : '';
+  return (
+    `error processing query: ns=${query.namespace ?? 'unknown'}${limit}${skip}` +
+    `Tree: ${describeQueryTree(query.filter ?? {})}\n` +
+    `Sort: ${formatServerValue(query.sort ?? {})}\n` +
+    `Proj: ${formatServerValue(query.projection ?? {})}\n` +
+    ` planner returned error :: caused by :: ${cause}`
+  );
 }

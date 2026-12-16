@@ -4,6 +4,12 @@
  * Used by $densify for stepping through date ranges, and can be used
  * by other stages that need date arithmetic without expression evaluation.
  */
+import { MongoServerError } from '../errors.ts';
+
+/** The server's error for a time unit it does not know (units are case-sensitive). */
+function unknownTimeUnit(unit: string): MongoServerError {
+  return new MongoServerError(`unknown time unit value: ${unit}`, 9);
+}
 
 /**
  * Valid time units for date operations.
@@ -60,7 +66,7 @@ export function addDateStep(date: Date, step: number, unit: TimeUnit): Date {
       result.setUTCMilliseconds(result.getUTCMilliseconds() + step);
       break;
     default:
-      throw new Error(`Invalid time unit: ${unit}`);
+      throw unknownTimeUnit(unit);
   }
 
   return result;
@@ -103,12 +109,13 @@ export function dateDiff(startDate: Date, endDate: Date, unit: TimeUnit): number
     case 'millisecond':
       return diffMs;
     default:
-      throw new Error(`Invalid time unit: ${unit}`);
+      throw unknownTimeUnit(unit);
   }
 }
 
 /**
- * Check if a string is a valid time unit.
+ * Check if a string is a valid time unit. Units are case-sensitive, as on the
+ * server ('Day' is rejected).
  */
 export function isValidTimeUnit(unit: string): unit is TimeUnit {
   return [
@@ -121,18 +128,17 @@ export function isValidTimeUnit(unit: string): unit is TimeUnit {
     'minute',
     'second',
     'millisecond',
-  ].includes(unit.toLowerCase());
+  ].includes(unit);
 }
 
 /**
- * Normalize a time unit string to lowercase.
+ * Validate a time unit string (units are case-sensitive).
  */
 export function normalizeTimeUnit(unit: string): TimeUnit {
-  const normalized = unit.toLowerCase();
-  if (!isValidTimeUnit(normalized)) {
-    throw new Error(`Invalid time unit: ${unit}`);
+  if (!isValidTimeUnit(unit)) {
+    throw unknownTimeUnit(unit);
   }
-  return normalized;
+  return unit;
 }
 
 /**

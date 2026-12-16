@@ -30,6 +30,12 @@ export interface AggregationDbContext {
     replaceOne(filter: Document, replacement: Document): Promise<unknown>;
     updateOne(filter: Document, update: Document): Promise<unknown>;
   };
+  /**
+   * The aggregate command's namespace (`db.coll`, or `db.$cmd.aggregate` for a
+   * database-level aggregate). Used in run-time error messages, and to tell a
+   * database-level aggregate apart.
+   */
+  namespace?: string;
   /** Get geo indexes for the current collection (used by $geoNear) */
   getGeoIndexes?(): Promise<GeoIndexInfo[]>;
 }

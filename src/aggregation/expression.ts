@@ -5,6 +5,7 @@ import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
 import { getValueByPath } from '../utils.ts';
 import { operators } from './operators/index.ts';
+import { MongoServerError } from '../errors.ts';
 
 /**
  * Evaluate an aggregation expression against a document.
@@ -63,7 +64,7 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
     }
 
     if (!(op in operators)) {
-      throw new Error(`Unrecognized expression operator: '${op}'`);
+      throw new MongoServerError(`Unrecognized expression '${op}'`, 168, 'InvalidPipelineOperator');
     }
 
     const handler = operators[op as keyof typeof operators];
