@@ -774,4 +774,20 @@ describe(`Cursor Operation Tests (${getTestModeName()})`, () => {
       assert.strictEqual(count, 2);
     });
   });
+
+  describe('find() options', () => {
+    it('should apply sort, skip and limit passed as find options', async () => {
+      const collection = client.db(dbName).collection('find_options');
+      await collection.insertMany([{ v: 3 }, { v: 1 }, { v: 4 }, { v: 2 }, { v: 5 }]);
+
+      const docs = await collection
+        .find({}, { sort: { v: 1 }, skip: 1, limit: 3 } as Parameters<typeof collection.find>[1])
+        .toArray();
+
+      assert.deepStrictEqual(
+        docs.map((d) => d.v),
+        [2, 3, 4]
+      );
+    });
+  });
 });

@@ -167,6 +167,28 @@ await collection.rename('newName');
 await collection.stats();          // Collection statistics
 ```
 
+## GridFS
+
+```typescript
+import { GridFSBucket } from '@jkershaw/mangodb'; // or from 'mongodb'
+import { pipeline } from 'node:stream/promises';
+
+const bucket = new GridFSBucket(db, { bucketName: 'fs', chunkSizeBytes: 255 * 1024 });
+
+const upload = bucket.openUploadStream('report.pdf', { metadata: { owner: 'ann' } });
+await pipeline(source, upload);                    // upload.id is the new file's _id
+bucket.openUploadStreamWithId(id, 'report.pdf');    // caller-chosen _id
+
+bucket.openDownloadStream(upload.id);               // whole file
+bucket.openDownloadStream(upload.id, { start: 0, end: 1024 }); // bytes [0, 1024)
+bucket.openDownloadStreamByName('report.pdf', { revision: -1 }); // newest upload
+
+await bucket.find({ 'metadata.owner': 'ann' }).toArray(); // file rows
+await bucket.rename(upload.id, 'final.pdf');
+await bucket.delete(upload.id);                     // row and bytes
+await bucket.drop();                                // every file
+```
+
 ---
 
 ## Query Operators
