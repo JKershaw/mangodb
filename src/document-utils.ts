@@ -104,7 +104,7 @@ export function isSerializedDate(value: unknown): value is { $date: string } {
 /**
  * Check if a value is a plain object (not null, not array, not special type).
  * @description Determines if a value is a plain JavaScript object, excluding null, arrays,
- * ObjectId instances, and Date instances.
+ * ObjectId instances, Date instances and binary data (Binary, Buffer, Uint8Array).
  * @param value - The value to check
  * @returns True if the value is a plain object, false otherwise
  * @example
@@ -126,7 +126,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 /**
  * Transform a single value for serialization or deserialization.
- * @description Recursively transforms a value between MongoDB types (ObjectId, Date) and their
+ * @description Recursively transforms a value between MongoDB types (ObjectId, Date, binary) and their
  * JSON-serializable representations. Handles nested objects and arrays.
  * @param value - The value to transform
  * @param mode - Either "serialize" (to JSON format) or "deserialize" (from JSON format)
@@ -210,7 +210,8 @@ export function transformDocument(
 /**
  * Serialize a document for JSON storage.
  * @description Converts a MongoDB document to a JSON-serializable format by transforming
- * ObjectIds to { $oid: string } and Dates to { $date: string }.
+ * ObjectIds to { $oid: string }, Dates to { $date: string } and binary data (Binary, Buffer,
+ * Uint8Array) to { $binary: { base64, subType } }.
  * @param doc - The document to serialize
  * @returns The serialized document with all special types converted to JSON-safe format
  * @example
@@ -225,7 +226,8 @@ export function serializeDocument<T extends Document>(doc: T): Record<string, un
 /**
  * Deserialize a document from JSON storage.
  * @description Converts a JSON-serialized document back to its original MongoDB format by
- * transforming { $oid: string } to ObjectIds and { $date: string } to Dates.
+ * transforming { $oid: string } to ObjectIds, { $date: string } to Dates and
+ * { $binary: { base64, subType } } to Binary (the type the driver returns for binData).
  * @param doc - The serialized document to deserialize
  * @returns The deserialized document with all special types restored
  * @example

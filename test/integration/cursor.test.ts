@@ -780,9 +780,7 @@ describe(`Cursor Operation Tests (${getTestModeName()})`, () => {
       const collection = client.db(dbName).collection('find_options');
       await collection.insertMany([{ v: 3 }, { v: 1 }, { v: 4 }, { v: 2 }, { v: 5 }]);
 
-      const docs = await collection
-        .find({}, { sort: { v: 1 }, skip: 1, limit: 3 } as Parameters<typeof collection.find>[1])
-        .toArray();
+      const docs = await collection.find({}, { sort: { v: 1 }, skip: 1, limit: 3 }).toArray();
 
       assert.deepStrictEqual(
         docs.map((d) => d.v),

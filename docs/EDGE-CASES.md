@@ -317,6 +317,19 @@ Dates are serialized as ISO strings:
 { "createdAt": { "$date": "2023-06-15T14:30:00.000Z" } }
 ```
 
+### Binary Serialization
+
+`Buffer`, `Uint8Array` and `Binary` values are serialized as extended JSON and read back as
+a `Binary` (as the driver returns them):
+
+```javascript
+// In file:
+{ "data": { "$binary": { "base64": "AQID", "subType": "00" } } }
+```
+
+Store file contents with `GridFSBucket` rather than in documents: collection files are
+rewritten whole on every write, while GridFS bytes are plain files beside them.
+
 ---
 
 ## Geospatial Gotchas

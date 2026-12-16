@@ -1,0 +1,4 @@
+[
+  { "area": "storage", "paths": ["src/gridfs.ts", "src/document-utils.ts", "src/stream-json.ts", "src/collection.ts", "src/db.ts", "src/client.ts"] },
+  { "area": "test-harness", "paths": ["test/test-harness.ts", ".github/workflows/"] }
+]
