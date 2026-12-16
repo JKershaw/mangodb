@@ -91,6 +91,7 @@ export interface FindOptions {
   projection?: Document;
   sort?: Document;
   skip?: number;
+  limit?: number;
 }
 
 export interface CollationOptions {

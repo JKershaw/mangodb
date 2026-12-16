@@ -44,6 +44,8 @@ A file-based MongoDB drop-in replacement. See @README.md for overview.
 - `src/update-operators.ts` - Update operations
 - `src/aggregation/` - Aggregation pipeline
 - `src/geo/` - Geospatial operations
+- `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
+- `src/document-utils.ts` - Value serialization (ObjectId, Date, Binary as extended JSON), clone, compare
 - Data stored as JSON: `dataDir/dbName/collection.json`
 
 ## MongoDB Compatibility
