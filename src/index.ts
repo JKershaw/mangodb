@@ -13,12 +13,17 @@ export type {
 } from './gridfs.ts';
 export { AggregationCursor } from './aggregation/index.ts';
 export {
+  MongoServerError,
   DuplicateKeyError,
   IndexNotFoundError,
   CannotDropIdIndexError,
   TextIndexRequiredError,
   InvalidIndexOptionsError,
   BadHintError,
+  NamespaceNotFoundError,
+  TargetNamespaceExistsError,
+  IllegalOperationError,
+  InvalidNamespaceError,
   MongoAPIError,
   MongoInvalidArgumentError,
   MongoRuntimeError,
