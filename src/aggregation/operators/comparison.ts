@@ -97,15 +97,14 @@ function isTruthy(value: unknown): boolean {
  * $and - Returns true if all expressions evaluate to true.
  */
 export function evalAnd(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  if (!Array.isArray(args)) {
-    throw new Error('$and requires an array argument');
-  }
-  for (const expr of args) {
+  // A non-array argument is a single operand, as on the server
+  const operands = Array.isArray(args) ? args : [args];
+  for (const expr of operands) {
     const val = evaluate(expr, doc, vars);
     if (!isTruthy(val)) {
       return false;
@@ -118,15 +117,14 @@ export function evalAnd(
  * $or - Returns true if any expression evaluates to true.
  */
 export function evalOr(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  if (!Array.isArray(args)) {
-    throw new Error('$or requires an array argument');
-  }
-  for (const expr of args) {
+  // A non-array argument is a single operand, as on the server
+  const operands = Array.isArray(args) ? args : [args];
+  for (const expr of operands) {
     const val = evaluate(expr, doc, vars);
     if (isTruthy(val)) {
       return true;

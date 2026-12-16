@@ -1,6 +1,6 @@
 export { MangoClient } from './client.ts';
 export { MangoDb } from './db.ts';
-export { MangoCollection } from './collection.ts';
+export { MangoCollection, MongoBulkWriteError } from './collection.ts';
 export type { IndexKeySpec, CreateIndexOptions, IndexInfo } from './collection.ts';
 export { MangoCursor, IndexCursor } from './cursor.ts';
 export { GridFSBucket, GridFSBucketReadStream, GridFSBucketWriteStream } from './gridfs.ts';

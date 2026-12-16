@@ -240,10 +240,9 @@ async function testFindOneAndDelete() {
   expectType<User | null>(deleted);
 
   // With sort option
-  const oldestDeleted = await users.findOneAndDelete(
-    { status: 'inactive' } as any,
-    { sort: { createdAt: 1 } }
-  );
+  const oldestDeleted = await users.findOneAndDelete({ status: 'inactive' } as any, {
+    sort: { createdAt: 1 },
+  });
   expectType<User | null>(oldestDeleted);
 
   // With projection
@@ -468,10 +467,7 @@ async function testLogicalOperators() {
 
   // Nested logical operators
   await users.findOne({
-    $and: [
-      { $or: [{ name: 'Alice' }, { name: 'Bob' }] },
-      { age: { $gte: 18 } },
-    ],
+    $and: [{ $or: [{ name: 'Alice' }, { name: 'Bob' }] }, { age: { $gte: 18 } }],
   });
 }
 
@@ -832,10 +828,7 @@ async function testPullOperator() {
   await users.updateOne({ name: 'Alice' }, { $pull: { tags: 'old-tag' } });
 
   // $pull with query condition
-  await orders.updateOne(
-    { _id: {} as ObjectId },
-    { $pull: { items: { qty: { $lt: 1 } } } }
-  );
+  await orders.updateOne({ _id: {} as ObjectId }, { $pull: { items: { qty: { $lt: 1 } } } });
 }
 
 async function testPullAllOperator() {
@@ -848,10 +841,7 @@ async function testAddToSetOperator() {
   await users.updateOne({ name: 'Alice' }, { $addToSet: { tags: 'unique-tag' } });
 
   // $addToSet with $each
-  await users.updateOne(
-    { name: 'Alice' },
-    { $addToSet: { tags: { $each: ['tag1', 'tag2'] } } }
-  );
+  await users.updateOne({ name: 'Alice' }, { $addToSet: { tags: { $each: ['tag1', 'tag2'] } } });
 }
 
 async function testPopOperator() {
@@ -1120,9 +1110,7 @@ async function testMatchStage() {
   await users.aggregate([{ $match: { age: { $gte: 18, $lte: 65 } } }]).toArray();
 
   // $match with logical operators
-  await users
-    .aggregate([{ $match: { $or: [{ name: 'Alice' }, { name: 'Bob' }] } }])
-    .toArray();
+  await users.aggregate([{ $match: { $or: [{ name: 'Alice' }, { name: 'Bob' }] } }]).toArray();
 }
 
 // -----------------------------------------------------------------------------
@@ -1179,7 +1167,9 @@ async function testLimitSkipStages() {
 
 async function testCountStage() {
   // $count outputs a single document with the specified field name
-  const result = await users.aggregate([{ $match: { age: { $gte: 18 } } }, { $count: 'adultCount' }]).toArray();
+  const result = await users
+    .aggregate([{ $match: { age: { $gte: 18 } } }, { $count: 'adultCount' }])
+    .toArray();
   // Result is [{ adultCount: number }]
 }
 
@@ -1362,9 +1352,7 @@ async function testReplaceRootStage() {
 
 async function testOutStage() {
   // Write results to another collection
-  await users
-    .aggregate([{ $match: { age: { $gte: 18 } } }, { $out: 'adults' }])
-    .toArray();
+  await users.aggregate([{ $match: { age: { $gte: 18 } } }, { $out: 'adults' }]).toArray();
 }
 
 // -----------------------------------------------------------------------------
@@ -2055,7 +2043,7 @@ function testErrorTypes() {
   // BadHintError - takes (hint)
   const hintError = new BadHintError('bad_hint');
   expectType<BadHintError>(hintError);
-  expectType<17007>(hintError.code);
+  expectType<2>(hintError.code);
 }
 
 // -----------------------------------------------------------------------------

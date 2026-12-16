@@ -56,8 +56,10 @@ import { matchesFilter } from './query-matcher.ts';
 
 import {
   applyUpdateOperators,
+  checkReplacementFields,
   createDocumentFromFilter,
   validateReplacement,
+  validateUpdateDocument,
   type PositionalContext,
 } from './update-operators.ts';
 
@@ -66,6 +68,7 @@ import { Mutex } from './mutex.ts';
 import { analyzeQuery, type IndexScanPlan } from './query-analyzer.ts';
 
 import {
+  MongoServerError,
   TextIndexRequiredError,
   NamespaceNotFoundError,
   TargetNamespaceExistsError,
@@ -77,6 +80,149 @@ import { extractNearQuery, evaluateNear, GeoIndexRequiredError } from './geo/ind
 
 // Re-export types for backward compatibility
 export type { IndexKeySpec, CreateIndexOptions, IndexInfo };
+
+/** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
+export interface BulkWriteErrorEntry {
+  index: number;
+  code: number;
+  errmsg: string;
+  op: unknown;
+  errInfo?: unknown;
+}
+
+/**
+ * Mirrors the driver's `MongoBulkWriteError`: what `insertMany` and
+ * `bulkWrite` throw when any operation fails. `message` and `code` are the
+ * first failure's; `writeErrors` lists every failure and `result` what was
+ * written. Like any write error, it carries no `codeName`.
+ */
+export class MongoBulkWriteError extends MongoServerError {
+  writeErrors: BulkWriteErrorEntry[];
+  result: BulkWriteResult;
+
+  constructor(writeErrors: BulkWriteErrorEntry[], result: BulkWriteResult) {
+    const first = writeErrors[0];
+    super(first.errmsg, first.code);
+    delete (this as { codeName?: string }).codeName;
+    this.writeErrors = writeErrors;
+    this.result = result;
+    (this as { errorResponse: unknown }).errorResponse = {
+      message: first.errmsg,
+      code: first.code,
+      writeErrors,
+    };
+  }
+
+  override get name(): string {
+    return 'MongoBulkWriteError';
+  }
+
+  get insertedCount(): number {
+    return this.result.insertedCount;
+  }
+  get matchedCount(): number {
+    return this.result.matchedCount;
+  }
+  get modifiedCount(): number {
+    return this.result.modifiedCount;
+  }
+  get deletedCount(): number {
+    return this.result.deletedCount;
+  }
+  get upsertedCount(): number {
+    return this.result.upsertedCount;
+  }
+  get insertedIds(): Record<number, ObjectId> {
+    return this.result.insertedIds;
+  }
+  get upsertedIds(): Record<number, ObjectId> {
+    return this.result.upsertedIds;
+  }
+}
+
+/**
+ * Prefix an error raised while applying a write to a matched document the
+ * way the server's plan executor does. `op` is the command: `update` for
+ * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
+ */
+function planExecutorError(error: unknown, op: 'update' | 'findAndModify'): unknown {
+  if (error instanceof MongoServerError) {
+    const message = `Plan executor error during ${op} :: caused by :: ${error.message}`;
+    error.message = message;
+    error.errmsg = message;
+    error.errorResponse = { ...error.errorResponse, errmsg: message };
+  }
+  return error;
+}
+
+/**
+ * Reshape a server error into the form the driver gives a failed
+ * insert/update/delete command: the driver rethrows the first write error,
+ * which has `index: 0` and no `codeName`.
+ */
+function asWriteError(error: unknown): unknown {
+  if (error instanceof MongoServerError && !(error instanceof MongoBulkWriteError)) {
+    const e = error as MongoServerError & {
+      index?: number;
+      keyPattern?: unknown;
+      keyValue?: unknown;
+    };
+    delete (e as { codeName?: string }).codeName;
+    e.index = 0;
+    (e as { errorResponse: unknown }).errorResponse = {
+      index: 0,
+      code: e.code,
+      errmsg: e.errmsg,
+      ...(e.keyPattern !== undefined ? { keyPattern: e.keyPattern, keyValue: e.keyValue } : {}),
+    };
+  }
+  return error;
+}
+
+/** The `op` the server reports for a failed bulk write operation. */
+function bulkOpDocument(op: object): unknown {
+  const [kind, spec] = Object.entries(op)[0] ?? [];
+  if (kind === 'insertOne') return (spec as { document: unknown }).document;
+  if (kind === 'updateOne' || kind === 'updateMany') {
+    const s = spec as { filter: unknown; update: unknown; upsert?: boolean };
+    return { q: s.filter, u: s.update, multi: kind === 'updateMany', upsert: !!s.upsert };
+  }
+  if (kind === 'replaceOne') {
+    const s = spec as { filter: unknown; replacement: unknown; upsert?: boolean };
+    return { q: s.filter, u: s.replacement, multi: false, upsert: !!s.upsert };
+  }
+  if (kind === 'deleteOne' || kind === 'deleteMany') {
+    return { q: (spec as { filter: unknown }).filter, limit: kind === 'deleteOne' ? 1 : 0 };
+  }
+  return op;
+}
+
+/** Collection names the server rejects as a rename target. */
+function checkRenameTarget(dbName: string, newName: string): void {
+  if (newName.length === 0) {
+    throw new InvalidNamespaceError(`Invalid target namespace: ${dbName}`);
+  }
+  if (newName.includes('\0')) {
+    throw new InvalidNamespaceError('namespaces cannot have embedded null characters');
+  }
+  if (newName.startsWith('.')) {
+    throw new InvalidNamespaceError(`Collection names cannot start with '.': ${newName}`);
+  }
+  const ns = `${dbName}.${newName}`;
+  if (ns.length > 255) {
+    throw new IllegalOperationError(
+      `error with target namespace: Fully qualified namespace is too long. Namespace: ${ns} Max: 255`
+    );
+  }
+  if (newName.includes('$')) {
+    throw new IllegalOperationError(
+      `error with target namespace: Invalid collection name: ${newName}`
+    );
+  }
+  if (newName.startsWith('system.')) {
+    throw new IllegalOperationError(`error with target namespace: Invalid system namespace: ${ns}`);
+  }
+}
 
 /**
  * Compare two _id values for equality.
@@ -116,6 +262,7 @@ export class MangoCollection<T extends Document = Document> {
   private readonly indexManager: IndexManager;
   private readonly dataDir: string;
   private readonly dbName: string;
+  private readonly name: string;
   private readonly mutex = new Mutex();
 
   /**
@@ -133,12 +280,36 @@ export class MangoCollection<T extends Document = Document> {
   constructor(dataDir: string, dbName: string, collectionName: string) {
     this.dataDir = dataDir;
     this.dbName = dbName;
+    this.name = collectionName;
     this.filePath = join(dataDir, dbName, `${collectionName}.json`);
     const indexFilePath = join(dataDir, dbName, `${collectionName}.indexes.json`);
     this.indexManager = new IndexManager(indexFilePath, dbName, collectionName);
   }
 
+  /** The collection's name (as on the driver's `Collection`). */
+  get collectionName(): string {
+    return this.name;
+  }
+
+  /** `<db>.<collection>`, as the server names it in messages. */
+  private get namespace(): string {
+    return `${this.dbName}.${this.name}`;
+  }
+
   // ==================== Private Helpers ====================
+
+  /** Whether the collection exists (has a data or index file). */
+  private async exists(): Promise<boolean> {
+    for (const path of [this.filePath, this.filePath.replace(/\.json$/, '.indexes.json')]) {
+      try {
+        await access(path);
+        return true;
+      } catch {
+        // try the next file
+      }
+    }
+    return false;
+  }
 
   private async readDocuments(): Promise<T[]> {
     try {
@@ -476,7 +647,7 @@ export class MangoCollection<T extends Document = Document> {
       // Get text index fields
       const textFields = await this.indexManager.getTextIndexFields();
       if (textFields.length === 0) {
-        throw new TextIndexRequiredError();
+        throw new TextIndexRequiredError((await this.exists()) ? undefined : this.namespace);
       }
 
       const searchString = textQuery.$search || '';
@@ -540,7 +711,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async createIndex(keySpec: IndexKeySpec, options: CreateIndexOptions = {}): Promise<string> {
     return this.mutex.runExclusive(async () => {
-      return this.indexManager.createIndex(keySpec, options);
+      return this.indexManager.createIndex(keySpec, options, await this.readDocuments());
     });
   }
 
@@ -548,7 +719,9 @@ export class MangoCollection<T extends Document = Document> {
    * Drop an index from the collection.
    *
    * @param indexNameOrSpec - Either the index name (string) or the key specification object
-   * @throws Error if the index does not exist
+   * @throws NamespaceNotFoundError if the collection does not exist
+   * @throws IndexNotFoundError if the index does not exist
+   * @throws CannotDropIdIndexError for the _id index
    *
    * @example
    * ```typescript
@@ -561,6 +734,9 @@ export class MangoCollection<T extends Document = Document> {
    */
   async dropIndex(indexNameOrSpec: string | IndexKeySpec): Promise<void> {
     return this.mutex.runExclusive(async () => {
+      if (!(await this.exists())) {
+        throw new NamespaceNotFoundError(`ns not found ${this.namespace}`);
+      }
       return this.indexManager.dropIndex(indexNameOrSpec);
     });
   }
@@ -585,9 +761,10 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<string[]> {
     return this.mutex.runExclusive(async () => {
       const names: string[] = [];
+      const documents = await this.readDocuments();
       for (const spec of indexSpecs) {
         const { key, ...options } = spec;
-        const name = await this.indexManager.createIndex(key, options);
+        const name = await this.indexManager.createIndex(key, options, documents);
         names.push(name);
       }
       return names;
@@ -687,6 +864,14 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async insertOne(doc: T): Promise<InsertOneResult> {
+    try {
+      return await this.performInsertOne(doc);
+    } catch (error) {
+      throw asWriteError(error);
+    }
+  }
+
+  private async performInsertOne(doc: T): Promise<InsertOneResult> {
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
 
@@ -716,9 +901,14 @@ export class MangoCollection<T extends Document = Document> {
    * Documents without an _id field will have one automatically generated.
    * All documents are validated against unique constraints before insertion.
    *
+   * As on the server, an ordered insert (the default) writes the documents
+   * before the first failing one and stops; `ordered: false` writes every
+   * document that does not fail.
+   *
    * @param docs - Array of documents to insert
+   * @param options - `ordered` (default true)
    * @returns Result containing a map of inserted document ObjectIds
-   * @throws DuplicateKeyError if any unique constraint is violated
+   * @throws MongoBulkWriteError if any document fails (e.g. a duplicate key)
    *
    * @example
    * ```typescript
@@ -730,7 +920,8 @@ export class MangoCollection<T extends Document = Document> {
    * console.log(result.insertedCount); // 2
    * ```
    */
-  async insertMany(docs: T[]): Promise<InsertManyResult> {
+  async insertMany(docs: T[], options: { ordered?: boolean } = {}): Promise<InsertManyResult> {
+    const ordered = options.ordered !== false;
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
       const insertedIds: Record<number, ObjectId> = {};
@@ -742,22 +933,57 @@ export class MangoCollection<T extends Document = Document> {
           (docWithId as Record<string, unknown>)._id = new ObjectId();
         }
         docsWithIds.push(docWithId);
-        insertedIds[i] = (docWithId as unknown as { _id: ObjectId })._id;
       }
 
-      await this.indexManager.checkUniqueConstraints(docsWithIds, documents);
+      const errors = await this.indexManager.collectWriteErrors(
+        docsWithIds,
+        documents,
+        new Set(),
+        ordered
+      );
+      const failed = new Set(errors.map((e) => e.index));
+      const lastToTry = ordered && errors.length > 0 ? errors[0].index : docsWithIds.length;
+      const inserted: T[] = [];
+      for (let i = 0; i < lastToTry; i++) {
+        if (failed.has(i)) continue;
+        inserted.push(docsWithIds[i]);
+        insertedIds[i] = (docsWithIds[i] as unknown as { _id: ObjectId })._id;
+      }
 
-      documents.push(...docsWithIds);
-      await this.writeDocuments(documents);
+      if (inserted.length > 0) {
+        documents.push(...inserted);
+        await this.writeDocuments(documents);
 
-      // Update index data structures
-      for (const docWithId of docsWithIds) {
-        await this.indexManager.addToIndexes(docWithId);
+        // Update index data structures
+        for (const docWithId of inserted) {
+          await this.indexManager.addToIndexes(docWithId);
+        }
+      }
+
+      if (errors.length > 0) {
+        throw new MongoBulkWriteError(
+          errors.map(({ index, error }) => ({
+            index,
+            code: error.code,
+            errmsg: error.message,
+            op: docsWithIds[index],
+          })),
+          {
+            acknowledged: true,
+            insertedCount: inserted.length,
+            matchedCount: 0,
+            modifiedCount: 0,
+            deletedCount: 0,
+            upsertedCount: 0,
+            insertedIds,
+            upsertedIds: {},
+          }
+        );
       }
 
       return {
         acknowledged: true,
-        insertedCount: docsWithIds.length,
+        insertedCount: inserted.length,
         insertedIds,
       };
     });
@@ -886,11 +1112,10 @@ export class MangoCollection<T extends Document = Document> {
         // Hint by index name
         return indexes.some((idx) => idx.name === hint);
       } else {
-        // Hint by key pattern - generate name and check
-        const hintName = this.indexManager.generateIndexName(
-          hint as Record<string, 1 | -1 | 'text'>
+        // Hint by key pattern: any index with exactly that key
+        return indexes.some((idx) =>
+          this.indexManager.keySpecsEqual(idx.key, hint as IndexKeySpec)
         );
-        return indexes.some((idx) => idx.name === hintName);
       }
     };
 
@@ -910,7 +1135,7 @@ export class MangoCollection<T extends Document = Document> {
         },
         options.projection || null,
         hintValidator,
-        { geoSorted: true }
+        { geoSorted: true, namespace: this.namespace, filter: filter as Record<string, unknown> }
       );
     }
 
@@ -931,7 +1156,8 @@ export class MangoCollection<T extends Document = Document> {
         return this.filterWithTextSupport(documents, filter);
       },
       options.projection || null,
-      hintValidator
+      hintValidator,
+      { namespace: this.namespace, filter: filter as Record<string, unknown> }
     );
 
     // The driver accepts sort/skip/limit as find() options as well as cursor
@@ -1037,6 +1263,8 @@ export class MangoCollection<T extends Document = Document> {
   aggregate(pipeline: PipelineStage[], _options?: AggregateOptions): AggregationCursor<T> {
     // Create database context for $lookup, $out, and $geoNear stages
     const dbContext: AggregationDbContext = {
+      // Prefixes runtime errors the way the server does (MAN-13).
+      namespace: `${this.dbName}.${this.name}`,
       getCollection: (name: string) => {
         return new MangoCollection(this.dataDir, this.dbName, name);
       },
@@ -1297,6 +1525,9 @@ export class MangoCollection<T extends Document = Document> {
     options: UpdateOptions,
     limitOne: boolean
   ): Promise<UpdateResult> {
+    // Errors in the update document itself are raised even if nothing matches.
+    validateUpdateDocument(update, options.arrayFilters);
+
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
       let matchedCount = 0;
@@ -1314,62 +1545,66 @@ export class MangoCollection<T extends Document = Document> {
         arrayFilters: options.arrayFilters,
       };
 
-      for (const doc of documents) {
-        const shouldMatch = limitOne ? matchedCount === 0 : true;
+      let upsertedDoc: T | null = null;
+      try {
+        for (const doc of documents) {
+          const shouldMatch = limitOne ? matchedCount === 0 : true;
 
-        if (shouldMatch && matchesFilter(doc, filter)) {
-          matchedCount++;
+          if (shouldMatch && matchesFilter(doc, filter)) {
+            matchedCount++;
 
-          // Track matched array indices for $ positional operator
-          const matchedArrayIndex = this.findMatchedArrayIndices(doc, filter);
-          const context: PositionalContext = {
-            ...baseContext,
-            matchedArrayIndex,
-          };
+            // Track matched array indices for $ positional operator
+            const matchedArrayIndex = this.findMatchedArrayIndices(doc, filter);
+            const context: PositionalContext = {
+              ...baseContext,
+              matchedArrayIndex,
+            };
 
-          const updatedDoc = applyUpdateOperators(doc, update, context);
+            const updatedDoc = applyUpdateOperators(doc, update, context);
 
-          if (!documentsEqual(doc, updatedDoc)) {
-            modifiedCount++;
-            modifiedDocs.push(updatedDoc);
-            originalDocs.push(doc);
-            updatedDocuments.push(updatedDoc);
+            if (!documentsEqual(doc, updatedDoc)) {
+              modifiedCount++;
+              modifiedDocs.push(updatedDoc);
+              originalDocs.push(doc);
+              updatedDocuments.push(updatedDoc);
+            } else {
+              unchangedDocs.push(doc);
+              updatedDocuments.push(doc);
+            }
           } else {
             unchangedDocs.push(doc);
             updatedDocuments.push(doc);
           }
-        } else {
-          unchangedDocs.push(doc);
-          updatedDocuments.push(doc);
         }
-      }
 
-      let upsertedDoc: T | null = null;
-      if (matchedCount === 0 && options.upsert) {
-        const baseDoc = createDocumentFromFilter(filter);
+        if (matchedCount === 0 && options.upsert) {
+          const baseDoc = createDocumentFromFilter(filter);
 
-        // Apply $setOnInsert fields - only during upsert insert
-        if (update.$setOnInsert) {
-          for (const [path, value] of Object.entries(update.$setOnInsert)) {
-            setValueByPath(baseDoc as Record<string, unknown>, path, value);
+          // Apply $setOnInsert fields - only during upsert insert
+          if (update.$setOnInsert) {
+            for (const [path, value] of Object.entries(update.$setOnInsert)) {
+              setValueByPath(baseDoc as Record<string, unknown>, path, value);
+            }
           }
+
+          const newDoc = applyUpdateOperators(baseDoc, update, baseContext);
+
+          if (!('_id' in newDoc)) {
+            (newDoc as Record<string, unknown>)._id = new ObjectId();
+          }
+
+          upsertedId = (newDoc as unknown as { _id: ObjectId })._id;
+          upsertedCount = 1;
+          modifiedDocs.push(newDoc);
+          updatedDocuments.push(newDoc);
+          upsertedDoc = newDoc;
         }
 
-        const newDoc = applyUpdateOperators(baseDoc, update, baseContext);
-
-        if (!('_id' in newDoc)) {
-          (newDoc as Record<string, unknown>)._id = new ObjectId();
+        if (modifiedDocs.length > 0) {
+          await this.indexManager.checkUniqueConstraints(modifiedDocs, unchangedDocs);
         }
-
-        upsertedId = (newDoc as unknown as { _id: ObjectId })._id;
-        upsertedCount = 1;
-        modifiedDocs.push(newDoc);
-        updatedDocuments.push(newDoc);
-        upsertedDoc = newDoc;
-      }
-
-      if (modifiedDocs.length > 0) {
-        await this.indexManager.checkUniqueConstraints(modifiedDocs, unchangedDocs);
+      } catch (error) {
+        throw planExecutorError(error, 'update');
       }
 
       await this.writeDocuments(updatedDocuments);
@@ -1432,7 +1667,11 @@ export class MangoCollection<T extends Document = Document> {
     update: UpdateOperators,
     options: UpdateOptions = {}
   ): Promise<UpdateResult> {
-    return this.performUpdate(filter, update, options, true);
+    try {
+      return await this.performUpdate(filter, update, options, true);
+    } catch (error) {
+      throw asWriteError(error);
+    }
   }
 
   /**
@@ -1468,7 +1707,11 @@ export class MangoCollection<T extends Document = Document> {
     update: UpdateOperators,
     options: UpdateOptions = {}
   ): Promise<UpdateResult> {
-    return this.performUpdate(filter, update, options, false);
+    try {
+      return await this.performUpdate(filter, update, options, false);
+    } catch (error) {
+      throw asWriteError(error);
+    }
   }
 
   /**
@@ -1507,6 +1750,18 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<UpdateResult> {
     validateReplacement(replacement);
 
+    try {
+      return await this.performReplace(filter, replacement, options);
+    } catch (error) {
+      throw asWriteError(error);
+    }
+  }
+
+  private async performReplace(
+    filter: Filter<T>,
+    replacement: T,
+    options: { upsert?: boolean }
+  ): Promise<UpdateResult> {
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
       const matches = documents.filter((doc) => matchesFilter(doc, filter));
@@ -1517,7 +1772,11 @@ export class MangoCollection<T extends Document = Document> {
           if (!('_id' in newDoc)) {
             (newDoc as Record<string, unknown>)._id = new ObjectId();
           }
-          await this.indexManager.checkUniqueConstraints([newDoc], documents);
+          try {
+            await this.indexManager.checkUniqueConstraints([newDoc], documents);
+          } catch (error) {
+            throw planExecutorError(error, 'update');
+          }
           documents.push(newDoc);
           await this.writeDocuments(documents);
 
@@ -1543,6 +1802,11 @@ export class MangoCollection<T extends Document = Document> {
 
       const docToReplace = matches[0];
       const originalId = (docToReplace as { _id?: unknown })._id;
+      try {
+        checkReplacementFields(replacement);
+      } catch (error) {
+        throw planExecutorError(error, 'update');
+      }
       const newDoc = { ...replacement } as T;
       if (originalId !== undefined) {
         (newDoc as Record<string, unknown>)._id = originalId;
@@ -1559,11 +1823,15 @@ export class MangoCollection<T extends Document = Document> {
       };
       const idString = getIdString(originalId);
 
-      await this.indexManager.checkUniqueConstraints(
-        [newDoc],
-        documents,
-        originalId !== undefined ? new Set([idString]) : new Set()
-      );
+      try {
+        await this.indexManager.checkUniqueConstraints(
+          [newDoc],
+          documents,
+          originalId !== undefined ? new Set([idString]) : new Set()
+        );
+      } catch (error) {
+        throw planExecutorError(error, 'update');
+      }
 
       const idx = documents.findIndex((doc) => {
         const id = (doc as { _id?: unknown })._id;
@@ -1721,7 +1989,11 @@ export class MangoCollection<T extends Document = Document> {
             (newDoc as Record<string, unknown>)._id = new ObjectId();
           }
 
-          await this.indexManager.checkUniqueConstraints([newDoc], documents);
+          try {
+            await this.indexManager.checkUniqueConstraints([newDoc], documents);
+          } catch (error) {
+            throw planExecutorError(error, 'findAndModify');
+          }
 
           documents.push(newDoc);
           await this.writeDocuments(documents);
@@ -1746,6 +2018,11 @@ export class MangoCollection<T extends Document = Document> {
 
       const docToReplace = matches[0];
       const originalId = (docToReplace as { _id?: ObjectId })._id;
+      try {
+        checkReplacementFields(replacement);
+      } catch (error) {
+        throw planExecutorError(error, 'findAndModify');
+      }
 
       const newDoc = { ...replacement } as T;
       if (originalId) {
@@ -1767,7 +2044,11 @@ export class MangoCollection<T extends Document = Document> {
         }
       }
 
-      await this.indexManager.checkUniqueConstraints([newDoc], unchangedDocs);
+      try {
+        await this.indexManager.checkUniqueConstraints([newDoc], unchangedDocs);
+      } catch (error) {
+        throw planExecutorError(error, 'findAndModify');
+      }
 
       await this.writeDocuments(updatedDocuments);
 
@@ -1831,6 +2112,8 @@ export class MangoCollection<T extends Document = Document> {
     update: UpdateOperators,
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
+    validateUpdateDocument(update);
+
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
       const returnAfter = options.returnDocument === 'after';
@@ -1848,13 +2131,16 @@ export class MangoCollection<T extends Document = Document> {
             }
           }
 
-          const newDoc = applyUpdateOperators(baseDoc, update);
-
-          if (!('_id' in newDoc)) {
-            (newDoc as Record<string, unknown>)._id = new ObjectId();
+          let newDoc: T;
+          try {
+            newDoc = applyUpdateOperators(baseDoc, update);
+            if (!('_id' in newDoc)) {
+              (newDoc as Record<string, unknown>)._id = new ObjectId();
+            }
+            await this.indexManager.checkUniqueConstraints([newDoc], documents);
+          } catch (error) {
+            throw planExecutorError(error, 'findAndModify');
           }
-
-          await this.indexManager.checkUniqueConstraints([newDoc], documents);
 
           documents.push(newDoc);
           await this.writeDocuments(documents);
@@ -1880,7 +2166,12 @@ export class MangoCollection<T extends Document = Document> {
       const docToUpdate = matches[0];
       const originalId = (docToUpdate as { _id?: ObjectId })._id;
 
-      const updatedDoc = applyUpdateOperators(docToUpdate, update);
+      let updatedDoc: T;
+      try {
+        updatedDoc = applyUpdateOperators(docToUpdate, update);
+      } catch (error) {
+        throw planExecutorError(error, 'findAndModify');
+      }
 
       const updatedDocuments: T[] = [];
       const unchangedDocs: T[] = [];
@@ -1897,7 +2188,11 @@ export class MangoCollection<T extends Document = Document> {
         }
       }
 
-      await this.indexManager.checkUniqueConstraints([updatedDoc], unchangedDocs);
+      try {
+        await this.indexManager.checkUniqueConstraints([updatedDoc], unchangedDocs);
+      } catch (error) {
+        throw planExecutorError(error, 'findAndModify');
+      }
 
       await this.writeDocuments(updatedDocuments);
 
@@ -1987,7 +2282,7 @@ export class MangoCollection<T extends Document = Document> {
       upsertedIds: {},
     };
 
-    const errors: Array<{ index: number; error: Error }> = [];
+    const errors: BulkWriteErrorEntry[] = [];
 
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
@@ -2037,22 +2332,16 @@ export class MangoCollection<T extends Document = Document> {
           }
         }
       } catch (error) {
-        if (ordered) {
-          throw error;
-        } else {
-          errors.push({ index: i, error: error as Error });
-        }
+        // Server failures become write errors of a MongoBulkWriteError, as
+        // with the driver; anything else (driver-side checks) is thrown as is.
+        if (!(error instanceof MongoServerError)) throw error;
+        errors.push({ index: i, code: error.code, errmsg: error.message, op: bulkOpDocument(op) });
+        if (ordered) break;
       }
     }
 
-    if (!ordered && errors.length > 0) {
-      const bulkError = new Error(`BulkWrite had ${errors.length} error(s)`) as Error & {
-        writeErrors: typeof errors;
-        result: BulkWriteResult;
-      };
-      bulkError.writeErrors = errors;
-      bulkError.result = result;
-      throw bulkError;
+    if (errors.length > 0) {
+      throw new MongoBulkWriteError(errors, result);
     }
 
     return result;
@@ -2274,20 +2563,9 @@ export class MangoCollection<T extends Document = Document> {
    */
   async rename(newName: string, options: RenameOptions = {}): Promise<MangoCollection<T>> {
     // Validate new name (validation doesn't need lock)
-    if (!newName || newName.length === 0) {
-      throw new InvalidNamespaceError('collection names cannot be empty');
-    }
-    if (newName.startsWith('.') || newName.endsWith('.')) {
-      throw new InvalidNamespaceError("collection names must not start or end with '.'");
-    }
-    if (newName.includes('$')) {
-      throw new InvalidNamespaceError("collection names cannot contain '$'");
-    }
-
-    // Get current collection name
-    const currentName = this.filePath.split('/').pop()?.replace('.json', '') || '';
-    if (currentName === newName) {
-      throw new IllegalOperationError('cannot rename collection to itself');
+    checkRenameTarget(this.dbName, newName);
+    if (this.name === newName) {
+      throw new IllegalOperationError("Can't rename a collection to itself");
     }
 
     return this.mutex.runExclusive(async () => {
@@ -2295,7 +2573,7 @@ export class MangoCollection<T extends Document = Document> {
       try {
         await access(this.filePath);
       } catch {
-        throw new NamespaceNotFoundError();
+        throw new NamespaceNotFoundError(`Source collection ${this.namespace} does not exist`);
       }
 
       const dbDir = dirname(this.filePath);

@@ -6,6 +6,218 @@ import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getValueByPath } from '../../utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
+import { MongoServerError } from '../../errors.ts';
+
+const NO_ON_ERROR = ' in $convert with no onError value';
+
+/** A conversion failure ($convert's onError replaces these). */
+function conversionFailure(message: string): MongoServerError {
+  return new MongoServerError(`${message}${NO_ON_ERROR}`, 241);
+}
+
+function unsupported(value: unknown, target: string): MongoServerError {
+  return conversionFailure(`Unsupported conversion from ${getBSONTypeName(value)} to ${target}`);
+}
+
+function parseFailure(value: string, reason: string): MongoServerError {
+  return new MongoServerError(`Failed to parse number '${value}'${NO_ON_ERROR}: ${reason}`, 241);
+}
+
+function checkHex(value: string): void {
+  if (/^[+-]?0[xX]/.test(value)) {
+    throw new MongoServerError(`Illegal hexadecimal input${NO_ON_ERROR}: ${value}`, 241);
+  }
+}
+
+/** Parse a string to an int (32-bit) or long (64-bit) the way the server does. */
+function parseIntegerString(value: string, bits: 32 | 64): number {
+  if (/^[+-]?$/.test(value)) {
+    throw parseFailure(value, 'No digits');
+  }
+  checkHex(value);
+  if (!/^[+-]?\d+$/.test(value)) {
+    throw parseFailure(value, 'Did not consume whole string.');
+  }
+  const parsed = BigInt(value);
+  const limit = 1n << BigInt(bits - 1);
+  if (parsed < -limit || parsed >= limit) {
+    throw parseFailure(value, 'Overflow');
+  }
+  return Number(parsed);
+}
+
+/** Parse a string to a double the way the server (strtod) does. */
+function parseDoubleString(value: string): number {
+  if (value === '') {
+    throw parseFailure(value, 'Empty string');
+  }
+  checkHex(value);
+  if (/^\s/.test(value)) {
+    throw parseFailure(value, 'Leading whitespace');
+  }
+  const special = /^([+-]?)(inf|infinity|nan)$/i.exec(value);
+  if (special) {
+    if (special[2].toLowerCase() === 'nan') return NaN;
+    return special[1] === '-' ? -Infinity : Infinity;
+  }
+  const prefix = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(value);
+  if (!prefix) {
+    throw parseFailure(value, 'Did not consume any digits');
+  }
+  if (prefix[0].length !== value.length) {
+    throw parseFailure(value, 'Did not consume whole string.');
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) {
+    throw parseFailure(value, 'Out of range');
+  }
+  return parsed;
+}
+
+/** Parse a string to a decimal (represented as a JS number). */
+function parseDecimalString(value: string): number {
+  if (value === '') {
+    throw parseFailure(value, 'Empty string');
+  }
+  checkHex(value);
+  const match = /^([+-]?)(?:((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|(inf|infinity)|(nan))$/i.exec(
+    value
+  );
+  if (!match) {
+    throw parseFailure(value, 'Failed to parse string to decimal');
+  }
+  if (match[4]) return NaN;
+  if (match[3]) return match[1] === '-' ? -Infinity : Infinity;
+  return Number(value);
+}
+
+/** Format a double like C++ ostream's default (%g, 6 significant digits). */
+function formatDouble(value: number): string {
+  if (value === 0 || !Number.isFinite(value)) return String(value);
+  const exponent = Math.floor(Math.log10(Math.abs(value)));
+  if (exponent < -5 || exponent >= 6) {
+    const [mantissa, exp] = value.toExponential(5).split('e');
+    const trimmed = mantissa.includes('.') ? mantissa.replace(/\.?0+$/, '') : mantissa;
+    const sign = exp.startsWith('-') ? '-' : '+';
+    return `${trimmed}e${sign}${exp.replace(/^[+-]/, '').padStart(2, '0')}`;
+  }
+  const fixed = value.toPrecision(6);
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
+}
+
+/** Truncate a number to an int or long, failing on NaN, infinity or overflow. */
+function numberToInteger(value: number, bits: 32 | 64): number {
+  if (Number.isNaN(value)) {
+    throw conversionFailure('Attempt to convert NaN value to integer type');
+  }
+  if (!Number.isFinite(value)) {
+    throw conversionFailure('Attempt to convert infinity value to integer type');
+  }
+  const truncated = Math.trunc(value);
+  const limit = 2 ** (bits - 1);
+  if (truncated < -limit || truncated >= limit) {
+    throw new MongoServerError(
+      `Conversion would overflow target type${NO_ON_ERROR}: ${formatDouble(value)}`,
+      241
+    );
+  }
+  return truncated;
+}
+
+const isObjectId = (value: unknown): boolean =>
+  !!value && typeof (value as { toHexString?: unknown }).toHexString === 'function';
+
+function convertToInt(value: unknown): number {
+  if (typeof value === 'number') return numberToInteger(value, 32);
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'string') return parseIntegerString(value, 32);
+  throw unsupported(value, 'int');
+}
+
+function convertToLong(value: unknown): number {
+  if (typeof value === 'number') return numberToInteger(value, 64);
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'string') return parseIntegerString(value, 64);
+  if (value instanceof Date) return value.getTime();
+  throw unsupported(value, 'long');
+}
+
+function convertToDouble(value: unknown, target: 'double' | 'decimal'): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'string') {
+    return target === 'double' ? parseDoubleString(value) : parseDecimalString(value);
+  }
+  if (value instanceof Date) return value.getTime();
+  throw unsupported(value, target);
+}
+
+function convertToBool(value: unknown): boolean {
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'boolean') return value;
+  return true;
+}
+
+function convertToDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === 'number') {
+    // A 32-bit int has no date conversion; doubles (and longs) do.
+    if (Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31) {
+      throw unsupported(value, 'date');
+    }
+    return new Date(numberToInteger(value, 64));
+  }
+  if (typeof value === 'string') {
+    const parsed = new Date(value);
+    if (isNaN(parsed.getTime())) {
+      // The server appends timelib's parse diagnostics, which are not reproduced.
+      throw new MongoServerError(`Error parsing date string '${value}'`, 241);
+    }
+    return parsed;
+  }
+  if (isObjectId(value)) return (value as ObjectId).getTimestamp();
+  throw unsupported(value, 'date');
+}
+
+function convertToObjectId(value: unknown): ObjectId {
+  if (isObjectId(value)) return value as ObjectId;
+  if (typeof value === 'string') {
+    const fail = (reason: string) =>
+      new MongoServerError(`Failed to parse objectId '${value}'${NO_ON_ERROR}: ${reason}`, 241);
+    if (value.length !== 24) {
+      throw fail(`Invalid string length for parsing to OID, expected 24 but found ${value.length}`);
+    }
+    const bad = /[^0-9a-fA-F]/.exec(value);
+    if (bad) {
+      throw fail(`Invalid character found in hex string: ${bad[0]}`);
+    }
+    return new ObjectId(value);
+  }
+  throw unsupported(value, 'objectId');
+}
+
+function convertToString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value instanceof Date) return value.toISOString();
+  if (isObjectId(value)) return (value as ObjectId).toHexString();
+  throw unsupported(value, 'string');
+}
+
+/** Run a single-argument conversion operator ($toInt etc.). */
+function convertOrNull<T>(
+  args: unknown,
+  doc: Document,
+  vars: VariableContext | undefined,
+  evaluate: EvaluateExpressionFn,
+  convert: (value: unknown) => T
+): T | null {
+  const value = evaluate(args, doc, vars);
+  if (value === null || value === undefined) {
+    return null;
+  }
+  return convert(value);
+}
 
 export function evalToInt(
   args: unknown,
@@ -13,38 +225,7 @@ export function evalToInt(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'number') {
-    return Math.trunc(value);
-  }
-
-  if (typeof value === 'boolean') {
-    return value ? 1 : 0;
-  }
-
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === 'Infinity' || trimmed === '-Infinity' || trimmed === 'NaN') {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    const parsed = parseInt(value, 10);
-    if (isNaN(parsed) || !Number.isFinite(parsed)) {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    return parsed;
-  }
-
-  if (value instanceof Date) {
-    return Math.trunc(value.getTime());
-  }
-
-  const typeName = getBSONTypeName(value);
-  throw new Error(`Unsupported conversion from ${typeName} to int`);
+  return convertOrNull(args, doc, vars, evaluate, convertToInt);
 }
 
 export function evalToDouble(
@@ -53,44 +234,7 @@ export function evalToDouble(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'number') {
-    return value;
-  }
-
-  if (typeof value === 'boolean') {
-    return value ? 1.0 : 0.0;
-  }
-
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === 'Infinity') {
-      return Infinity;
-    }
-    if (trimmed === '-Infinity') {
-      return -Infinity;
-    }
-    if (trimmed === 'NaN') {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    const parsed = parseFloat(value);
-    if (isNaN(parsed)) {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    return parsed;
-  }
-
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-
-  const typeName = getBSONTypeName(value);
-  throw new Error(`Unsupported conversion from ${typeName} to double`);
+  return convertOrNull(args, doc, vars, evaluate, (v) => convertToDouble(v, 'double'));
 }
 
 export function evalToBool(
@@ -99,33 +243,7 @@ export function evalToBool(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'number') {
-    return value !== 0;
-  }
-
-  if (typeof value === 'boolean') {
-    return value;
-  }
-
-  if (typeof value === 'string') {
-    return true;
-  }
-
-  if (value instanceof Date) {
-    return true;
-  }
-
-  if (Array.isArray(value) || typeof value === 'object') {
-    return true;
-  }
-
-  return true;
+  return convertOrNull(args, doc, vars, evaluate, convertToBool);
 }
 
 export function evalToDate(
@@ -134,30 +252,7 @@ export function evalToDate(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (value instanceof Date) {
-    return value;
-  }
-
-  if (typeof value === 'number') {
-    return new Date(value);
-  }
-
-  if (typeof value === 'string') {
-    const parsed = new Date(value);
-    if (isNaN(parsed.getTime())) {
-      throw new Error(`Error parsing date string '${value}'`);
-    }
-    return parsed;
-  }
-
-  const typeName = getBSONTypeName(value);
-  throw new Error(`can't convert from BSON type ${typeName} to Date`);
+  return convertOrNull(args, doc, vars, evaluate, convertToDate);
 }
 
 export function evalType(
@@ -239,42 +334,11 @@ export function evalToLong(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'number') {
-    return Math.trunc(value);
-  }
-
-  if (typeof value === 'boolean') {
-    return value ? 1 : 0;
-  }
-
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === 'Infinity' || trimmed === '-Infinity' || trimmed === 'NaN') {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    const parsed = parseInt(value, 10);
-    if (isNaN(parsed) || !Number.isFinite(parsed)) {
-      throw new Error(`Failed to parse number '${value}' in $convert`);
-    }
-    return parsed;
-  }
-
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-
-  const typeName = getBSONTypeName(value);
-  throw new Error(`Unsupported conversion from ${typeName} to long`);
+  return convertOrNull(args, doc, vars, evaluate, convertToLong);
 }
 
 /**
- * $toDecimal - Converts a value to a decimal (in JS, same as double).
+ * $toDecimal - Converts a value to a decimal (in JS, a number).
  */
 export function evalToDecimal(
   args: unknown,
@@ -282,8 +346,7 @@ export function evalToDecimal(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  // In JavaScript, we don't have a separate decimal type, so this is equivalent to toDouble
-  return evalToDouble(args, doc, vars, evaluate);
+  return convertOrNull(args, doc, vars, evaluate, (v) => convertToDouble(v, 'decimal'));
 }
 
 /**
@@ -295,29 +358,79 @@ export function evalToObjectId(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): ObjectId | null {
-  const value = evaluate(args, doc, vars);
+  return convertOrNull(args, doc, vars, evaluate, convertToObjectId);
+}
 
-  if (value === null || value === undefined) {
-    return null;
+/** BSON type names by numeric type code, as $convert's 'to' accepts them. */
+const TYPE_CODES: Record<number, string> = {
+  [-1]: 'minKey',
+  0: 'missing',
+  1: 'double',
+  2: 'string',
+  3: 'object',
+  4: 'array',
+  5: 'binData',
+  6: 'undefined',
+  7: 'objectId',
+  8: 'bool',
+  9: 'date',
+  10: 'null',
+  11: 'regex',
+  12: 'dbPointer',
+  13: 'javascript',
+  14: 'symbol',
+  15: 'javascriptWithScope',
+  16: 'int',
+  17: 'timestamp',
+  18: 'long',
+  19: 'decimal',
+  127: 'maxKey',
+};
+const TYPE_NAMES = new Set(Object.values(TYPE_CODES));
+
+const CONVERT_ARGS = new Set(['input', 'to', 'onError', 'onNull', 'format', 'byteOrder', 'base']);
+
+const CONVERTERS: Record<string, (value: unknown) => unknown> = {
+  double: (v) => convertToDouble(v, 'double'),
+  decimal: (v) => convertToDouble(v, 'decimal'),
+  string: convertToString,
+  objectId: convertToObjectId,
+  bool: convertToBool,
+  date: convertToDate,
+  int: convertToInt,
+  long: convertToLong,
+};
+
+/** Resolve $convert's evaluated 'to' value to a BSON type name. */
+function resolveTargetType(to: unknown): string {
+  if (typeof to === 'string') {
+    if (!TYPE_NAMES.has(to)) {
+      throw new MongoServerError(`Unknown type name: ${to}`, 2);
+    }
+    return to;
   }
-
-  // Already an ObjectId
-  if (value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-    return value as ObjectId;
-  }
-
-  if (typeof value === 'string') {
-    // Validate 24-character hex string
-    if (!/^[0-9a-fA-F]{24}$/.test(value)) {
-      throw new Error(
-        `Invalid string length for parsing to ObjectId, string length: ${value.length} but must be 24`
+  if (typeof to === 'number') {
+    if (!Number.isInteger(to)) {
+      throw new MongoServerError("In $convert, numeric 'to' argument is not an integer", 9);
+    }
+    const name = TYPE_CODES[to];
+    if (name === undefined) {
+      throw new MongoServerError(
+        `In $convert, numeric value for 'to' does not correspond to a BSON type: ${to}`,
+        9
       );
     }
-    return new ObjectId(value);
+    return name;
   }
-
-  const typeName = getBSONTypeName(value);
-  throw new Error(`Unsupported conversion from ${typeName} to objectId`);
+  // The server reads an object 'to' as {type, subtype}; report its 'type'.
+  const shown =
+    to !== null && typeof to === 'object' && !Array.isArray(to) && !(to instanceof Date)
+      ? (to as { type?: unknown }).type
+      : to;
+  throw new MongoServerError(
+    `$convert's 'to' argument must be a string or number, but is ${getBSONTypeName(shown)}`,
+    9
+  );
 }
 
 /**
@@ -330,110 +443,53 @@ export function evalConvert(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  if (typeof args !== 'object' || args === null) {
-    throw new Error('$convert requires an object as argument');
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    throw new MongoServerError(
+      `$convert expects an object of named arguments but found: ${getBSONTypeName(args)}`,
+      9
+    );
   }
 
   const spec = args as { input: unknown; to: unknown; onError?: unknown; onNull?: unknown };
 
+  for (const key of Object.keys(spec)) {
+    if (!CONVERT_ARGS.has(key)) {
+      throw new MongoServerError(`$convert found an unknown argument: ${key}`, 9);
+    }
+  }
+
   if (spec.input === undefined) {
-    throw new Error("$convert requires 'input' field");
+    throw new MongoServerError("Missing 'input' parameter to $convert", 9);
   }
 
   if (spec.to === undefined) {
-    throw new Error("$convert requires 'to' field");
+    throw new MongoServerError("Missing 'to' parameter to $convert", 9);
   }
 
-  const toType = evaluate(spec.to, doc, vars);
-  let targetType: string;
+  const toValue = evaluate(spec.to, doc, vars);
+  if (toValue === null || toValue === undefined) {
+    return null;
+  }
+  const targetType = resolveTargetType(toValue);
 
-  if (typeof toType === 'string') {
-    targetType = toType.toLowerCase();
-  } else if (typeof toType === 'number') {
-    // MongoDB type codes
-    const typeCodes: Record<number, string> = {
-      1: 'double',
-      2: 'string',
-      7: 'objectId',
-      8: 'bool',
-      9: 'date',
-      16: 'int',
-      18: 'long',
-      19: 'decimal',
-    };
-    targetType = typeCodes[toType] || 'unknown';
-  } else {
-    throw new Error(`Invalid 'to' type in $convert`);
+  const inputValue = evaluate(spec.input, doc, vars);
+  if (inputValue === null || inputValue === undefined) {
+    return spec.onNull !== undefined ? evaluate(spec.onNull, doc, vars) : null;
   }
 
   try {
-    const inputValue = evaluate(spec.input, doc, vars);
-
-    // Handle null/undefined
-    if (inputValue === null || inputValue === undefined) {
-      if (spec.onNull !== undefined) {
-        return evaluate(spec.onNull, doc, vars);
-      }
-      return null;
+    const converter = CONVERTERS[targetType];
+    if (converter) {
+      return converter(inputValue);
     }
-
-    switch (targetType) {
-      case 'string':
-        return evalToString(spec.input, doc, vars, evaluate);
-      case 'bool':
-      case 'boolean':
-        return evalToBool(spec.input, doc, vars, evaluate);
-      case 'int':
-        return evalToInt(spec.input, doc, vars, evaluate);
-      case 'long':
-        return evalToLong(spec.input, doc, vars, evaluate);
-      case 'double':
-        return evalToDouble(spec.input, doc, vars, evaluate);
-      case 'decimal':
-        return evalToDecimal(spec.input, doc, vars, evaluate);
-      case 'date':
-        return evalToDate(spec.input, doc, vars, evaluate);
-      case 'objectid':
-        return evalToObjectId(spec.input, doc, vars, evaluate);
-      default:
-        throw new Error(`Unsupported target type '${targetType}' in $convert`);
+    if (getBSONTypeName(inputValue) === targetType) {
+      return inputValue;
     }
+    throw unsupported(inputValue, targetType);
   } catch (error) {
-    if (spec.onError !== undefined) {
+    if (spec.onError !== undefined && error instanceof MongoServerError && error.code === 241) {
       return evaluate(spec.onError, doc, vars);
     }
     throw error;
   }
-}
-
-// Import evalToString locally to avoid circular dependency issues
-function evalToString(
-  args: unknown,
-  doc: Document,
-  vars: VariableContext | undefined,
-  evaluate: EvaluateExpressionFn
-): string | null {
-  const value = evaluate(args, doc, vars);
-
-  if (value === null || value === undefined) {
-    return null;
-  }
-
-  if (typeof value === 'string') {
-    return value;
-  }
-
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value);
-  }
-
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-
-  if (value && typeof (value as { toHexString?: () => string }).toHexString === 'function') {
-    return (value as { toHexString: () => string }).toHexString();
-  }
-
-  return JSON.stringify(value);
 }
