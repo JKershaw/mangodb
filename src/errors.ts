@@ -361,3 +361,52 @@ export class InvalidNamespaceError extends Error {
     this.name = 'InvalidNamespaceError';
   }
 }
+
+/**
+ * Driver-side error raised for misuse of the API (mirrors the `mongodb`
+ * driver's `MongoAPIError`). Used by GridFS streams, e.g. writing to an
+ * upload stream after `abort()`.
+ */
+export class MongoAPIError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MongoAPIError';
+  }
+}
+
+/**
+ * Driver-side error for an invalid argument (mirrors the driver's
+ * `MongoInvalidArgumentError`), e.g. a GridFS download range outside the file.
+ */
+export class MongoInvalidArgumentError extends MongoAPIError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MongoInvalidArgumentError';
+  }
+}
+
+/**
+ * Driver-side runtime error (mirrors the driver's `MongoRuntimeError`).
+ * GridFS uses it for a missing file: the download stream's
+ * `FileNotFound: file <id> was not found` carries `code: 'ENOENT'`, and
+ * `delete`/`rename` throw it without a code, exactly as the driver does.
+ */
+export class MongoRuntimeError extends Error {
+  code?: string | number;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'MongoRuntimeError';
+  }
+}
+
+/**
+ * GridFS stream error (mirrors the driver's `MongoGridFSStreamError`), e.g.
+ * changing a download stream's range after it has started.
+ */
+export class MongoGridFSStreamError extends MongoRuntimeError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MongoGridFSStreamError';
+  }
+}

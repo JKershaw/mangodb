@@ -51,6 +51,21 @@ export class MangoDb {
   }
 
   /**
+   * The name of this database (same as the driver's `Db.databaseName`).
+   */
+  get databaseName(): string {
+    return this.name;
+  }
+
+  /**
+   * Directory holding this database's files (`<dataDir>/<dbName>`).
+   * @internal Used by GridFSBucket to keep file bytes beside the collections.
+   */
+  _storagePath(): string {
+    return join(this.dataDir, this.name);
+  }
+
+  /**
    * Get a collection instance.
    * Collection instances are cached and reused for the same name.
    * The generic type parameter T allows for typed document operations.

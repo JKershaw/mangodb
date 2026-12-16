@@ -302,6 +302,30 @@ These are fundamental differences from MongoDB's architecture:
 
 ---
 
+## GridFS
+
+`GridFSBucket` has the driver's API: `openUploadStream`, `openUploadStreamWithId`,
+`openDownloadStream` / `openDownloadStreamByName` (with `start`/`end` byte ranges and
+`revision`), `find`, `delete`, `rename` and `drop`, with the driver's error messages.
+Import it from MangoDB instead of `mongodb`; everything after construction is the same code.
+
+Storage differs on purpose:
+
+| Aspect | MongoDB | MangoDB |
+|--------|---------|---------|
+| File rows | `<bucket>.files` collection | `<bucket>.files` collection (same) |
+| File bytes | `<bucket>.chunks` collection | Plain files at `<dataDir>/<db>/<bucket>/<id>` |
+| Chunk size | Splits bytes into chunks | Recorded as `chunkSize`; bytes are one file |
+
+There is no `<bucket>.chunks` collection. Bucket names containing `/`, `\` or a null byte
+are refused, because the name becomes a folder.
+
+As in the driver, `end` defaults to `0` ("to the end of the file"), so pass both `start`
+and `end` for a range: `openDownloadStream(id, { start: 100 })` alone fails with
+`Stream start (100) must not be greater than stream end (0)` on both.
+
+---
+
 ## Not Applicable Features
 
 These features don't apply to file-based storage:
@@ -313,7 +337,6 @@ These features don't apply to file-based storage:
 - **Replica sets** - Single node only
 - **Sharding** - Single node only
 - **Change streams** - No real-time notifications
-- **GridFS** - Use filesystem directly
 
 ---
 

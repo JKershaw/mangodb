@@ -294,7 +294,7 @@ MangoDB stores data as JSON, not BSON. This affects some types:
 | `NaN` | Stored as NaN | Stored as `null` |
 | `Infinity` | Stored as Infinity | Stored as `null` |
 | `-Infinity` | Stored as -Infinity | Stored as `null` |
-| Binary data | Native BinData | Base64 string |
+| Binary data | Native BinData | `{ $binary: { base64, subType } }`, read back as `Binary` |
 | Decimal128 | Native decimal | JavaScript number |
 
 ### ObjectId Serialization

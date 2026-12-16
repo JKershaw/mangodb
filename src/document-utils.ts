@@ -1,8 +1,65 @@
 /**
  * Document utilities for serialization, path access, comparison, and cloning.
  */
-import { ObjectId } from 'bson';
+import { Binary, ObjectId } from 'bson';
 import type { Document } from './types.ts';
+
+/**
+ * Check whether a value is BSON binary data: a bson `Binary`, or a
+ * `Uint8Array` (which includes Node's `Buffer`).
+ * @description The driver stores all three as BSON binData and reads them
+ * back as a `Binary`. `Binary` is detected by its `_bsontype` tag rather than
+ * `instanceof`, so a `Binary` from another copy of the bson package (such as
+ * the one bundled with the `mongodb` driver) is recognised too.
+ * @param value - The value to check
+ * @returns True if the value is binary data
+ */
+export function isBinaryValue(value: unknown): value is Binary | Uint8Array {
+  return (
+    value instanceof Uint8Array ||
+    (value !== null &&
+      typeof value === 'object' &&
+      (value as { _bsontype?: unknown })._bsontype === 'Binary')
+  );
+}
+
+/**
+ * Normalise binary data to its bytes and BSON subtype.
+ * A plain `Uint8Array`/`Buffer` is subtype 0 (generic), as in the driver.
+ */
+export function binaryParts(value: Binary | Uint8Array): { bytes: Uint8Array; subType: number } {
+  if (value instanceof Uint8Array) {
+    return { bytes: value, subType: Binary.SUBTYPE_DEFAULT };
+  }
+  // Binary.buffer can be larger than the payload; `position` is its length.
+  return { bytes: value.buffer.subarray(0, value.position), subType: value.sub_type };
+}
+
+/**
+ * Copy binary data into a new `Binary`, the type the driver returns for
+ * binData fields.
+ */
+export function toBinary(value: Binary | Uint8Array): Binary {
+  const { bytes, subType } = binaryParts(value);
+  return new Binary(Buffer.from(bytes), subType);
+}
+
+/**
+ * Type guard for serialized Binary format ({ $binary: { base64, subType } }),
+ * the MongoDB Extended JSON v2 canonical form.
+ */
+export function isSerializedBinary(
+  value: unknown
+): value is { $binary: { base64: string; subType: string } } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const inner = (value as { $binary?: unknown }).$binary;
+  return (
+    inner !== null &&
+    typeof inner === 'object' &&
+    typeof (inner as { base64?: unknown }).base64 === 'string' &&
+    typeof (inner as { subType?: unknown }).subType === 'string'
+  );
+}
 
 /**
  * Type guard for serialized ObjectId format.
@@ -62,7 +119,8 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
     typeof value === 'object' &&
     !Array.isArray(value) &&
     !(value instanceof ObjectId) &&
-    !(value instanceof Date)
+    !(value instanceof Date) &&
+    !isBinaryValue(value)
   );
 }
 
@@ -90,12 +148,29 @@ export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'
     if (value instanceof Date) {
       return { $date: value.toISOString() };
     }
+    // Without this a Buffer fell through to isPlainObject and was written as
+    // { "0": .., "1": .. }, coming back as a plain object (MAN-46).
+    if (isBinaryValue(value)) {
+      const { bytes, subType } = binaryParts(value);
+      return {
+        $binary: {
+          base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+          subType: subType.toString(16).padStart(2, '0'),
+        },
+      };
+    }
   } else {
     if (isSerializedObjectId(value)) {
       return new ObjectId(value.$oid);
     }
     if (isSerializedDate(value)) {
       return new Date(value.$date);
+    }
+    if (isSerializedBinary(value)) {
+      return new Binary(
+        Buffer.from(value.$binary.base64, 'base64'),
+        parseInt(value.$binary.subType, 16)
+      );
     }
   }
 
@@ -373,15 +448,29 @@ function _getBSONTypeOrder(value: unknown): number {
     !Array.isArray(value) &&
     !(value instanceof Date) &&
     !(value instanceof RegExp) &&
-    !(value instanceof ObjectId)
+    !(value instanceof ObjectId) &&
+    !isBinaryValue(value)
   )
     return 4; // Object
   if (Array.isArray(value)) return 5; // Array
+  if (isBinaryValue(value)) return 6; // BinData
   if (value instanceof ObjectId) return 7; // ObjectId
   if (typeof value === 'boolean') return 8; // Boolean
   if (value instanceof Date) return 9; // Date
   if (value instanceof RegExp) return 11; // RegExp
   return 100; // Unknown types go last
+}
+
+/**
+ * Compare two binary values in MongoDB's binData order: length first, then
+ * subtype, then the bytes.
+ */
+function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
+  const pa = binaryParts(a);
+  const pb = binaryParts(b);
+  if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
+  if (pa.subType !== pb.subType) return pa.subType - pb.subType;
+  return Buffer.compare(pa.bytes, pb.bytes);
 }
 
 export function compareValues(a: unknown, b: unknown): number {
@@ -403,6 +492,10 @@ export function compareValues(a: unknown, b: unknown): number {
 
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() - b.getTime();
+  }
+
+  if (isBinaryValue(a) && isBinaryValue(b)) {
+    return compareBinary(a, b);
   }
 
   if (typeof a === typeof b) {
@@ -444,6 +537,10 @@ export function compareValues(a: unknown, b: unknown): number {
 export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boolean {
   if (a instanceof ObjectId && b instanceof ObjectId) {
     return a.equals(b);
+  }
+
+  if (isBinaryValue(a) || isBinaryValue(b)) {
+    return isBinaryValue(a) && isBinaryValue(b) && compareBinary(a, b) === 0;
   }
 
   if (a instanceof Date && b instanceof Date) {
@@ -520,6 +617,9 @@ export function cloneValue(value: unknown): unknown {
     return new ObjectId(value.toHexString());
   } else if (value instanceof Date) {
     return new Date(value.getTime());
+  } else if (isBinaryValue(value)) {
+    // A Buffer/Uint8Array becomes a Binary, as the driver returns it.
+    return toBinary(value);
   } else if (Array.isArray(value)) {
     return value.map((item) => cloneValue(item));
   } else if (value && typeof value === 'object') {

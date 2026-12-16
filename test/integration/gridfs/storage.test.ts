@@ -1,0 +1,149 @@
+/**
+ * GridFSBucket on-disk storage tests (MAN-46). MangoDB only: they check
+ * where the bytes live, which has no MongoDB equivalent.
+ *
+ * - file rows in `<db>/<bucket>.files.json`, bytes in `<db>/<bucket>/<key>`
+ * - bytes never inside the JSON
+ * - delete/drop/abort/failed uploads leave nothing behind
+ */
+
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MangoClient, GridFSBucket, type MangoDb } from '../../../src/index.ts';
+import type { GridFSBucketWriteStream } from '../../../src/gridfs.ts';
+import { isMongoDBMode } from '../../test-harness.ts';
+
+async function upload(stream: GridFSBucketWriteStream, data: Buffer | string): Promise<void> {
+  await pipeline(Readable.from([Buffer.from(data)]), stream);
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('GridFSBucket storage (MangoDB)', { skip: isMongoDBMode() }, () => {
+  let dataDir: string;
+  let client: MangoClient;
+  let db: MangoDb;
+  let dbDir: string;
+
+  before(async () => {
+    dataDir = join(tmpdir(), `mangodb_gridfs_${randomUUID()}`);
+    client = new MangoClient(dataDir);
+    await client.connect();
+    db = client.db('files_db');
+    dbDir = join(dataDir, 'files_db');
+  });
+
+  after(async () => {
+    await client.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it('keeps bytes as a plain file under <dataDir>/<db>/<bucket>/<id>, not in the JSON', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'attachments' });
+    const data = randomBytes(64 * 1024);
+    const up = bucket.openUploadStream('photo.jpg');
+    await upload(up, data);
+
+    const bytesPath = join(dbDir, 'attachments', up.id.toHexString());
+    assert.ok((await readFile(bytesPath)).equals(data));
+
+    const json = await readFile(join(dbDir, 'attachments.files.json'), 'utf-8');
+    assert.ok(json.length < 1024, `files JSON should hold only the row, got ${json.length} bytes`);
+    assert.ok(!json.includes(data.toString('base64').slice(0, 32)));
+    assert.match(json, /"filename": "photo.jpg"/);
+
+    // No chunks collection; the files collection is an ordinary collection.
+    const names = (await db.listCollections().toArray()).map((c) => c.name);
+    assert.ok(names.includes('attachments.files'));
+    assert.ok(!names.some((n) => n.endsWith('.chunks')));
+    const stats = await db.stats();
+    assert.ok(stats.collections >= 1);
+  });
+
+  it('stores non-ObjectId ids under a filesystem-safe name', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'odd_ids' });
+    await upload(bucket.openUploadStreamWithId('../../escape/../x', 'a'), 'aaa');
+    await upload(bucket.openUploadStreamWithId({ nested: 'id' }, 'b'), 'bbb');
+
+    const entries = await readdir(join(dbDir, 'odd_ids'));
+    assert.strictEqual(entries.length, 2);
+    for (const entry of entries) assert.match(entry, /^id-[0-9a-f]{64}$/);
+    assert.ok(!(await exists(join(dataDir, 'escape'))));
+  });
+
+  it('delete removes both the row and the bytes', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'del' });
+    const up = bucket.openUploadStream('gone.txt');
+    await upload(up, 'bye');
+    const bytesPath = join(dbDir, 'del', up.id.toHexString());
+    assert.ok(await exists(bytesPath));
+
+    await bucket.delete(up.id);
+    assert.ok(!(await exists(bytesPath)));
+    assert.strictEqual(await db.collection('del.files').countDocuments(), 0);
+  });
+
+  it('drop removes the bucket folder and the files collection', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'dropme' });
+    await upload(bucket.openUploadStream('a'), 'a');
+    await upload(bucket.openUploadStream('b'), 'b');
+
+    await bucket.drop();
+    assert.ok(!(await exists(join(dbDir, 'dropme'))));
+    assert.ok(!(await exists(join(dbDir, 'dropme.files.json'))));
+  });
+
+  it('abort, destroy and a failed upload leave no bytes or temp files', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'tidy' });
+    const dir = join(dbDir, 'tidy');
+
+    const aborted = bucket.openUploadStream('aborted');
+    aborted.on('error', () => {});
+    aborted.write('partial data');
+    await aborted.abort();
+
+    const destroyed = bucket.openUploadStream('destroyed');
+    destroyed.on('error', () => {});
+    destroyed.write('partial data');
+    await new Promise((resolve) =>
+      destroyed.destroy(new Error('client went away')).on('close', resolve)
+    );
+
+    await upload(bucket.openUploadStreamWithId('same', 'first'), 'first');
+    await assert.rejects(upload(bucket.openUploadStreamWithId('same', 'second'), 'second'), {
+      code: 11000,
+    });
+
+    const entries = await readdir(dir);
+    assert.strictEqual(entries.length, 1, `expected only the committed file, got ${entries}`);
+    assert.strictEqual(await readFile(join(dir, entries[0]), 'utf-8'), 'first');
+  });
+
+  it('refuses a bucket name that would leave the database folder', () => {
+    for (const bucketName of ['../evil', 'a/b', '..', '']) {
+      assert.throws(() => new GridFSBucket(db, { bucketName }), {
+        name: 'MongoInvalidArgumentError',
+      });
+    }
+  });
+
+  it('a Buffer field in an ordinary document is stored as $binary', async () => {
+    const collection = db.collection('blobs');
+    await collection.insertOne({ _id: 1, data: Buffer.from([1, 2, 3]) });
+    const json = JSON.parse(await readFile(join(dbDir, 'blobs.json'), 'utf-8'));
+    assert.deepStrictEqual(json[0].data, { $binary: { base64: 'AQID', subType: '00' } });
+  });
+});

@@ -913,7 +913,7 @@ export class MangoCollection<T extends Document = Document> {
       );
     }
 
-    return new MangoCursor<T>(
+    const cursor = new MangoCursor<T>(
       async () => {
         const documents = await this.readDocuments();
 
@@ -932,6 +932,13 @@ export class MangoCollection<T extends Document = Document> {
       options.projection || null,
       hintValidator
     );
+
+    // The driver accepts sort/skip/limit as find() options as well as cursor
+    // methods; these used to be silently ignored here.
+    if (options.sort) cursor.sort(options.sort);
+    if (options.skip !== undefined) cursor.skip(options.skip);
+    if (options.limit !== undefined) cursor.limit(options.limit);
+    return cursor;
   }
 
   /**
