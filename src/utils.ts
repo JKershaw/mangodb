@@ -1,5 +1,11 @@
 import { ObjectId } from 'bson';
-import { getValueByPath, setValueByPath, cloneValue } from './document-utils.ts';
+import {
+  getValueByPath,
+  setValueByPath,
+  cloneValue,
+  isBinaryValue,
+  compareBinary,
+} from './document-utils.ts';
 import {
   type ProjectionSpec,
   type ProjectionSlice,
@@ -92,6 +98,7 @@ export const EMPTY_ARRAY_MARKER = Symbol('emptyArray');
  * getTypeOrder("hello");         // Returns 4
  * getTypeOrder({ name: "x" });   // Returns 5
  * getTypeOrder([1, 2, 3]);       // Returns 6
+ * getTypeOrder(Buffer.from([1])); // Returns 7
  * getTypeOrder(new ObjectId());  // Returns 8
  * getTypeOrder(true);            // Returns 9
  * getTypeOrder(new Date());      // Returns 10
@@ -102,6 +109,7 @@ export function getTypeOrder(value: unknown): number {
   if (value === undefined || value === null) return 2; // Null (and missing)
   if (typeof value === 'number') return 3; // Numbers
   if (typeof value === 'string') return 4; // String
+  if (isBinaryValue(value)) return 7; // BinData
   if (typeof value === 'object' && !Array.isArray(value)) {
     if (value instanceof ObjectId) return 8; // ObjectId
     if (value instanceof Date) return 10; // Date
@@ -185,6 +193,10 @@ export function compareScalarValues(a: unknown, b: unknown): number {
     if (aHex < bHex) return -1;
     if (aHex > bHex) return 1;
     return 0;
+  }
+
+  if (isBinaryValue(a) && isBinaryValue(b)) {
+    return compareBinary(a, b);
   }
 
   // For objects, use JSON string comparison as fallback

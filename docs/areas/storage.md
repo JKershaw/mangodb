@@ -4,7 +4,7 @@ How MangoDB keeps data on disk: collection JSON files, value serialization, Grid
 
 ## Lessons
 
-- **A new value type needs every value path, not just the serializer.** Binary support (MAN-46, PR #57) touched serialize/deserialize, `cloneValue`, `isPlainObject`, `valuesEqual`, `compareValues`/`_getBSONTypeOrder` (all `src/document-utils.ts`) and `getBSONTypeCode` (`src/query-matcher.ts`). Miss `cloneValue` or `isPlainObject` and the value is silently walked key by key into a plain object.
+- **A new value type needs every value path, not just the serializer.** Binary support (MAN-46, PR #57) touched serialize/deserialize, `cloneValue`, `isPlainObject`, `valuesEqual`, `compareValues`/`_getBSONTypeOrder` (all `src/document-utils.ts`) `getBSONTypeCode` (`src/query-matcher.ts`), the sort type order `getTypeOrder`/`compareScalarValues` (`src/utils.ts`), index keys and hashes (`src/index-manager.ts`, keyed through `transformValue`), and the documents `findOneAndUpdate`/`findOneAndReplace` return (cloned). Miss `cloneValue` or `isPlainObject` and the value is silently walked key by key into a plain object.
 - **Detect bson types by `_bsontype`, not only `instanceof`.** Apps may pass values from the `mongodb` driver's bundled bson copy. `isBinaryValue` does this; ObjectId detection is still spelled several ways across the code (MAN-46).
 - **Never put file bytes in a collection.** Each collection is one JSON file rewritten whole on every write. GridFS keeps rows in `<bucket>.files` and bytes as plain files in `<db>/<bucket>/` (MAN-46).
 - **`insertOne` does not enforce `_id` uniqueness.** GridFS `_commit` raises the E11000 error itself. Remove that workaround when uniqueness is enforced in the collection (MAN-46 finding).

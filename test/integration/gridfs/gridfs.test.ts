@@ -127,6 +127,18 @@ describe(`GridFSBucket (${getTestModeName()})`, () => {
     assert.strictEqual(err.message, `FileNotFound: file ${up.id} was not found`);
   });
 
+  it('creates the {filename: 1, uploadDate: 1} index on the files collection on first upload', async () => {
+    const files = createGridFSBucket(db, { bucketName: 'idxcheck' });
+    await upload(files.openUploadStream('a.txt'), 'a');
+    const indexes = await db.collection('idxcheck.files').listIndexes().toArray();
+    assert.ok(
+      indexes.some(
+        (idx) => JSON.stringify(idx.key) === JSON.stringify({ filename: 1, uploadDate: 1 })
+      ),
+      `expected a {filename:1, uploadDate:1} index, got ${JSON.stringify(indexes.map((i) => i.key))}`
+    );
+  });
+
   it('round-trips binary content larger than several chunks', async () => {
     const files = bucket({ chunkSizeBytes: 1024 });
     const data = randomBytes(10 * 1024 + 17);

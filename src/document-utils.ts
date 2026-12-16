@@ -148,8 +148,8 @@ export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'
     if (value instanceof Date) {
       return { $date: value.toISOString() };
     }
-    // Without this a Buffer fell through to isPlainObject and was written as
-    // { "0": .., "1": .. }, coming back as a plain object (MAN-46).
+    // Checked before the array/plain-object branches below, which would
+    // otherwise write a Buffer's bytes as { "0": .., "1": .. }.
     if (isBinaryValue(value)) {
       const { bytes, subType } = binaryParts(value);
       return {
@@ -467,7 +467,7 @@ function _getBSONTypeOrder(value: unknown): number {
  * Compare two binary values in MongoDB's binData order: length first, then
  * subtype, then the bytes.
  */
-function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
+export function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
   const pa = binaryParts(a);
   const pb = binaryParts(b);
   if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
