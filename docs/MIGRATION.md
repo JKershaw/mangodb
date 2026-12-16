@@ -259,9 +259,14 @@ When using MangoDB, data is stored as JSON files:
     users.indexes.json      # Index metadata
     orders.json
     orders.indexes.json
+    fs.files.json           # GridFSBucket file rows (bucket 'fs')
+    fs/                     # GridFSBucket file bytes, one plain file per file id
+      6578a1...e3           #   ObjectId ids use their hex string
 ```
 
 Each collection file contains an array of documents. Index files contain index definitions.
+GridFS keeps file rows in an ordinary `<bucket>.files` collection and the bytes in a
+`<bucket>/` folder beside it; there is no `<bucket>.chunks` collection.
 
 ## Migrating Existing Data
 

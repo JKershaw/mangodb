@@ -214,6 +214,7 @@ export interface FindOptions {
   projection?: ProjectionSpec;
   sort?: SortSpec;
   skip?: number;
+  limit?: number;
 }
 
 /**
