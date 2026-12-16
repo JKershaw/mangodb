@@ -132,6 +132,29 @@ describe('GridFSBucket storage (MangoDB)', { skip: isMongoDBMode() }, () => {
     assert.strictEqual(await readFile(join(dir, entries[0]), 'utf-8'), 'first');
   });
 
+  it('a failed row insert removes the bytes it just placed', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'rowfail' });
+    const dir = join(dbDir, 'rowfail');
+    const files = bucket.s._filesCollection;
+    const realInsert = files.insertOne.bind(files);
+    let calls = 0;
+    files.insertOne = (async (...args: Parameters<typeof realInsert>) => {
+      if (calls++ === 0) throw new Error('disk full');
+      return realInsert(...args);
+    }) as typeof files.insertOne;
+
+    const up = bucket.openUploadStream('lost.txt');
+    await assert.rejects(upload(up, 'never committed'), /disk full/);
+    assert.ok(!(await exists(join(dir, up.id.toHexString()))));
+    const entries = await readdir(dir);
+    assert.deepStrictEqual(
+      entries.filter((e) => e.endsWith('.tmp')),
+      []
+    );
+    assert.deepStrictEqual(entries, []);
+    assert.strictEqual(await files.countDocuments(), 0);
+  });
+
   it('refuses a bucket name that would leave the database folder', () => {
     for (const bucketName of ['../evil', 'a/b', '..', '']) {
       assert.throws(() => new GridFSBucket(db, { bucketName }), {

@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getValueByPath } from './document-utils.ts';
+import { getValueByPath, transformValue } from './document-utils.ts';
 import {
   DuplicateKeyError,
   IndexNotFoundError,
@@ -113,13 +113,18 @@ export class IndexManager {
     if (value === undefined) {
       return JSON.stringify(null);
     }
-    if (value !== null && typeof (value as { toHexString?: () => string }).toHexString === 'function') {
+    if (
+      value !== null &&
+      typeof (value as { toHexString?: () => string }).toHexString === 'function'
+    ) {
       return JSON.stringify({ $oid: (value as { toHexString(): string }).toHexString() });
     }
     if (value instanceof Date) {
       return JSON.stringify({ $date: value.toISOString() });
     }
-    return JSON.stringify(value);
+    // Key through the storage serializer so a Buffer, Uint8Array and Binary
+    // (from any bson copy) all key as { $binary: { base64, subType } }.
+    return JSON.stringify(transformValue(value, 'serialize'));
   }
 
   /**
@@ -164,7 +169,9 @@ export class IndexManager {
       for (const indexInfo of indexes) {
         // Skip special index types (text, geo, hashed) for now
         const indexValues = Object.values(indexInfo.key);
-        if (indexValues.some((v) => v === 'text' || v === '2d' || v === '2dsphere' || v === 'hashed')) {
+        if (
+          indexValues.some((v) => v === 'text' || v === '2d' || v === '2dsphere' || v === 'hashed')
+        ) {
           continue;
         }
 
@@ -924,7 +931,7 @@ export class IndexManager {
     }
 
     // Use consistent JSON representation for hashing
-    return `hashed:${JSON.stringify(normalizedValue)}`;
+    return `hashed:${JSON.stringify(transformValue(normalizedValue, 'serialize'))}`;
   }
 
   /**
@@ -1036,7 +1043,7 @@ export class IndexManager {
         }
 
         const keyValue = this.extractKeyValue(doc, idx.key);
-        const keyStr = JSON.stringify(keyValue);
+        const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
         valueMap.set(keyStr, doc);
       }
       existingValues.set(idx.name, valueMap);
@@ -1059,7 +1066,7 @@ export class IndexManager {
         }
 
         const keyValue = this.extractKeyValue(doc, idx.key);
-        const keyStr = JSON.stringify(keyValue);
+        const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
         const valueMap = existingValues.get(idx.name)!;
 
         if (valueMap.has(keyStr)) {

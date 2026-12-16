@@ -49,6 +49,7 @@ import {
   getValueByPath,
   setValueByPath,
   documentsEqual,
+  cloneDocument,
 } from './document-utils.ts';
 
 import { matchesFilter } from './query-matcher.ts';
@@ -1729,7 +1730,10 @@ export class MangoCollection<T extends Document = Document> {
           await this.indexManager.addToIndexes(newDoc);
 
           if (returnAfter) {
-            return options.projection ? applyProjection(newDoc, options.projection) : newDoc;
+            // Clone so the result is driver-shaped (Buffer -> Binary) and
+            // does not alias the caller's input or the stored document.
+            const out = cloneDocument(newDoc);
+            return options.projection ? applyProjection(out, options.projection) : out;
           }
           return null;
         }
@@ -1770,7 +1774,7 @@ export class MangoCollection<T extends Document = Document> {
       // Update index data structures
       await this.indexManager.updateInIndexes(docToReplace, newDoc);
 
-      const resultDoc = returnAfter ? newDoc : docToReplace;
+      const resultDoc = cloneDocument(returnAfter ? newDoc : docToReplace);
       if (options.projection) {
         return applyProjection(resultDoc, options.projection);
       }
@@ -1859,7 +1863,10 @@ export class MangoCollection<T extends Document = Document> {
           await this.indexManager.addToIndexes(newDoc);
 
           if (returnAfter) {
-            return options.projection ? applyProjection(newDoc, options.projection) : newDoc;
+            // Clone so the result is driver-shaped (Buffer -> Binary) and
+            // does not alias the caller's input or the stored document.
+            const out = cloneDocument(newDoc);
+            return options.projection ? applyProjection(out, options.projection) : out;
           }
           return null;
         }
@@ -1897,7 +1904,7 @@ export class MangoCollection<T extends Document = Document> {
       // Update index data structures
       await this.indexManager.updateInIndexes(docToUpdate, updatedDoc);
 
-      const resultDoc = returnAfter ? updatedDoc : docToUpdate;
+      const resultDoc = cloneDocument(returnAfter ? updatedDoc : docToUpdate);
       if (options.projection) {
         return applyProjection(resultDoc, options.projection);
       }
