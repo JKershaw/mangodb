@@ -49,8 +49,10 @@ import {
   getValueByPath,
   setValueByPath,
   documentsEqual,
+  valuesEqual,
   cloneDocument,
 } from './document-utils.ts';
+import { formatBsonValue } from './bson-format.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 
@@ -69,6 +71,8 @@ import { analyzeQuery, type IndexScanPlan } from './query-analyzer.ts';
 
 import {
   MongoServerError,
+  MongoBulkWriteError,
+  type BulkWriteErrorEntry,
   TextIndexRequiredError,
   NamespaceNotFoundError,
   TargetNamespaceExistsError,
@@ -80,65 +84,6 @@ import { extractNearQuery, evaluateNear, GeoIndexRequiredError } from './geo/ind
 
 // Re-export types for backward compatibility
 export type { IndexKeySpec, CreateIndexOptions, IndexInfo };
-
-/** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
-export interface BulkWriteErrorEntry {
-  index: number;
-  code: number;
-  errmsg: string;
-  op: unknown;
-  errInfo?: unknown;
-}
-
-/**
- * Mirrors the driver's `MongoBulkWriteError`: what `insertMany` and
- * `bulkWrite` throw when any operation fails. `message` and `code` are the
- * first failure's; `writeErrors` lists every failure and `result` what was
- * written. Like any write error, it carries no `codeName`.
- */
-export class MongoBulkWriteError extends MongoServerError {
-  writeErrors: BulkWriteErrorEntry[];
-  result: BulkWriteResult;
-
-  constructor(writeErrors: BulkWriteErrorEntry[], result: BulkWriteResult) {
-    const first = writeErrors[0];
-    super(first.errmsg, first.code);
-    delete (this as { codeName?: string }).codeName;
-    this.writeErrors = writeErrors;
-    this.result = result;
-    (this as { errorResponse: unknown }).errorResponse = {
-      message: first.errmsg,
-      code: first.code,
-      writeErrors,
-    };
-  }
-
-  override get name(): string {
-    return 'MongoBulkWriteError';
-  }
-
-  get insertedCount(): number {
-    return this.result.insertedCount;
-  }
-  get matchedCount(): number {
-    return this.result.matchedCount;
-  }
-  get modifiedCount(): number {
-    return this.result.modifiedCount;
-  }
-  get deletedCount(): number {
-    return this.result.deletedCount;
-  }
-  get upsertedCount(): number {
-    return this.result.upsertedCount;
-  }
-  get insertedIds(): Record<number, ObjectId> {
-    return this.result.insertedIds;
-  }
-  get upsertedIds(): Record<number, ObjectId> {
-    return this.result.upsertedIds;
-  }
-}
 
 /**
  * Prefix an error raised while applying a write to a matched document the
@@ -239,6 +184,37 @@ function idsEqual(id1: unknown, id2: unknown): boolean {
   }
   // Fallback to strict equality for primitives
   return id1 === id2;
+}
+
+/**
+ * _id is immutable (server code 66, ImmutableField). Reject an update
+ * operator pass that changed or removed it; called before the unique-index
+ * check so a colliding new _id gives 66 rather than 11000.
+ */
+function assertIdUnchangedByUpdate(before: unknown, after: unknown): void {
+  const oldId = (before as { _id?: unknown })._id;
+  const newId = (after as { _id?: unknown })._id;
+  if (!valuesEqual(oldId, newId)) {
+    throw new MongoServerError(
+      "Performing an update on the path '_id' would modify the immutable field '_id'",
+      66
+    );
+  }
+}
+
+/**
+ * A replacement that names a different _id than the matched document is
+ * rejected with 66; a replacement without _id keeps the existing one.
+ */
+function assertIdUnchangedByReplacement(original: unknown, replacement: unknown): void {
+  if (!replacement || !('_id' in (replacement as object))) return;
+  const newId = (replacement as { _id?: unknown })._id;
+  if (!valuesEqual(original, newId)) {
+    throw new MongoServerError(
+      `After applying the update, the (immutable) field '_id' was found to have been altered to _id: ${formatBsonValue(newId)}`,
+      66
+    );
+  }
 }
 
 /**
@@ -1561,6 +1537,7 @@ export class MangoCollection<T extends Document = Document> {
             };
 
             const updatedDoc = applyUpdateOperators(doc, update, context);
+            assertIdUnchangedByUpdate(doc, updatedDoc);
 
             if (!documentsEqual(doc, updatedDoc)) {
               modifiedCount++;
@@ -1804,6 +1781,7 @@ export class MangoCollection<T extends Document = Document> {
       const originalId = (docToReplace as { _id?: unknown })._id;
       try {
         checkReplacementFields(replacement);
+        assertIdUnchangedByReplacement(originalId, replacement);
       } catch (error) {
         throw planExecutorError(error, 'update');
       }
@@ -2020,6 +1998,7 @@ export class MangoCollection<T extends Document = Document> {
       const originalId = (docToReplace as { _id?: ObjectId })._id;
       try {
         checkReplacementFields(replacement);
+        assertIdUnchangedByReplacement(originalId, replacement);
       } catch (error) {
         throw planExecutorError(error, 'findAndModify');
       }
@@ -2169,6 +2148,7 @@ export class MangoCollection<T extends Document = Document> {
       let updatedDoc: T;
       try {
         updatedDoc = applyUpdateOperators(docToUpdate, update);
+        assertIdUnchangedByUpdate(docToUpdate, updatedDoc);
       } catch (error) {
         throw planExecutorError(error, 'findAndModify');
       }
