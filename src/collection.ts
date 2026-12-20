@@ -235,6 +235,7 @@ function assertIdUnchangedByReplacement(original: unknown, replacement: unknown)
  */
 export class MangoCollection<T extends Document = Document> {
   private readonly filePath: string;
+  private readonly indexFilePath: string;
   private readonly indexManager: IndexManager;
   private readonly dataDir: string;
   private readonly dbName: string;
@@ -258,8 +259,8 @@ export class MangoCollection<T extends Document = Document> {
     this.dbName = dbName;
     this.name = collectionName;
     this.filePath = join(dataDir, dbName, `${collectionName}.json`);
-    const indexFilePath = join(dataDir, dbName, `${collectionName}.indexes.json`);
-    this.indexManager = new IndexManager(indexFilePath, dbName, collectionName);
+    this.indexFilePath = join(dataDir, dbName, `${collectionName}.indexes.json`);
+    this.indexManager = new IndexManager(this.indexFilePath, dbName, collectionName);
   }
 
   /** The collection's name (as on the driver's `Collection`). */
@@ -301,6 +302,44 @@ export class MangoCollection<T extends Document = Document> {
       }
       throw error;
     }
+  }
+
+  /**
+   * Identity of one file's current on-disk version, or 'missing'.
+   * Writes replace the file by renaming a fresh temp file over it, so every
+   * write gives a new inode; size and nanosecond mtime guard inode reuse.
+   */
+  private async fileStamp(path: string): Promise<string> {
+    try {
+      const s = await stat(path, { bigint: true });
+      return `${s.ino}:${s.size}:${s.mtimeNs}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return 'missing';
+      }
+      throw error;
+    }
+  }
+
+  /** Stamp of the data file and index metadata file together. */
+  private async storageStamp(): Promise<string> {
+    const [data, idx] = await Promise.all([
+      this.fileStamp(this.filePath),
+      this.fileStamp(this.indexFilePath),
+    ]);
+    return `${data}|${idx}`;
+  }
+
+  /**
+   * Read the documents together with the stamp of the on-disk state they
+   * came from. The stamp is null when the files changed during the read, so
+   * the documents cannot be tied to one state (the index is then not used).
+   */
+  private async readDocumentsWithStamp(): Promise<{ documents: T[]; stamp: string | null }> {
+    const before = await this.storageStamp();
+    const documents = await this.readDocuments();
+    const after = await this.storageStamp();
+    return { documents, stamp: before === after ? before : null };
   }
 
   private async writeDocuments(documents: T[]): Promise<void> {
@@ -377,16 +416,6 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   /**
-   * Ensure index data structures are built for query optimization.
-   * Builds indexes lazily on first query after documents are loaded.
-   */
-  private async ensureIndexesBuilt(documents: T[]): Promise<void> {
-    if (!this.indexManager.isIndexDataBuilt()) {
-      await this.indexManager.buildIndexes(documents);
-    }
-  }
-
-  /**
    * Execute an index lookup plan and return matching documents.
    *
    * @param plan - The index scan plan from query analysis
@@ -436,17 +465,33 @@ export class MangoCollection<T extends Document = Document> {
    * Try to use an index for a query.
    * Returns matching documents if index can be used, null otherwise.
    *
+   * The index is only used when its data was built from the same on-disk
+   * state as `documents` (see IndexManager.builtStamp): any other client may
+   * have written since this one last built it (MAN-51).
+   *
    * @param filter - The query filter
    * @param documents - All documents in the collection
+   * @param stamp - Stamp of the on-disk state `documents` were read from
    * @returns Matching documents if index used, null for full scan fallback
    */
-  private async tryIndexLookup(filter: Filter<T>, documents: T[]): Promise<T[] | null> {
-    // Ensure indexes are built
-    await this.ensureIndexesBuilt(documents);
+  private async tryIndexLookup(
+    filter: Filter<T>,
+    documents: T[],
+    stamp: string | null
+  ): Promise<T[] | null> {
+    if (stamp === null) {
+      return null; // Files changed mid-read: no state to tie an index to
+    }
 
-    // Analyze the query
-    const indexes = await this.indexManager.indexes();
-    const plan = analyzeQuery(filter, indexes);
+    await this.indexManager.ensureBuiltFor(documents, stamp);
+
+    // From here to the lookup there is no await, so no concurrent query can
+    // rebuild the index data between this check and its use. Plan against the
+    // metadata the data was built with, not the file's current contents.
+    if (!this.indexManager.isBuiltFor(stamp)) {
+      return null;
+    }
+    const plan = analyzeQuery(filter, this.indexManager.builtIndexInfos());
 
     if (!plan) {
       return null; // Full scan required
@@ -861,9 +906,6 @@ export class MangoCollection<T extends Document = Document> {
       documents.push(docWithId);
       await this.writeDocuments(documents);
 
-      // Update index data structures
-      await this.indexManager.addToIndexes(docWithId);
-
       return {
         acknowledged: true,
         insertedId: (docWithId as unknown as { _id: ObjectId })._id,
@@ -929,11 +971,6 @@ export class MangoCollection<T extends Document = Document> {
       if (inserted.length > 0) {
         documents.push(...inserted);
         await this.writeDocuments(documents);
-
-        // Update index data structures
-        for (const docWithId of inserted) {
-          await this.indexManager.addToIndexes(docWithId);
-        }
       }
 
       if (errors.length > 0) {
@@ -1007,13 +1044,13 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async findOne(filter: Filter<T> = {}, options: FindOptions = {}): Promise<T | null> {
-    const documents = await this.readDocuments();
+    const { documents, stamp } = await this.readDocumentsWithStamp();
 
     // Check if this is a text search query - always use filterWithTextSupport for $text
     const hasTextQuery = '$text' in (filter as Record<string, unknown>);
 
     // Try to use index lookup for better performance (skip for $text queries)
-    let filtered = hasTextQuery ? null : await this.tryIndexLookup(filter, documents);
+    let filtered = hasTextQuery ? null : await this.tryIndexLookup(filter, documents, stamp);
 
     // Fallback to full scan if index couldn't be used
     if (filtered === null) {
@@ -1117,13 +1154,15 @@ export class MangoCollection<T extends Document = Document> {
 
     const cursor = new MangoCursor<T>(
       async () => {
-        const documents = await this.readDocuments();
+        const { documents, stamp } = await this.readDocumentsWithStamp();
 
         // Check if this is a text search query - always use filterWithTextSupport for $text
         const hasTextQuery = '$text' in (filter as Record<string, unknown>);
 
         // Try to use index lookup for better performance (skip for $text queries)
-        const indexResult = hasTextQuery ? null : await this.tryIndexLookup(filter, documents);
+        const indexResult = hasTextQuery
+          ? null
+          : await this.tryIndexLookup(filter, documents, stamp);
         if (indexResult !== null) {
           return indexResult;
         }
@@ -1298,7 +1337,6 @@ export class MangoCollection<T extends Document = Document> {
     return this.mutex.runExclusive(async () => {
       const documents = await this.readDocuments();
       let deletedCount = 0;
-      let deletedDoc: T | null = null;
 
       const remaining: T[] = [];
       let deleted = false;
@@ -1307,18 +1345,12 @@ export class MangoCollection<T extends Document = Document> {
         if (!deleted && matchesFilter(doc, filter)) {
           deleted = true;
           deletedCount = 1;
-          deletedDoc = doc;
         } else {
           remaining.push(doc);
         }
       }
 
       await this.writeDocuments(remaining);
-
-      // Update index data structures
-      if (deletedDoc) {
-        await this.indexManager.removeFromIndexes(deletedDoc);
-      }
 
       return {
         acknowledged: true,
@@ -1361,11 +1393,6 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       await this.writeDocuments(remaining);
-
-      // Update index data structures
-      for (const doc of deletedDocs) {
-        await this.indexManager.removeFromIndexes(doc);
-      }
 
       return {
         acknowledged: true,
@@ -1513,7 +1540,6 @@ export class MangoCollection<T extends Document = Document> {
 
       const updatedDocuments: T[] = [];
       const modifiedDocs: T[] = [];
-      const originalDocs: T[] = []; // Track original versions for index updates
       const unchangedDocs: T[] = [];
 
       // Create context for positional update operators
@@ -1521,7 +1547,6 @@ export class MangoCollection<T extends Document = Document> {
         arrayFilters: options.arrayFilters,
       };
 
-      let upsertedDoc: T | null = null;
       try {
         for (const doc of documents) {
           const shouldMatch = limitOne ? matchedCount === 0 : true;
@@ -1542,7 +1567,6 @@ export class MangoCollection<T extends Document = Document> {
             if (!documentsEqual(doc, updatedDoc)) {
               modifiedCount++;
               modifiedDocs.push(updatedDoc);
-              originalDocs.push(doc);
               updatedDocuments.push(updatedDoc);
             } else {
               unchangedDocs.push(doc);
@@ -1574,7 +1598,6 @@ export class MangoCollection<T extends Document = Document> {
           upsertedCount = 1;
           modifiedDocs.push(newDoc);
           updatedDocuments.push(newDoc);
-          upsertedDoc = newDoc;
         }
 
         if (modifiedDocs.length > 0) {
@@ -1585,14 +1608,6 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       await this.writeDocuments(updatedDocuments);
-
-      // Update index data structures
-      for (let i = 0; i < originalDocs.length; i++) {
-        await this.indexManager.updateInIndexes(originalDocs[i], modifiedDocs[i]);
-      }
-      if (upsertedDoc) {
-        await this.indexManager.addToIndexes(upsertedDoc);
-      }
 
       return {
         acknowledged: true,
@@ -1757,9 +1772,6 @@ export class MangoCollection<T extends Document = Document> {
           documents.push(newDoc);
           await this.writeDocuments(documents);
 
-          // Update index data structures
-          await this.indexManager.addToIndexes(newDoc);
-
           return {
             acknowledged: true,
             matchedCount: 0,
@@ -1821,9 +1833,6 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       await this.writeDocuments(documents);
-
-      // Update index data structures
-      await this.indexManager.updateInIndexes(docToReplace, newDoc);
 
       return {
         acknowledged: true,
@@ -1897,9 +1906,6 @@ export class MangoCollection<T extends Document = Document> {
       });
 
       await this.writeDocuments(remaining);
-
-      // Update index data structures
-      await this.indexManager.removeFromIndexes(docToDelete);
 
       if (options.projection) {
         return applyProjection(docToDelete, options.projection);
@@ -1976,9 +1982,6 @@ export class MangoCollection<T extends Document = Document> {
           documents.push(newDoc);
           await this.writeDocuments(documents);
 
-          // Update index data structures
-          await this.indexManager.addToIndexes(newDoc);
-
           if (returnAfter) {
             // Clone so the result is driver-shaped (Buffer -> Binary) and
             // does not alias the caller's input or the stored document.
@@ -2030,9 +2033,6 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       await this.writeDocuments(updatedDocuments);
-
-      // Update index data structures
-      await this.indexManager.updateInIndexes(docToReplace, newDoc);
 
       const resultDoc = cloneDocument(returnAfter ? newDoc : docToReplace);
       if (options.projection) {
@@ -2124,9 +2124,6 @@ export class MangoCollection<T extends Document = Document> {
           documents.push(newDoc);
           await this.writeDocuments(documents);
 
-          // Update index data structures
-          await this.indexManager.addToIndexes(newDoc);
-
           if (returnAfter) {
             // Clone so the result is driver-shaped (Buffer -> Binary) and
             // does not alias the caller's input or the stored document.
@@ -2175,9 +2172,6 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       await this.writeDocuments(updatedDocuments);
-
-      // Update index data structures
-      await this.indexManager.updateInIndexes(docToUpdate, updatedDoc);
 
       const resultDoc = cloneDocument(returnAfter ? updatedDoc : docToUpdate);
       if (options.projection) {
@@ -2441,9 +2435,8 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       // Delete index file
-      const indexFilePath = this.filePath.replace('.json', '.indexes.json');
       try {
-        await unlink(indexFilePath);
+        await unlink(this.indexFilePath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw error;
@@ -2486,9 +2479,8 @@ export class MangoCollection<T extends Document = Document> {
       // File doesn't exist, size is 0
     }
 
-    const indexFilePath = this.filePath.replace('.json', '.indexes.json');
     try {
-      const indexStat = await stat(indexFilePath);
+      const indexStat = await stat(this.indexFilePath);
       indexSize = indexStat.size;
     } catch {
       // Index file doesn't exist, size is 0
@@ -2559,7 +2551,6 @@ export class MangoCollection<T extends Document = Document> {
       const dbDir = dirname(this.filePath);
       const newFilePath = join(dbDir, `${newName}.json`);
       const newIndexPath = join(dbDir, `${newName}.indexes.json`);
-      const currentIndexPath = this.filePath.replace('.json', '.indexes.json');
 
       // Check if target exists
       let targetExists = false;
@@ -2592,8 +2583,8 @@ export class MangoCollection<T extends Document = Document> {
 
       // Rename index file if it exists
       try {
-        await access(currentIndexPath);
-        await renameFile(currentIndexPath, newIndexPath);
+        await access(this.indexFilePath);
+        await renameFile(this.indexFilePath, newIndexPath);
       } catch {
         // Index file doesn't exist, that's okay
       }
