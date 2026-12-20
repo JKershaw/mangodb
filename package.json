@@ -26,7 +26,7 @@
     "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test 'test/**/*.test.ts'",
     "test:coverage:ci": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=85 'test/**/*.test.ts'",
     "prepublishOnly": "npm run clean && npm run build && npm test",
-    "prepare": "husky",
+    "prepare": "husky && npm run build",
     "lint": "eslint src/ test/",
     "lint:fix": "eslint src/ test/ --fix",
     "format": "prettier --write 'src/**/*.ts' 'test/**/*.ts'",
