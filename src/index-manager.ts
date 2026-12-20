@@ -268,8 +268,8 @@ export class IndexManager {
   }
 
   /**
-   * Clear all index data structures.
-   * Called when collection is dropped.
+   * Clear all index data structures, so the next query rebuilds them.
+   * Called when index metadata changes and when the collection is dropped.
    */
   clearIndexData(): void {
     this.indexData.clear();

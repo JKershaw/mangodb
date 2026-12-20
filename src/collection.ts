@@ -2166,9 +2166,8 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       // Delete index file
-      const indexFilePath = this.filePath.replace('.json', '.indexes.json');
       try {
-        await unlink(indexFilePath);
+        await unlink(this.indexFilePath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw error;
@@ -2211,9 +2210,8 @@ export class MangoCollection<T extends Document = Document> {
       // File doesn't exist, size is 0
     }
 
-    const indexFilePath = this.filePath.replace('.json', '.indexes.json');
     try {
-      const indexStat = await stat(indexFilePath);
+      const indexStat = await stat(this.indexFilePath);
       indexSize = indexStat.size;
     } catch {
       // Index file doesn't exist, size is 0
@@ -2295,7 +2293,6 @@ export class MangoCollection<T extends Document = Document> {
       const dbDir = dirname(this.filePath);
       const newFilePath = join(dbDir, `${newName}.json`);
       const newIndexPath = join(dbDir, `${newName}.indexes.json`);
-      const currentIndexPath = this.filePath.replace('.json', '.indexes.json');
 
       // Check if target exists
       let targetExists = false;
@@ -2328,8 +2325,8 @@ export class MangoCollection<T extends Document = Document> {
 
       // Rename index file if it exists
       try {
-        await access(currentIndexPath);
-        await renameFile(currentIndexPath, newIndexPath);
+        await access(this.indexFilePath);
+        await renameFile(this.indexFilePath, newIndexPath);
       } catch {
         // Index file doesn't exist, that's okay
       }
