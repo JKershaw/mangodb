@@ -244,12 +244,18 @@ export interface TestCollection<T extends Document = Document> {
   rename(newName: string, options?: RenameOptions): Promise<TestCollection<T>>;
 }
 
-export interface TestCursor<T> {
+export interface TestCursor<T> extends AsyncIterable<T> {
   sort(spec: Document): TestCursor<T>;
   limit(n: number): TestCursor<T>;
   skip(n: number): TestCursor<T>;
   hint(indexHint: string | Document): TestCursor<T>;
   toArray(): Promise<T[]>;
+  next(): Promise<T | null>;
+  hasNext(): Promise<boolean>;
+  forEach(iterator: (doc: T) => boolean | void): Promise<void>;
+  close(): Promise<void>;
+  readonly closed: boolean;
+  stream(): Readable;
 }
 
 export interface AggregationCursor<T> {
