@@ -4,6 +4,8 @@
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
+import { MongoServerError } from '../../errors.ts';
+import { formatServerNumber } from './arithmetic.ts';
 
 /**
  * Helper to validate a single numeric argument.
@@ -24,7 +26,10 @@ function validateNumericArg(
 
   if (typeof value !== 'number') {
     const typeName = getBSONTypeName(value);
-    throw new Error(`${operatorName} only supports numeric types, not ${typeName}`);
+    throw new MongoServerError(
+      `${operatorName} only supports numeric types, not ${typeName}`,
+      28765
+    );
   }
 
   return value;
@@ -52,7 +57,10 @@ export function evalSin(
 
   // Infinity throws error in MongoDB
   if (!Number.isFinite(value)) {
-    throw new Error("cannot apply $sin to -inf, value must be in (-inf,inf)");
+    throw new MongoServerError(
+      `cannot apply $sin to ${formatServerNumber(value)}, value must be in (-inf,inf)`,
+      50989
+    );
   }
 
   return Math.sin(value);
@@ -78,7 +86,10 @@ export function evalCos(
   }
 
   if (!Number.isFinite(value)) {
-    throw new Error("cannot apply $cos to -inf, value must be in (-inf,inf)");
+    throw new MongoServerError(
+      `cannot apply $cos to ${formatServerNumber(value)}, value must be in (-inf,inf)`,
+      50989
+    );
   }
 
   return Math.cos(value);
@@ -104,7 +115,10 @@ export function evalTan(
   }
 
   if (!Number.isFinite(value)) {
-    throw new Error("cannot apply $tan to -inf, value must be in (-inf,inf)");
+    throw new MongoServerError(
+      `cannot apply $tan to ${formatServerNumber(value)}, value must be in (-inf,inf)`,
+      50989
+    );
   }
 
   return Math.tan(value);
@@ -132,7 +146,10 @@ export function evalAsin(
 
   // MongoDB throws for values outside [-1, 1]
   if (value < -1 || value > 1) {
-    throw new Error(`cannot apply $asin to ${value}, value must be in [-1,1]`);
+    throw new MongoServerError(
+      `cannot apply $asin to ${formatServerNumber(value)}, value must be in [-1,1]`,
+      50989
+    );
   }
 
   return Math.asin(value);
@@ -160,7 +177,10 @@ export function evalAcos(
 
   // MongoDB throws for values outside [-1, 1]
   if (value < -1 || value > 1) {
-    throw new Error(`cannot apply $acos to ${value}, value must be in [-1,1]`);
+    throw new MongoServerError(
+      `cannot apply $acos to ${formatServerNumber(value)}, value must be in [-1,1]`,
+      50989
+    );
   }
 
   return Math.acos(value);
@@ -208,12 +228,12 @@ export function evalAtan2(
 
   if (typeof y !== 'number') {
     const typeName = getBSONTypeName(y);
-    throw new Error(`$atan2 only supports numeric types, not ${typeName}`);
+    throw new MongoServerError(`$atan2 only supports numeric types, not ${typeName}`, 51044);
   }
 
   if (typeof x !== 'number') {
     const typeName = getBSONTypeName(x);
-    throw new Error(`$atan2 only supports numeric types, not ${typeName}`);
+    throw new MongoServerError(`$atan2 only supports numeric types, not ${typeName}`, 51045);
   }
 
   if (Number.isNaN(y) || Number.isNaN(x)) {
@@ -333,7 +353,10 @@ export function evalAcosh(
 
   // MongoDB throws for values < 1
   if (value < 1) {
-    throw new Error(`cannot apply $acosh to ${value}, value must be in [1,inf]`);
+    throw new MongoServerError(
+      `cannot apply $acosh to ${formatServerNumber(value)}, value must be in [1,inf]`,
+      50989
+    );
   }
 
   return Math.acosh(value);
@@ -361,7 +384,10 @@ export function evalAtanh(
 
   // MongoDB throws for values outside [-1, 1]
   if (value < -1 || value > 1) {
-    throw new Error(`cannot apply $atanh to ${value}, value must be in [-1,1]`);
+    throw new MongoServerError(
+      `cannot apply $atanh to ${formatServerNumber(value)}, value must be in [-1,1]`,
+      50989
+    );
   }
 
   return Math.atanh(value);

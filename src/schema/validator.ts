@@ -12,6 +12,8 @@ import {
   matchesBSONType,
 } from '../query-matcher.ts';
 import { valuesEqual } from '../document-utils.ts';
+import { MongoServerError } from '../errors.ts';
+import { serverTypeName } from '../utils.ts';
 
 /**
  * Map JSON Schema types to BSON types.
@@ -19,7 +21,6 @@ import { valuesEqual } from '../document-utils.ts';
 const JSON_TO_BSON_TYPE: Record<string, string> = {
   string: 'string',
   number: 'number', // matches int, long, double, decimal
-  integer: 'int',
   boolean: 'bool',
   object: 'object',
   array: 'array',
@@ -34,6 +35,8 @@ const JSON_TO_BSON_TYPE: Record<string, string> = {
  * @returns true if the document matches the schema
  */
 export function validateDocument(doc: unknown, schema: MongoJSONSchema): boolean {
+  checkSchemaKeywords(schema);
+
   // Metadata fields are ignored (title, description)
 
   // Type validation (bsonType or type)
@@ -70,9 +73,7 @@ export function validateDocument(doc: unknown, schema: MongoJSONSchema): boolean
   }
 
   if (schema.oneOf !== undefined) {
-    const matchCount = schema.oneOf.filter((subSchema) =>
-      validateDocument(doc, subSchema)
-    ).length;
+    const matchCount = schema.oneOf.filter((subSchema) => validateDocument(doc, subSchema)).length;
     if (matchCount !== 1) {
       return false;
     }
@@ -116,6 +117,67 @@ export function validateDocument(doc: unknown, schema: MongoJSONSchema): boolean
 }
 
 /**
+ * Reject malformed `type`, `bsonType` and `required` keywords with the
+ * server's parse errors.
+ */
+function checkSchemaKeywords(schema: MongoJSONSchema): void {
+  if (schema.type !== undefined && schema.bsonType !== undefined) {
+    throw new MongoServerError("Cannot specify both $jsonSchema keywords 'type' and 'bsonType'", 9);
+  }
+  for (const keyword of ['type', 'bsonType'] as const) {
+    const value: unknown = schema[keyword];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' && !Array.isArray(value)) {
+      throw new MongoServerError(
+        `$jsonSchema keyword '${keyword}' must be either a string or an array of strings`,
+        14
+      );
+    }
+    const names: unknown[] = Array.isArray(value) ? value : [value];
+    if (names.some((name) => typeof name !== 'string')) {
+      throw new MongoServerError(
+        `$jsonSchema keyword '${keyword}' array elements must be strings`,
+        14
+      );
+    }
+    if (names.length === 0) {
+      throw new MongoServerError(`$jsonSchema keyword '${keyword}' must name at least one type`, 9);
+    }
+    for (const name of names as string[]) {
+      if (keyword === 'type' && name === 'integer') {
+        throw new MongoServerError("$jsonSchema type 'integer' is not currently supported.", 9);
+      }
+      const known =
+        keyword === 'type'
+          ? Object.hasOwn(JSON_TO_BSON_TYPE, name)
+          : name === 'number' || Object.hasOwn(BSON_TYPE_ALIASES, name);
+      if (!known) {
+        throw new MongoServerError(`Unknown type name alias: ${name}`, 2);
+      }
+    }
+  }
+  const required: unknown = schema.required;
+  if (required !== undefined) {
+    if (!Array.isArray(required)) {
+      throw new MongoServerError(
+        `$jsonSchema keyword 'required' must be an array, but found an element of type ${serverTypeName(required)}`,
+        14
+      );
+    }
+    const nonString = required.find((field) => typeof field !== 'string');
+    if (nonString !== undefined) {
+      throw new MongoServerError(
+        `$jsonSchema keyword 'required' must be an array of strings, but found an element of type: ${serverTypeName(nonString)}`,
+        14
+      );
+    }
+    if (required.length === 0) {
+      throw new MongoServerError("$jsonSchema keyword 'required' cannot be an empty array", 9);
+    }
+  }
+}
+
+/**
  * Check if value is a plain object (not array, not null, not special type).
  */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -144,7 +206,7 @@ function validateBsonType(value: unknown, bsonType: string | string[]): boolean 
 
     // Check if type is valid
     if (!(type in BSON_TYPE_ALIASES)) {
-      throw new Error(`Unknown bsonType: ${type}`);
+      throw new MongoServerError(`Unknown type name alias: ${type}`, 2);
     }
 
     return matchesBSONType(value, type);
@@ -160,18 +222,13 @@ function validateJsonSchemaType(value: unknown, type: string | string[]): boolea
   return types.some((t) => {
     const bsonType = JSON_TO_BSON_TYPE[t];
     if (!bsonType) {
-      throw new Error(`Unknown JSON Schema type: ${t}`);
+      throw new MongoServerError(`Unknown type name alias: ${t}`, 2);
     }
 
     // "number" in JSON Schema matches any numeric type
     if (t === 'number') {
       const valueType = getBSONTypeCode(value);
       return NUMBER_TYPE_CODES.has(valueType);
-    }
-
-    // "integer" specifically checks for int type
-    if (t === 'integer') {
-      return typeof value === 'number' && Number.isInteger(value);
     }
 
     return matchesBSONType(value, bsonType);
@@ -188,18 +245,11 @@ function validateEnum(value: unknown, enumValues: unknown[]): boolean {
 /**
  * Validate object-specific constraints.
  */
-function validateObjectConstraints(
-  obj: Record<string, unknown>,
-  schema: MongoJSONSchema
-): boolean {
+function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJSONSchema): boolean {
   const objKeys = Object.keys(obj);
 
   // required validation
   if (schema.required !== undefined) {
-    // MongoDB rejects empty required arrays
-    if (schema.required.length === 0) {
-      throw new Error("$jsonSchema keyword 'required' cannot be an empty array");
-    }
     for (const field of schema.required) {
       if (!(field in obj)) {
         return false;
@@ -243,9 +293,7 @@ function validateObjectConstraints(
   // additionalProperties validation
   if (schema.additionalProperties !== undefined) {
     const declaredProps = new Set(Object.keys(schema.properties || {}));
-    const patternRegexes = Object.keys(schema.patternProperties || {}).map(
-      (p) => new RegExp(p)
-    );
+    const patternRegexes = Object.keys(schema.patternProperties || {}).map((p) => new RegExp(p));
 
     for (const key of objKeys) {
       // Skip if property is declared in properties

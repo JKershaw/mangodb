@@ -2,7 +2,9 @@
  * MongoDB-compatible error classes for MangoDB.
  */
 
-import type { IndexKeySpec } from './types.ts';
+import type { ObjectId } from 'bson';
+import type { IndexKeySpec, BulkWriteResult } from './types.ts';
+import { formatBsonDocument } from './bson-format.ts';
 
 /**
  * MongoDB error codes used by MangoDB error classes.
@@ -13,12 +15,162 @@ export const MONGO_ERROR_CODES = {
   INDEX_NOT_FOUND: 27,
   NAMESPACE_NOT_FOUND: 26,
   NAMESPACE_EXISTS: 48,
-  INVALID_OPTIONS: 67,
+  CANNOT_CREATE_INDEX: 67,
   INVALID_NAMESPACE: 73,
   CANNOT_DROP_ID_INDEX: 72,
   DUPLICATE_KEY: 11000,
-  BAD_VALUE: 17007,
+  BAD_VALUE: 2,
 } as const;
+
+/**
+ * Names for the server error codes MangoDB raises. A code with no named
+ * entry in the server's error_codes.yml is an assertion id, which the server
+ * reports with the code name `Location<code>`.
+ * @see https://github.com/mongodb/mongo/blob/master/src/mongo/base/error_codes.yml
+ */
+const CODE_NAMES: Record<number, string> = {
+  1: 'InternalError',
+  2: 'BadValue',
+  4: 'NoSuchKey',
+  9: 'FailedToParse',
+  14: 'TypeMismatch',
+  15: 'Overflow',
+  16: 'InvalidLength',
+  17: 'ProtocolError',
+  20: 'IllegalOperation',
+  22: 'InvalidBSON',
+  26: 'NamespaceNotFound',
+  27: 'IndexNotFound',
+  28: 'PathNotViable',
+  30: 'InvalidPath',
+  40: 'ConflictingUpdateOperators',
+  48: 'NamespaceExists',
+  52: 'DollarPrefixedFieldName',
+  53: 'InvalidIdField',
+  54: 'NotSingleValueField',
+  55: 'InvalidDBRef',
+  56: 'EmptyFieldName',
+  57: 'DottedFieldName',
+  59: 'CommandNotFound',
+  66: 'ImmutableField',
+  67: 'CannotCreateIndex',
+  68: 'IndexAlreadyExists',
+  72: 'InvalidOptions',
+  73: 'InvalidNamespace',
+  85: 'IndexOptionsConflict',
+  86: 'IndexKeySpecsConflict',
+  96: 'OperationFailed',
+  121: 'DocumentValidationFailure',
+  166: 'CommandNotSupportedOnView',
+  168: 'InvalidPipelineOperator',
+  197: 'InvalidIndexSpecificationOption',
+  211: 'KeyNotFound',
+  224: 'QueryFeatureNotAllowed',
+  241: 'ConversionFailure',
+  291: 'NoQueryExecutionPlans',
+  11000: 'DuplicateKey',
+  13113: 'MergeStageNoMatchingDocument',
+  40414: 'IDLFailedToParse',
+  40415: 'IDLUnknownField',
+};
+
+/**
+ * The server's code name for an error code: the named code from
+ * error_codes.yml, or `Location<code>` for a bare assertion id.
+ */
+export function codeNameFor(code: number): string {
+  return CODE_NAMES[code] ?? `Location${code}`;
+}
+
+/**
+ * An error the server returned (mirrors the `mongodb` driver's
+ * `MongoServerError`). Every failure MangoDB raises in place of the server
+ * uses this shape: `name` is `'MongoServerError'`, `code` the numeric server
+ * code, `codeName` the server's name for it, and `errmsg` (= `message`) the
+ * server's text. The typed subclasses below keep `instanceof` checks working.
+ *
+ * Driver-side errors (argument validation the driver does before sending a
+ * command, GridFS stream misuse) are not server errors and keep the driver's
+ * own classes (`MongoAPIError`, `MongoRuntimeError`, ...).
+ */
+export class MongoServerError extends Error {
+  code: number;
+  codeName: string;
+  errmsg: string;
+  /** The raw command response the server would have sent. */
+  errorResponse: { ok: 0; errmsg: string; code: number; codeName: string };
+
+  constructor(message: string, code: number, codeName: string = codeNameFor(code)) {
+    super(message);
+    this.code = code;
+    this.codeName = codeName;
+    this.errmsg = message;
+    this.errorResponse = { ok: 0, errmsg: message, code, codeName };
+  }
+
+  override get name(): string {
+    return 'MongoServerError';
+  }
+}
+
+/** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
+export interface BulkWriteErrorEntry {
+  index: number;
+  code: number;
+  errmsg: string;
+  op: unknown;
+  errInfo?: unknown;
+}
+
+/**
+ * Mirrors the driver's `MongoBulkWriteError`: what `insertMany` and
+ * `bulkWrite` throw when any operation fails. `message` and `code` are the
+ * first failure's; `writeErrors` lists every failure and `result` what was
+ * written. Like any write error, it carries no `codeName`.
+ */
+export class MongoBulkWriteError extends MongoServerError {
+  writeErrors: BulkWriteErrorEntry[];
+  result: BulkWriteResult;
+
+  constructor(writeErrors: BulkWriteErrorEntry[], result: BulkWriteResult) {
+    const first = writeErrors[0];
+    super(first.errmsg, first.code);
+    delete (this as { codeName?: string }).codeName;
+    this.writeErrors = writeErrors;
+    this.result = result;
+    (this as { errorResponse: unknown }).errorResponse = {
+      message: first.errmsg,
+      code: first.code,
+      writeErrors,
+    };
+  }
+
+  override get name(): string {
+    return 'MongoBulkWriteError';
+  }
+
+  get insertedCount(): number {
+    return this.result.insertedCount;
+  }
+  get matchedCount(): number {
+    return this.result.matchedCount;
+  }
+  get modifiedCount(): number {
+    return this.result.modifiedCount;
+  }
+  get deletedCount(): number {
+    return this.result.deletedCount;
+  }
+  get upsertedCount(): number {
+    return this.result.upsertedCount;
+  }
+  get insertedIds(): Record<number, ObjectId> {
+    return this.result.insertedIds;
+  }
+  get upsertedIds(): Record<number, ObjectId> {
+    return this.result.upsertedIds;
+  }
+}
 
 /**
  * Error thrown when a duplicate key violation occurs on a unique index.
@@ -37,9 +189,9 @@ export const MONGO_ERROR_CODES = {
  * }
  * ```
  */
-export class DuplicateKeyError extends Error {
+export class DuplicateKeyError extends MongoServerError {
   /** MongoDB error code for duplicate key */
-  readonly code = MONGO_ERROR_CODES.DUPLICATE_KEY;
+  declare readonly code: typeof MONGO_ERROR_CODES.DUPLICATE_KEY;
 
   /** The index key pattern that was violated */
   readonly keyPattern: IndexKeySpec;
@@ -63,13 +215,12 @@ export class DuplicateKeyError extends Error {
     keyPattern: IndexKeySpec,
     keyValue: Record<string, unknown>
   ) {
-    const keyStr = Object.entries(keyValue)
-      .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
-      .join(', ');
+    // The key is printed the way the server prints BSON: `{ a: "x" }`,
+    // `{ _id: ObjectId('...') }`, `{ d: new Date(1704164645678) }`.
     super(
-      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: { ${keyStr} }`
+      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatBsonDocument(keyValue)}`,
+      MONGO_ERROR_CODES.DUPLICATE_KEY
     );
-    this.name = 'DuplicateKeyError';
     this.keyPattern = keyPattern;
     this.keyValue = keyValue;
   }
@@ -90,20 +241,23 @@ export class DuplicateKeyError extends Error {
  * }
  * ```
  */
-export class IndexNotFoundError extends Error {
+export class IndexNotFoundError extends MongoServerError {
   /** MongoDB error code for IndexNotFound */
-  readonly code = MONGO_ERROR_CODES.INDEX_NOT_FOUND;
-  readonly codeName = 'IndexNotFound';
+  declare readonly code: typeof MONGO_ERROR_CODES.INDEX_NOT_FOUND;
 
   /**
    * Create a new IndexNotFoundError.
    *
-   * @param indexName - Name of the index that was not found
+   * @param index - Name of the index that was not found, or the key
+   *   specification it was looked up by
    */
-  constructor(indexName: string) {
-    // MongoDB uses "index not found with name [indexName]"
-    super(`index not found with name [${indexName}]`);
-    this.name = 'IndexNotFoundError';
+  constructor(index: string | IndexKeySpec) {
+    super(
+      typeof index === 'string'
+        ? `index not found with name [${index}]`
+        : `can't find index with key: ${formatBsonDocument(index)}`,
+      MONGO_ERROR_CODES.INDEX_NOT_FOUND
+    );
   }
 }
 
@@ -123,17 +277,15 @@ export class IndexNotFoundError extends Error {
  * }
  * ```
  */
-export class CannotDropIdIndexError extends Error {
+export class CannotDropIdIndexError extends MongoServerError {
   /** MongoDB error code for InvalidOptions */
-  readonly code = MONGO_ERROR_CODES.CANNOT_DROP_ID_INDEX;
-  readonly codeName = 'InvalidOptions';
+  declare readonly code: typeof MONGO_ERROR_CODES.CANNOT_DROP_ID_INDEX;
 
   /**
    * Create a new CannotDropIdIndexError.
    */
   constructor() {
-    super('cannot drop _id index');
-    this.name = 'CannotDropIdIndexError';
+    super('cannot drop _id index', MONGO_ERROR_CODES.CANNOT_DROP_ID_INDEX);
   }
 }
 
@@ -152,24 +304,30 @@ export class CannotDropIdIndexError extends Error {
  * }
  * ```
  */
-export class TextIndexRequiredError extends Error {
+export class TextIndexRequiredError extends MongoServerError {
   /** MongoDB error code for IndexNotFound */
-  readonly code = MONGO_ERROR_CODES.INDEX_NOT_FOUND;
-  readonly codeName = 'IndexNotFound';
+  declare readonly code: typeof MONGO_ERROR_CODES.INDEX_NOT_FOUND;
 
   /**
    * Create a new TextIndexRequiredError.
+   *
+   * @param missingNamespace - `db.collection` when the collection does not
+   *   exist; the server then names it in the message
    */
-  constructor() {
-    super('text index required for $text query');
-    this.name = 'TextIndexRequiredError';
+  constructor(missingNamespace?: string) {
+    super(
+      missingNamespace === undefined
+        ? 'text index required for $text query'
+        : `text index required for $text query (no such collection '${missingNamespace}')`,
+      MONGO_ERROR_CODES.INDEX_NOT_FOUND
+    );
   }
 }
 
 /**
  * Error thrown when invalid index options are specified.
  * For example, combining sparse and partialFilterExpression.
- * Matches MongoDB's InvalidOptions error (code 67).
+ * Matches MongoDB's CannotCreateIndex error (code 67).
  *
  * @example
  * ```typescript
@@ -185,10 +343,9 @@ export class TextIndexRequiredError extends Error {
  * }
  * ```
  */
-export class InvalidIndexOptionsError extends Error {
-  /** MongoDB error code for InvalidOptions */
-  readonly code = MONGO_ERROR_CODES.INVALID_OPTIONS;
-  readonly codeName = 'InvalidOptions';
+export class InvalidIndexOptionsError extends MongoServerError {
+  /** MongoDB error code for CannotCreateIndex */
+  declare readonly code: typeof MONGO_ERROR_CODES.CANNOT_CREATE_INDEX;
 
   /**
    * Create a new InvalidIndexOptionsError.
@@ -196,8 +353,7 @@ export class InvalidIndexOptionsError extends Error {
    * @param message - Description of the invalid options
    */
   constructor(message: string) {
-    super(message);
-    this.name = 'InvalidIndexOptionsError';
+    super(message, MONGO_ERROR_CODES.CANNOT_CREATE_INDEX);
   }
 }
 
@@ -216,20 +372,29 @@ export class InvalidIndexOptionsError extends Error {
  * }
  * ```
  */
-export class BadHintError extends Error {
-  /** MongoDB error code for bad hint */
-  readonly code = MONGO_ERROR_CODES.BAD_VALUE;
-  readonly codeName = 'BadValue';
+export class BadHintError extends MongoServerError {
+  /** The server reports a bad hint as BadValue (2). */
+  declare readonly code: typeof MONGO_ERROR_CODES.BAD_VALUE;
+
+  /** The hint that was specified (index name or key pattern). */
+  readonly hint: string | Record<string, unknown>;
 
   /**
    * Create a new BadHintError.
    *
+   * The server's message does not name the hint; it dumps the planner's view
+   * of the query instead (`Tree:` is the parsed filter, `$and` for `{}`).
+   *
    * @param hint - The hint that was specified (index name or key pattern)
+   * @param ns - `db.collection` the query ran against
+   * @param queryTree - The planner's rendering of the filter
    */
-  constructor(hint: string | Record<string, unknown>) {
-    const hintStr = typeof hint === 'string' ? hint : JSON.stringify(hint);
-    super(`planner returned error: bad hint - ${hintStr}`);
-    this.name = 'BadHintError';
+  constructor(hint: string | Record<string, unknown>, ns = '', queryTree = '$and') {
+    super(
+      `error processing query: ns=${ns}Tree: ${queryTree}\nSort: {}\nProj: {}\n planner returned error :: caused by :: hint provided does not correspond to an existing index`,
+      MONGO_ERROR_CODES.BAD_VALUE
+    );
+    this.hint = hint;
   }
 }
 
@@ -250,10 +415,9 @@ export class BadHintError extends Error {
  * }
  * ```
  */
-export class NamespaceNotFoundError extends Error {
+export class NamespaceNotFoundError extends MongoServerError {
   /** MongoDB error code for NamespaceNotFound */
-  readonly code = MONGO_ERROR_CODES.NAMESPACE_NOT_FOUND;
-  readonly codeName = 'NamespaceNotFound';
+  declare readonly code: typeof MONGO_ERROR_CODES.NAMESPACE_NOT_FOUND;
 
   /**
    * Create a new NamespaceNotFoundError.
@@ -261,8 +425,7 @@ export class NamespaceNotFoundError extends Error {
    * @param message - Description of the namespace issue (default: "source namespace does not exist")
    */
   constructor(message = 'source namespace does not exist') {
-    super(message);
-    this.name = 'NamespaceNotFoundError';
+    super(message, MONGO_ERROR_CODES.NAMESPACE_NOT_FOUND);
   }
 }
 
@@ -283,10 +446,9 @@ export class NamespaceNotFoundError extends Error {
  * }
  * ```
  */
-export class TargetNamespaceExistsError extends Error {
+export class TargetNamespaceExistsError extends MongoServerError {
   /** MongoDB error code for NamespaceExists */
-  readonly code = MONGO_ERROR_CODES.NAMESPACE_EXISTS;
-  readonly codeName = 'NamespaceExists';
+  declare readonly code: typeof MONGO_ERROR_CODES.NAMESPACE_EXISTS;
 
   /**
    * Create a new TargetNamespaceExistsError.
@@ -294,8 +456,7 @@ export class TargetNamespaceExistsError extends Error {
    * @param message - Description of the namespace issue (default: "target namespace exists")
    */
   constructor(message = 'target namespace exists') {
-    super(message);
-    this.name = 'TargetNamespaceExistsError';
+    super(message, MONGO_ERROR_CODES.NAMESPACE_EXISTS);
   }
 }
 
@@ -315,10 +476,9 @@ export class TargetNamespaceExistsError extends Error {
  * }
  * ```
  */
-export class IllegalOperationError extends Error {
+export class IllegalOperationError extends MongoServerError {
   /** MongoDB error code for IllegalOperation */
-  readonly code = MONGO_ERROR_CODES.ILLEGAL_OPERATION;
-  readonly codeName = 'IllegalOperation';
+  declare readonly code: typeof MONGO_ERROR_CODES.ILLEGAL_OPERATION;
 
   /**
    * Create a new IllegalOperationError.
@@ -326,8 +486,7 @@ export class IllegalOperationError extends Error {
    * @param message - Description of the illegal operation
    */
   constructor(message: string) {
-    super(message);
-    this.name = 'IllegalOperationError';
+    super(message, MONGO_ERROR_CODES.ILLEGAL_OPERATION);
   }
 }
 
@@ -346,10 +505,9 @@ export class IllegalOperationError extends Error {
  * }
  * ```
  */
-export class InvalidNamespaceError extends Error {
+export class InvalidNamespaceError extends MongoServerError {
   /** MongoDB error code for InvalidNamespace */
-  readonly code = MONGO_ERROR_CODES.INVALID_NAMESPACE;
-  readonly codeName = 'InvalidNamespace';
+  declare readonly code: typeof MONGO_ERROR_CODES.INVALID_NAMESPACE;
 
   /**
    * Create a new InvalidNamespaceError.
@@ -357,8 +515,7 @@ export class InvalidNamespaceError extends Error {
    * @param message - Description of the naming issue
    */
   constructor(message: string) {
-    super(message);
-    this.name = 'InvalidNamespaceError';
+    super(message, MONGO_ERROR_CODES.INVALID_NAMESPACE);
   }
 }
 

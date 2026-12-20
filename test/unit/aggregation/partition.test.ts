@@ -66,17 +66,12 @@ describe('Partition Utilities', () => {
       assert.strictEqual(result.size, 2);
     });
 
-    it('should throw error if partitionBy is a string', () => {
-      const docs = [{ x: 1 }];
-      assert.throws(
-        () =>
-          partitionDocuments(
-            docs,
-            { partitionBy: '$x' as unknown as Record<string, unknown> },
-            evaluateExpression
-          ),
-        /partitionBy must be an object expression/
-      );
+    it('should partition using a partitionBy field path (any expression, as on the server)', () => {
+      const docs = [{ x: 1 }, { x: 2 }, { x: 1 }];
+      const result = partitionDocuments(docs, { partitionBy: '$x' }, evaluateExpression);
+
+      assert.strictEqual(result.size, 2);
+      assert.strictEqual(result.get('[1]')!.length, 2);
     });
 
     it('should handle undefined field values', () => {
