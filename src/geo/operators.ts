@@ -12,7 +12,7 @@ import {
   validateGeoWithinShape,
   validateGeoIntersectsShape,
 } from './shapes.ts';
-import { InvalidGeoJSONError } from './errors.ts';
+import { MongoServerError } from '../errors.ts';
 
 /**
  * Extract a point from a document field value.
@@ -112,7 +112,7 @@ export function evaluateNear(docValue: unknown, nearSpec: unknown, spherical: bo
   // Parse the near query
   const nearQuery = parseNearQuery(nearSpec);
   if (!nearQuery) {
-    throw new InvalidGeoJSONError('$near requires a valid point');
+    throw invalidNearError(nearSpec);
   }
 
   // Extract point from document
@@ -245,13 +245,31 @@ export function calculateDistance(p1: Position, p2: Position, spherical: boolean
 }
 
 /**
+ * The server's error for a $near/$nearSphere argument without a usable point.
+ * `spec` is the normalized near spec (a bare point is wrapped in `$geometry`).
+ */
+function invalidNearError(spec: unknown): MongoServerError {
+  if (spec && typeof spec === 'object') {
+    const obj = spec as Record<string, unknown>;
+    if (Array.isArray(spec) || Array.isArray(obj.$geometry)) {
+      return new MongoServerError('invalid argument in geo near query: 0', 2);
+    }
+    const unknownKey = Object.keys(obj).find((k) => !k.startsWith('$'));
+    if (unknownKey !== undefined) {
+      return new MongoServerError(`invalid argument in geo near query: ${unknownKey}`, 2);
+    }
+  }
+  return new MongoServerError('$geometry is required for geo near query', 2);
+}
+
+/**
  * Validate that a value is a valid point for $near/$geoNear.
  * Throws an error if invalid.
  */
 export function validateNearPoint(value: unknown): Position {
   const point = extractCoordinates(value);
   if (!point) {
-    throw new InvalidGeoJSONError('$near requires a valid point');
+    throw invalidNearError(value);
   }
   return point;
 }

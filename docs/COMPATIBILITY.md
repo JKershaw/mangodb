@@ -302,6 +302,51 @@ These are fundamental differences from MongoDB's architecture:
 
 ---
 
+## Errors
+
+Server-side failures are thrown as `MongoServerError`, the same shape the
+`mongodb` driver gives you: `name` is `'MongoServerError'`, plus a numeric
+`code`, the server's `codeName` (`Location<code>` for a bare assertion id),
+`errmsg` and `errorResponse`. Messages are copied character for character from
+mongod 8.2, including its prefixes (`Executor error during aggregate command on
+namespace: <db>.<coll> :: caused by :: ...`, `Invalid $project :: caused by ::
+...`, `Plan executor error during update :: caused by :: ...`). The suites
+under `test/integration/errors/` pin each one against a real server.
+
+As with the driver:
+
+- single-document writes (`insertOne`, `updateOne`, `deleteOne`, ...) rethrow
+  the write error, which has a `code` but no `codeName`;
+- `insertMany` and `bulkWrite` throw `MongoBulkWriteError` (exported);
+- argument checks the driver makes before sending throw its client-side classes
+  (`MongoInvalidArgumentError`, ...).
+
+The typed classes (`DuplicateKeyError`, `IndexNotFoundError`, ...) still
+exist and work with `instanceof`, but their `name` is now `'MongoServerError'`.
+`BadHintError.code` is 2 (BadValue), as on the server.
+
+Known differences:
+
+| Case | MongoDB | MangoDB |
+|------|---------|---------|
+| Invalid query/expression arguments on an empty collection, or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated |
+| Constant (literal) operator arguments | `Failed to optimize pipeline :: caused by :: ...` | Executor prefix |
+| `find` runtime errors | `Executor error during find command: ...` | Bare inner message |
+| `$group`/`$bucket` runtime errors (slot-based engine) | Different inner code, e.g. 7157700 | Classic-engine code |
+| Invalid regex | PCRE wording | Common cases mapped to PCRE wording, others are V8's |
+| Date-string parse errors | Include timelib diagnostics | First sentence only |
+| Planner error text (`Tree:` dump) | Full canonical query | Exact for equality, comparison, `$in`, `$near`; approximate otherwise |
+| Unique index on an array field | Each element is a key; a repeat gives 11000 `dup key: { a: 1 }` | The array is compared as one value |
+| A second text index on a collection | Rejected (one text index per collection) | Allowed |
+| `$merge` with `on` fields lacking a unique index | Error 51183 | Not checked |
+| `$lookup` with `from: ''` | Error 73 (InvalidNamespace) | Not checked |
+
+Follow-up work: parse-time argument checks (MAN-47), the `find`/optimize
+prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner wording
+(MAN-49), and the missing write and lookup checks (MAN-50).
+
+---
+
 ## GridFS
 
 `GridFSBucket` has the driver's API: `openUploadStream`, `openUploadStreamWithId`,

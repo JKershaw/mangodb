@@ -263,6 +263,9 @@ export class MangoDb {
   ): AggregationCursor<T> {
     // Create database context for $lookup and other stages that need collection access
     const dbContext: AggregationDbContext = {
+      // Database-level aggregate runs as {aggregate: 1}; the server names it
+      // `<db>.$cmd.aggregate` in error prefixes (MAN-13).
+      namespace: `${this.name}.$cmd.aggregate`,
       getCollection: (name: string) => {
         return new MangoCollection(this.dataDir, this.name, name);
       },

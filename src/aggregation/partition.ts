@@ -12,7 +12,7 @@ import { getValueByPath, compareValuesForSort } from '../utils.ts';
  * Options for partitioning documents.
  */
 export interface PartitionOptions {
-  /** Expression form: { field1: "$field1", field2: "$field2" } */
+  /** Expression form: any expression, e.g. "$field" or { a: "$a", b: "$b" } */
   partitionBy?: unknown;
   /** Array form: ["field1", "field2"] */
   partitionByFields?: string[];
@@ -44,7 +44,7 @@ export function partitionDocuments(
   const result = new Map<string, Document[]>();
 
   // No partitioning - all docs in single group
-  if (!options.partitionBy && !options.partitionByFields) {
+  if (options.partitionBy === undefined && !options.partitionByFields) {
     result.set('', docs);
     return result;
   }
@@ -55,20 +55,10 @@ export function partitionDocuments(
     if (options.partitionByFields) {
       // Array form: extract values from specified fields
       partitionValues = options.partitionByFields.map((field) => getValueByPath(doc, field));
-    } else if (options.partitionBy) {
-      // Expression form: must be an object
-      if (
-        typeof options.partitionBy !== 'object' ||
-        options.partitionBy === null ||
-        Array.isArray(options.partitionBy)
-      ) {
-        throw new Error('partitionBy must be an object expression, not a string or array');
-      }
-
-      const partitionByObj = options.partitionBy as Record<string, unknown>;
-      partitionValues = Object.keys(partitionByObj).map((key) =>
-        evaluate(partitionByObj[key], doc, vars)
-      );
+    } else if (options.partitionBy !== undefined) {
+      // Expression form: any expression; its value is the partition key.
+      // Callers validate the expression's type and value.
+      partitionValues = [evaluate(options.partitionBy, doc, vars)];
     } else {
       partitionValues = [];
     }

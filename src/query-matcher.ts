@@ -14,6 +14,8 @@ import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
 import type { MongoJSONSchema } from './schema/types.ts';
+import { MongoServerError } from './errors.ts';
+import { formatServerElement, formatServerNumber } from './utils.ts';
 
 // BSON type name to numeric code mapping (exported for schema validation)
 export const BSON_TYPE_ALIASES: Record<string, number> = {
@@ -28,7 +30,10 @@ export const BSON_TYPE_ALIASES: Record<string, number> = {
   date: 9,
   null: 10,
   regex: 11,
+  dbPointer: 12,
   javascript: 13,
+  symbol: 14,
+  javascriptWithScope: 15,
   int: 16,
   timestamp: 17,
   long: 18,
@@ -75,6 +80,31 @@ export function getBSONTypeCode(value: unknown): number {
 }
 
 /**
+ * Resolve a $type / bsonType specifier to a numeric BSON type code,
+ * rejecting it the way the server does.
+ */
+function parseTypeSpec(typeSpec: unknown): number {
+  // "number" is a valid alias without a single type code (handled by callers)
+  if (typeSpec === 'number') return NaN;
+  if (typeof typeSpec === 'string') {
+    if (!Object.hasOwn(BSON_TYPE_ALIASES, typeSpec)) {
+      throw new MongoServerError(`Unknown type name alias: ${typeSpec}`, 2);
+    }
+    return BSON_TYPE_ALIASES[typeSpec];
+  }
+  if (typeof typeSpec === 'number') {
+    if (typeSpec === 0) {
+      throw new MongoServerError('Invalid numerical type code: 0. Instead use {$exists:false}.', 2);
+    }
+    if (!VALID_TYPE_CODES.has(typeSpec)) {
+      throw new MongoServerError(`Invalid numerical type code: ${formatServerNumber(typeSpec)}`, 2);
+    }
+    return typeSpec;
+  }
+  throw new MongoServerError('type must be represented as a number or a string', 14);
+}
+
+/**
  * Check if a value matches a BSON type specification.
  */
 export function matchesBSONType(value: unknown, typeSpec: string | number): boolean {
@@ -85,18 +115,7 @@ export function matchesBSONType(value: unknown, typeSpec: string | number): bool
   }
 
   // Convert string alias to numeric code
-  let targetCode: number;
-  if (typeof typeSpec === 'string') {
-    if (!(typeSpec in BSON_TYPE_ALIASES)) {
-      throw new Error(`Unknown type name alias: ${typeSpec}`);
-    }
-    targetCode = BSON_TYPE_ALIASES[typeSpec];
-  } else {
-    if (!VALID_TYPE_CODES.has(typeSpec)) {
-      throw new Error(`Invalid numerical type code: ${typeSpec}`);
-    }
-    targetCode = typeSpec;
-  }
+  const targetCode = parseTypeSpec(typeSpec);
 
   const valueType = getBSONTypeCode(value);
 
@@ -111,48 +130,63 @@ function isValidBitwiseValue(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+const TWO_POW_63 = 2 ** 63;
+const INT32_MAX = 2147483647;
+
+/**
+ * Check that a numeric argument is a usable non-negative integer, returning
+ * the server's complaint (about the rendered element) when it isn't.
+ */
+function nonNegativeIntegerError(n: number, element: string, int32: boolean): string | null {
+  if (Number.isNaN(n)) return `Expected an integer, but found NaN in: ${element}`;
+  if (!Number.isFinite(n) || n >= TWO_POW_63 || n < -TWO_POW_63) {
+    return `Cannot represent as a 64-bit integer: ${element}`;
+  }
+  if (!Number.isInteger(n)) return `Expected an integer: ${element}`;
+  if (n < 0) return `Expected a non-negative number in: ${element}`;
+  if (int32 && n > INT32_MAX) return `Cannot represent ${element} in an int`;
+  return null;
+}
+
 /**
  * Parse a bitwise operator argument into an array of bit positions.
  * Supports:
  * - Position array: [0, 2, 5] - bit positions to check
  * - Numeric bitmask: 50 - converts to bit positions based on set bits
  */
-function parseBitOperatorArgument(value: unknown, opName: string): number[] {
+function parseBitOperatorArgument(value: unknown, opName: string, path: string): number[] {
   // Handle position array
   if (Array.isArray(value)) {
     const positions: number[] = [];
-    for (const item of value) {
-      if (typeof item !== 'number' || !Number.isInteger(item)) {
-        throw new Error(
-          `bit position must be an integer but was given: ${typeof item === 'number' ? item : typeof item}`
+    value.forEach((item, i) => {
+      const element = formatServerElement(String(i), item);
+      if (typeof item !== 'number') {
+        throw new MongoServerError(
+          `Failed to parse bit position. Expected a number in: ${element}`,
+          2
         );
       }
-      if (item < 0) {
-        throw new Error('bit positions must be >= 0');
+      const error = nonNegativeIntegerError(item, element, true);
+      if (error) {
+        throw new MongoServerError(`Failed to parse bit position. ${error}`, 2);
       }
       positions.push(item);
-    }
+    });
     return positions;
   }
 
   // Handle numeric bitmask
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new Error(
-        `${opName} bitmask value is invalid :: caused by :: ${
-          Number.isNaN(value) ? 'NaN' : 'Infinity'
-        } is an invalid argument`
-      );
-    }
-    if (value < 0) {
-      throw new Error(`${opName} bitmask must be a non-negative number`);
+    const error = nonNegativeIntegerError(value, formatServerElement(opName, value), false);
+    if (error) {
+      throw new MongoServerError(error, 9);
     }
     // Convert bitmask to array of bit positions
     const positions: number[] = [];
-    let mask = Math.floor(value);
+    let mask = value;
     let pos = 0;
     while (mask > 0) {
-      if (mask & 1) {
+      if (mask % 2 === 1) {
         positions.push(pos);
       }
       mask = Math.floor(mask / 2);
@@ -161,7 +195,10 @@ function parseBitOperatorArgument(value: unknown, opName: string): number[] {
     return positions;
   }
 
-  throw new Error(`${opName} takes an array of bit positions or an integer bitmask`);
+  throw new MongoServerError(
+    `${path || '(None)'} takes an Array, a number, or a BinData but received: ${formatServerElement(opName, value)}`,
+    2
+  );
 }
 
 /**
@@ -200,9 +237,10 @@ function evaluateBitwiseOperator(
   docValue: unknown,
   opValue: unknown,
   opName: string,
-  mode: BitwiseMode
+  mode: BitwiseMode,
+  path: string
 ): boolean {
-  const bitPositions = parseBitOperatorArgument(opValue, opName);
+  const bitPositions = parseBitOperatorArgument(opValue, opName, path);
 
   // For "any" modes, empty bit positions means no match
   if ((mode === 'anySet' || mode === 'anyClear') && bitPositions.length === 0) {
@@ -331,9 +369,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
   for (const [key, value] of Object.entries(condition)) {
     if (key === '$and') {
       // Handle $and inside $elemMatch
-      if (!Array.isArray(value)) {
-        throw new Error('$and must be an array');
-      }
+      checkLogicalArgument('$and', value);
       for (const subCondition of value) {
         if (!matchesElemMatchCondition(element, subCondition as Record<string, unknown>)) {
           return false;
@@ -341,9 +377,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
       }
     } else if (key === '$or') {
       // Handle $or inside $elemMatch
-      if (!Array.isArray(value)) {
-        throw new Error('$or must be an array');
-      }
+      checkLogicalArgument('$or', value);
       let anyMatch = false;
       for (const subCondition of value) {
         if (matchesElemMatchCondition(element, subCondition as Record<string, unknown>)) {
@@ -354,9 +388,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
       if (!anyMatch) return false;
     } else if (key === '$nor') {
       // Handle $nor inside $elemMatch
-      if (!Array.isArray(value)) {
-        throw new Error('$nor must be an array');
-      }
+      checkLogicalArgument('$nor', value);
       for (const subCondition of value) {
         if (matchesElemMatchCondition(element, subCondition as Record<string, unknown>)) {
           return false;
@@ -364,7 +396,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
       }
     } else if (key.startsWith('$')) {
       const operators: QueryOperators = { [key]: value };
-      if (!matchesOperators(element, operators)) {
+      if (!matchesOperators(element, operators, '')) {
         return false;
       }
     } else {
@@ -375,7 +407,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
       const fieldValue = getValueByPath(elemObj, key);
 
       if (isOperatorObject(value)) {
-        if (!matchesOperators(fieldValue, value as QueryOperators)) {
+        if (!matchesOperators(fieldValue, value as QueryOperators, key)) {
           return false;
         }
       } else {
@@ -399,10 +431,11 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
  *
  * @param docValue - The value from the document to test
  * @param operators - An object containing MongoDB query operators
+ * @param path - The field path the operators apply to (used in error messages)
  * @returns True if the value matches all operators, false otherwise
  *
- * @throws {Error} If an invalid operator argument is provided (e.g., $size with non-integer)
- * @throws {Error} If logical operators ($and, $or, $nor) are used at this level
+ * @throws {MongoServerError} If an operator argument is invalid (e.g., $size with non-integer),
+ *   the operator is unknown, or a logical operator ($and, $or, $nor) is used at this level
  *
  * @example
  * matchesOperators(25, { $gte: 18, $lt: 65 }) // true
@@ -411,8 +444,10 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
  * matchesOperators('hello', { $in: ['hello', 'world'] }) // true
  * matchesOperators(10, { $not: { $lt: 5 } }) // true
  */
-export function matchesOperators(docValue: unknown, operators: QueryOperators): boolean {
-  for (const [op, opValue] of Object.entries(operators)) {
+export function matchesOperators(docValue: unknown, operators: QueryOperators, path = ''): boolean {
+  for (const [rawOp, opValue] of Object.entries(operators)) {
+    // $within is the deprecated spelling of $geoWithin
+    const op = rawOp === '$within' ? '$geoWithin' : rawOp;
     switch (op) {
       case '$eq':
         if (!matchesSingleValue(docValue, opValue)) return false;
@@ -448,7 +483,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
 
       case '$in': {
         if (!Array.isArray(opValue)) {
-          throw new Error('$in needs an array');
+          throw new MongoServerError('$in needs an array', 2);
         }
         if (!matchesIn(docValue, opValue)) return false;
         break;
@@ -456,7 +491,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
 
       case '$nin': {
         if (!Array.isArray(opValue)) {
-          throw new Error('$nin needs an array');
+          throw new MongoServerError('$nin needs an array', 2);
         }
         if (matchesIn(docValue, opValue)) return false;
         break;
@@ -487,28 +522,37 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
         }
 
         if (opValue === null || typeof opValue !== 'object' || Array.isArray(opValue)) {
-          throw new Error('$not argument must be a regex or an object');
+          throw new MongoServerError('$not argument must be a regex or an object', 2);
         }
         const notOps = opValue as QueryOperators;
         const notKeys = Object.keys(notOps);
-        if (notKeys.length === 0 || !notKeys.every((k) => k.startsWith('$'))) {
-          throw new Error('$not argument must be a regex or an object');
+        if (notKeys.length === 0) {
+          throw new MongoServerError('$not argument must be a non-empty object', 2);
+        }
+        const notField = notKeys.find((k) => !k.startsWith('$'));
+        if (notField !== undefined) {
+          throw new MongoServerError(`unknown operator: ${notField}`, 2);
         }
         if (docValue === undefined) break;
-        if (matchesOperators(docValue, notOps)) {
+        if (matchesOperators(docValue, notOps, path)) {
           return false;
         }
         break;
       }
 
       case '$size': {
-        const size = opValue as number;
-        if (!Number.isInteger(size)) {
-          throw new Error('$size must be a whole number');
+        const sizeElement = formatServerElement('$size', opValue);
+        if (typeof opValue !== 'number') {
+          throw new MongoServerError(
+            `Failed to parse $size. Expected a number in: ${sizeElement}`,
+            2
+          );
         }
-        if (size < 0) {
-          throw new Error('$size may not be negative');
+        const sizeError = nonNegativeIntegerError(opValue, sizeElement, true);
+        if (sizeError) {
+          throw new MongoServerError(`Failed to parse $size. ${sizeError}`, 2);
         }
+        const size = opValue;
         if (!Array.isArray(docValue)) return false;
         if (docValue.length !== size) return false;
         break;
@@ -516,7 +560,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
 
       case '$all': {
         if (!Array.isArray(opValue)) {
-          throw new Error('$all needs an array');
+          throw new MongoServerError('$all needs an array', 2);
         }
         const allValues = opValue as unknown[];
         // Empty $all matches nothing (MongoDB behavior)
@@ -539,7 +583,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
 
       case '$elemMatch': {
         if (opValue === null || typeof opValue !== 'object' || Array.isArray(opValue)) {
-          throw new Error('$elemMatch needs an Object');
+          throw new MongoServerError('$elemMatch needs an Object', 2);
         }
         if (!Array.isArray(docValue)) return false;
         if (docValue.length === 0) return false;
@@ -554,47 +598,25 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
 
       case '$regex': {
         const pattern = opValue;
-        const options = (operators as QueryOperators).$options || '';
+        const options = (operators as QueryOperators).$options;
 
-        // Handle RegExp object directly
-        if (pattern instanceof RegExp) {
-          // For string values
-          if (typeof docValue === 'string') {
-            if (!pattern.test(docValue)) return false;
-          } else if (Array.isArray(docValue)) {
-            // For arrays, match if any string element matches
-            const anyMatch = docValue.some(
-              (elem) => typeof elem === 'string' && pattern.test(elem)
-            );
-            if (!anyMatch) return false;
-          } else {
-            // Non-string, non-array values don't match
-            return false;
-          }
-          break;
+        if (!(pattern instanceof RegExp) && typeof pattern !== 'string') {
+          throw new MongoServerError('$regex has to be a string', 2);
         }
-
-        // Handle string pattern
-        if (typeof pattern !== 'string') {
-          throw new Error('$regex has to be a string');
-        }
-
-        // Validate options - MongoDB only supports i, m, s, x (not g, u, y)
-        // Note: x (extended) is not supported in JavaScript but is in MongoDB
-        const validMongoOptions = new Set(['i', 'm', 's']);
-        for (const char of options) {
-          if (!validMongoOptions.has(char)) {
-            throw new Error(`invalid flag in regex options: ${char}`);
+        if (options !== undefined) {
+          validateRegexOptions(String(options));
+          if (pattern instanceof RegExp && pattern.flags !== '') {
+            throw new MongoServerError('options set in both $regex and $options', 51075);
           }
         }
 
-        let regex: RegExp;
-        try {
-          regex = new RegExp(pattern, options);
-        } catch (e) {
-          // For invalid pattern or other errors
-          throw new Error(`Regular expression is invalid: ${(e as Error).message}`);
-        }
+        const regex =
+          pattern instanceof RegExp && options === undefined
+            ? pattern
+            : compileRegex(
+                pattern instanceof RegExp ? pattern.source : pattern,
+                String(options ?? '')
+              );
 
         // For string values
         if (typeof docValue === 'string') {
@@ -614,17 +636,25 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
         // $options is handled in $regex case
         // If we get here without $regex, it's an error
         if (!('$regex' in operators)) {
-          throw new Error('$options needs a $regex');
+          throw new MongoServerError('$options needs a $regex', 2);
         }
         // Otherwise, it was already handled in $regex case
         break;
       }
 
       case '$type': {
+        const typeSpec = opValue as string | number | (string | number)[];
+        if (Array.isArray(typeSpec)) {
+          if (typeSpec.length === 0) {
+            throw new MongoServerError(`${path || '(None)'} must match at least one type`, 9);
+          }
+          typeSpec.forEach(parseTypeSpec);
+        } else {
+          parseTypeSpec(typeSpec);
+        }
+
         // Missing fields (undefined) don't match any type
         if (docValue === undefined) return false;
-
-        const typeSpec = opValue as string | number | (string | number)[];
 
         // Helper to check if a single type spec matches
         const matchesType = (val: unknown, spec: string | number): boolean => {
@@ -654,43 +684,31 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
       case '$mod': {
         // Validate $mod argument
         if (!Array.isArray(opValue)) {
-          throw new Error('malformed mod, needs to be an array');
+          throw new MongoServerError('malformed mod, needs to be an array', 2);
         }
         if (opValue.length < 2) {
-          throw new Error('malformed mod, not enough elements');
+          throw new MongoServerError('malformed mod, not enough elements', 2);
         }
         if (opValue.length > 2) {
-          throw new Error('malformed mod, too many elements');
+          throw new MongoServerError('malformed mod, too many elements', 2);
         }
 
         const [divisor, remainder] = opValue as [unknown, unknown];
 
         // Validate divisor
         if (typeof divisor !== 'number') {
-          throw new Error('malformed mod, divisor not a number');
+          throw new MongoServerError('malformed mod, divisor not a number', 2);
         }
-        if (!Number.isFinite(divisor)) {
-          throw new Error(
-            `malformed mod, divisor value is invalid :: caused by :: ${
-              Number.isNaN(divisor) ? 'NaN' : 'Infinity'
-            } is an invalid argument`
-          );
-        }
+        checkModArgument('divisor', divisor);
         if (Math.trunc(divisor) === 0) {
-          throw new Error('divisor cannot be 0');
+          throw new MongoServerError('divisor cannot be 0', 2);
         }
 
         // Validate remainder
         if (typeof remainder !== 'number') {
-          throw new Error('malformed mod, remainder not a number');
+          throw new MongoServerError('malformed mod, remainder not a number', 2);
         }
-        if (!Number.isFinite(remainder)) {
-          throw new Error(
-            `malformed mod, remainder value is invalid :: caused by :: ${
-              Number.isNaN(remainder) ? 'NaN' : 'Infinity'
-            } is an invalid argument`
-          );
-        }
+        checkModArgument('remainder', remainder);
 
         // Non-numeric document values don't match
         if (typeof docValue !== 'number' || !Number.isFinite(docValue)) {
@@ -709,29 +727,29 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
       }
 
       case '$bitsAllSet':
-        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAllSet', 'allSet')) return false;
+        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAllSet', 'allSet', path))
+          return false;
         break;
 
       case '$bitsAllClear':
-        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAllClear', 'allClear')) return false;
+        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAllClear', 'allClear', path))
+          return false;
         break;
 
       case '$bitsAnySet':
-        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAnySet', 'anySet')) return false;
+        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAnySet', 'anySet', path))
+          return false;
         break;
 
       case '$bitsAnyClear':
-        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAnyClear', 'anyClear')) return false;
+        if (!evaluateBitwiseOperator(docValue, opValue, '$bitsAnyClear', 'anyClear', path))
+          return false;
         break;
 
       case '$and':
-        throw new Error('unknown operator: $and');
-
       case '$or':
-        throw new Error('unknown operator: $or');
-
       case '$nor':
-        throw new Error('unknown operator: $nor');
+        throw new MongoServerError(`unknown operator: ${op}`, 2);
 
       case '$geoWithin': {
         // Note: Index validation happens at collection level, not here
@@ -749,13 +767,14 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
       case '$near':
       case '$nearSphere':
         // $near and $nearSphere are handled at collection level because they
-        // require sorting by distance. Throw error if they reach here.
-        throw new Error(
-          `${op} is not allowed in this context. Use collection.find() with a geo index.`
-        );
+        // require sorting by distance; anywhere else they aren't allowed.
+        throw new MongoServerError('geo $near must be top-level expr', 2);
+
+      case '$where':
+        throw new MongoServerError('$where cannot be applied to a field', 2);
 
       default:
-        break;
+        throw new MongoServerError(`unknown operator: ${op}`, 2);
     }
   }
   return true;
@@ -765,7 +784,12 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators): 
  * Check if ANY of the values matches a filter condition.
  * Special case: $exists: false requires ALL values to be undefined.
  */
-function anyValueMatches(values: unknown[], filterValue: unknown, isOperator: boolean): boolean {
+function anyValueMatches(
+  values: unknown[],
+  filterValue: unknown,
+  isOperator: boolean,
+  path: string
+): boolean {
   if (isOperator) {
     const ops = filterValue as QueryOperators;
 
@@ -773,9 +797,125 @@ function anyValueMatches(values: unknown[], filterValue: unknown, isOperator: bo
       return values.every((v) => v === undefined);
     }
 
-    return values.some((v) => matchesOperators(v, filterValue as QueryOperators));
+    return values.some((v) => matchesOperators(v, filterValue as QueryOperators, path));
   } else {
     return values.some((v) => matchesSingleValue(v, filterValue));
+  }
+}
+
+/**
+ * Top-level operators the server accepts that the matcher doesn't evaluate
+ * itself ($text is handled by the collection; the rest are not implemented).
+ */
+const TOP_LEVEL_PASSTHROUGH = new Set([
+  '$text',
+  '$where',
+  '$sampleRate',
+  '$alwaysTrue',
+  '$alwaysFalse',
+]);
+
+/**
+ * Validate the argument of a logical operator ($and, $or, $nor).
+ */
+function checkLogicalArgument(
+  operator: string,
+  conditions: unknown
+): asserts conditions is unknown[] {
+  if (!Array.isArray(conditions)) {
+    throw new MongoServerError(`${operator} argument must be an array`, 2);
+  }
+  if (conditions.length === 0) {
+    throw new MongoServerError(`${operator} argument must be a non-empty array`, 2);
+  }
+}
+
+/**
+ * Validate a $mod divisor or remainder that is a number.
+ */
+function checkModArgument(name: 'divisor' | 'remainder', n: number): void {
+  let cause: string | null = null;
+  if (!Number.isFinite(n)) {
+    cause = 'Unable to coerce NaN/Inf to integral type';
+  } else if (n >= TWO_POW_63 || n < -TWO_POW_63) {
+    cause = 'Out of bounds coercing to integral value';
+  }
+  if (cause) {
+    throw new MongoServerError(
+      `malformed mod, ${name} value is invalid :: caused by :: ${cause}`,
+      2
+    );
+  }
+}
+
+/** Regex options the server accepts. */
+const VALID_REGEX_OPTIONS = new Set(['i', 'm', 's', 'x', 'u']);
+
+/**
+ * Reject regex options the server doesn't accept.
+ */
+function validateRegexOptions(options: string): void {
+  for (const char of options) {
+    if (!VALID_REGEX_OPTIONS.has(char)) {
+      throw new MongoServerError(` invalid flag in regex options: ${char}`, 51108);
+    }
+  }
+}
+
+/**
+ * PCRE wording (used by the server) for the JavaScript regex syntax errors.
+ */
+const REGEX_ERROR_TEXT: [RegExp, string][] = [
+  [/Unterminated group/, 'missing closing parenthesis'],
+  [/Unmatched '\)'/, 'unmatched closing parenthesis'],
+  [/Unterminated character class/, 'missing terminating ] for character class'],
+  [/Nothing to repeat/, 'quantifier does not follow a repeatable item'],
+  [/\\ at end of pattern/, '\\ at end of pattern'],
+  [/Range out of order in character class/, 'range out of order in character class'],
+  [/numbers out of order in \{\} quantifier/, 'numbers out of order in {} quantifier'],
+];
+
+/**
+ * Remove whitespace and `#` comments outside character classes (PCRE's
+ * extended mode, the `x` option), which JavaScript regexes don't support.
+ */
+function stripExtendedPattern(pattern: string): string {
+  let out = '';
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      out += ch + (pattern[i + 1] ?? '');
+      i++;
+    } else if (inClass) {
+      if (ch === ']') inClass = false;
+      out += ch;
+    } else if (ch === '[') {
+      inClass = true;
+      out += ch;
+    } else if (ch === '#') {
+      while (i < pattern.length && pattern[i] !== '\n') i++;
+    } else if (!/\s/.test(ch)) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Compile a $regex pattern with server options into a JavaScript RegExp.
+ */
+function compileRegex(pattern: string, options: string): RegExp {
+  const source = options.includes('x') ? stripExtendedPattern(pattern) : pattern;
+  const flags = options.replace(/[xu]/g, '');
+  try {
+    return new RegExp(source, flags);
+  } catch (e) {
+    const jsMessage = (e as Error).message;
+    const reason =
+      REGEX_ERROR_TEXT.find(([re]) => re.test(jsMessage))?.[1] ??
+      jsMessage.replace(/^Invalid regular expression: \/.*\/[a-z]*: /, '');
+    throw new MongoServerError(`Regular expression is invalid: ${reason}`, 51091);
   }
 }
 
@@ -787,12 +927,7 @@ function evaluateLogicalOperator<T extends Document>(
   operator: string,
   conditions: unknown
 ): boolean {
-  if (!Array.isArray(conditions)) {
-    throw new Error(`${operator} argument must be an array`);
-  }
-  if (conditions.length === 0) {
-    throw new Error(`${operator} argument must be a non-empty array`);
-  }
+  checkLogicalArgument(operator, conditions);
   const filters = conditions as Filter<T>[];
 
   switch (operator) {
@@ -885,10 +1020,17 @@ export function matchesFilter<T extends Document>(doc: T, filter: Filter<T>): bo
       continue;
     }
 
+    if (key.startsWith('$') && !TOP_LEVEL_PASSTHROUGH.has(key)) {
+      throw new MongoServerError(
+        `unknown top level operator: ${key}. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.`,
+        2
+      );
+    }
+
     const docValues = getValuesByPath(doc, key);
     const isOperator = isOperatorObject(filterValue);
 
-    if (!anyValueMatches(docValues, filterValue, isOperator)) {
+    if (!anyValueMatches(docValues, filterValue, isOperator, key)) {
       return false;
     }
   }
