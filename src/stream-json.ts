@@ -14,9 +14,11 @@
  * This scanner walks the file in chunks, tracking string/escape state and
  * nesting depth, and hands back one complete top-level value at a time. Only a
  * single document is ever held as a string, so the fixed 512MB cliff becomes an
- * ordinary memory-proportional limit. It deliberately does not change the
- * whole-collection-in-memory design of `readDocuments()`, which still returns a
- * full array; lifting that needs the NDJSON rearchitecture and is out of scope.
+ * ordinary memory-proportional limit. `readDocuments()` drains this scanner via
+ * `streamDocuments()`, and the cursor, `find`, count and distinct paths consume
+ * it document by document. Paths that need the whole set (sorted, geo, `$text`
+ * and index-served queries, or any read-modify-write) still hold every document
+ * in memory; lifting that needs the NDJSON rearchitecture and is out of scope.
  *
  * The format written by `writeDocuments` is a pretty-printed array of objects,
  * but the scanner is a general JSON-array reader (objects, arrays, strings,
@@ -178,7 +180,8 @@ export async function* streamJsonArrayEntries(
  * Read a JSON array file into memory one element at a time.
  *
  * Equivalent in result to `JSON.parse(await readFile(path, 'utf-8'))` for an
- * array file, but never builds the whole file as a single string.
+ * array file, but never builds the whole file as a single string. Currently
+ * only the unit tests call it; `src/` reads through `streamJsonArrayEntries`.
  */
 export async function readJsonArray<T = unknown>(filePath: string): Promise<T[]> {
   const out: T[] = [];
@@ -190,7 +193,8 @@ export async function readJsonArray<T = unknown>(filePath: string): Promise<T[]>
 
 /**
  * Count the elements of a JSON array file without parsing or retaining them.
- * Used by `db.stats()`, which only ever needed the length.
+ * Used by `db.stats()` and by the collection's `countStored()` /
+ * `estimatedDocumentCount` / `stats()`, which only need the length.
  */
 export async function countJsonArray(filePath: string): Promise<number> {
   let n = 0;
