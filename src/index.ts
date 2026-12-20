@@ -27,6 +27,7 @@ export {
   InvalidNamespaceError,
   MongoAPIError,
   MongoInvalidArgumentError,
+  MongoCursorInUseError,
   MongoRuntimeError,
   MongoGridFSStreamError,
 } from './errors.ts';

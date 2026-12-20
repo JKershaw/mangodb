@@ -45,6 +45,18 @@ await collection.find({ status: 'active' })
   .limit(5)
   .project({ password: 0 })
   .toArray();
+
+// Iterate without building the whole result (see EDGE-CASES.md)
+for await (const doc of collection.find({ status: 'active' }).limit(100)) {
+  // one document at a time; breaking out closes the cursor
+}
+
+const cursor = collection.find({});
+await cursor.next();                 // Document | null
+await cursor.hasNext();              // boolean, does not consume
+await cursor.forEach((doc) => {});   // return false to stop
+cursor.stream();                     // object-mode Readable
+await cursor.close();                // cursor.closed === true
 ```
 
 ### Update
