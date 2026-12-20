@@ -62,8 +62,19 @@ export class IndexManager {
   /** In-memory index data structures for query optimization */
   private indexData: Map<string, IndexData> = new Map();
 
-  /** Whether indexes have been built from documents */
-  private indexesBuilt = false;
+  /**
+   * Stamp of the on-disk state (data file + index metadata file) that
+   * `indexData` was built from, or null when there is no usable index data.
+   *
+   * Index data is a cache of the documents on disk. Any writer can change
+   * those documents: this client, another client in this process, or another
+   * process sharing the data folder. A boolean "built" flag cannot see the
+   * other writers, so an index built once silently missed their rows
+   * (MAN-51). Tying the data to a stamp of the files means a query only uses
+   * the index when it reflects exactly the documents that query read, and
+   * otherwise rebuilds it from them.
+   */
+  private builtStamp: string | null = null;
 
   /** Promise that resolves when current build completes (null if no build in progress) */
   private buildInProgress: Promise<void> | null = null;
@@ -83,10 +94,20 @@ export class IndexManager {
   // ==================== Index Data Methods ====================
 
   /**
-   * Check if index data structures have been built.
+   * Whether the in-memory index data was built from the on-disk state `stamp`.
+   * A null stamp (state unknown, e.g. the file changed mid-read) never matches.
    */
-  isIndexDataBuilt(): boolean {
-    return this.indexesBuilt;
+  isBuiltFor(stamp: string | null): boolean {
+    return stamp !== null && this.builtStamp === stamp;
+  }
+
+  /**
+   * Metadata of the indexes the in-memory data holds. Plan queries against
+   * these, not freshly loaded metadata: another client may have changed the
+   * index file since the data was built.
+   */
+  builtIndexInfos(): IndexInfo[] {
+    return Array.from(this.indexData.values(), (data) => data.indexInfo);
   }
 
   /**
@@ -139,20 +160,23 @@ export class IndexManager {
   }
 
   /**
-   * Build all index data structures from documents.
-   * Called lazily on first query after documents are loaded.
+   * Make the in-memory index data reflect `documents`, read from the on-disk
+   * state `stamp`. Rebuilds unless the data was already built from that state.
    *
-   * @param documents - All documents in the collection
+   * Callers must still check `isBuiltFor(stamp)` afterwards, synchronously
+   * before the lookup: a concurrent query that read a different state may
+   * rebuild in between.
+   *
+   * @param documents - All documents in the collection, as read at `stamp`
+   * @param stamp - Stamp of the on-disk state the documents were read from
    */
-  async buildIndexes<T extends Document>(documents: T[]): Promise<void> {
-    // If a build is already in progress, wait for it
-    if (this.buildInProgress) {
+  async ensureBuiltFor<T extends Document>(documents: T[], stamp: string): Promise<void> {
+    // Wait for any in-progress build (it may be for a different state)
+    while (this.buildInProgress) {
       await this.buildInProgress;
-      return;
     }
 
-    // If already built, nothing to do
-    if (this.indexesBuilt) {
+    if (this.builtStamp === stamp) {
       return;
     }
 
@@ -163,6 +187,7 @@ export class IndexManager {
     });
 
     try {
+      this.builtStamp = null;
       const indexes = await this.loadIndexes();
       this.indexData.clear();
 
@@ -235,151 +260,11 @@ export class IndexManager {
         this.indexData.set(indexInfo.name, data);
       }
 
-      this.indexesBuilt = true;
+      this.builtStamp = stamp;
     } finally {
       this.buildInProgress = null;
       resolveBuild!();
     }
-  }
-
-  /**
-   * Add a document to all indexes.
-   * Called after insert operations.
-   * Waits for any in-progress build to complete before updating.
-   *
-   * @param doc - The document that was inserted
-   */
-  async addToIndexes<T extends Document>(doc: T): Promise<void> {
-    // Wait for any in-progress build to complete
-    if (this.buildInProgress) {
-      await this.buildInProgress;
-    }
-
-    // If indexes were never built (no queries yet), skip the update.
-    // The document is already in the data file, so the next build will include it.
-    if (!this.indexesBuilt) return;
-
-    const docId = this.getDocIdString(doc);
-    if (docId === null) return;
-
-    for (const [, data] of this.indexData) {
-      const indexInfo = data.indexInfo;
-      const indexFields = Object.keys(indexInfo.key);
-      const isSparse = indexInfo.sparse === true;
-      const partialFilter = indexInfo.partialFilterExpression;
-
-      // Check sparse index condition
-      if (isSparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) {
-        continue;
-      }
-
-      // Check partial filter condition
-      if (partialFilter && !this.matchesPartialFilter(doc, partialFilter)) {
-        continue;
-      }
-
-      // Extract key values
-      const keyValues = this.extractKeyValue(doc, indexInfo.key);
-
-      // Add to equality map
-      const compoundKey = this.serializeCompoundKey(keyValues);
-      if (!data.equalityMap.has(compoundKey)) {
-        data.equalityMap.set(compoundKey, new Set());
-      }
-      data.equalityMap.get(compoundKey)!.add(docId);
-
-      // Add to sorted entries using binary search
-      const firstValue = keyValues[data.firstField];
-      const insertIdx = this.findInsertPosition(data.sortedEntries, firstValue);
-
-      // Check if there's an existing entry at or before this position with the same value
-      if (
-        insertIdx < data.sortedEntries.length &&
-        compareScalarValues(data.sortedEntries[insertIdx].value, firstValue) === 0
-      ) {
-        // Add to existing entry
-        data.sortedEntries[insertIdx].docIds.add(docId);
-      } else {
-        // Insert new entry at sorted position
-        const newEntry = { value: firstValue, docIds: new Set([docId]) };
-        data.sortedEntries.splice(insertIdx, 0, newEntry);
-      }
-    }
-  }
-
-  /**
-   * Remove a document from all indexes.
-   * Called after delete operations.
-   * Waits for any in-progress build to complete before updating.
-   *
-   * @param doc - The document that was deleted
-   */
-  async removeFromIndexes<T extends Document>(doc: T): Promise<void> {
-    // Wait for any in-progress build to complete
-    if (this.buildInProgress) {
-      await this.buildInProgress;
-    }
-
-    // If indexes were never built, skip the update
-    if (!this.indexesBuilt) return;
-
-    const docId = this.getDocIdString(doc);
-    if (docId === null) return;
-
-    for (const [, data] of this.indexData) {
-      const indexInfo = data.indexInfo;
-
-      // Extract key values
-      const keyValues = this.extractKeyValue(doc, indexInfo.key);
-
-      // Remove from equality map
-      const compoundKey = this.serializeCompoundKey(keyValues);
-      const docIds = data.equalityMap.get(compoundKey);
-      if (docIds) {
-        docIds.delete(docId);
-        if (docIds.size === 0) {
-          data.equalityMap.delete(compoundKey);
-        }
-      }
-
-      // Remove from sorted entries using binary search
-      const firstValue = keyValues[data.firstField];
-      const idx = this.findInsertPosition(data.sortedEntries, firstValue);
-
-      // Check if entry exists at this position
-      if (
-        idx < data.sortedEntries.length &&
-        compareScalarValues(data.sortedEntries[idx].value, firstValue) === 0
-      ) {
-        data.sortedEntries[idx].docIds.delete(docId);
-        if (data.sortedEntries[idx].docIds.size === 0) {
-          data.sortedEntries.splice(idx, 1);
-        }
-      }
-    }
-  }
-
-  /**
-   * Update a document in all indexes.
-   * Called after update operations.
-   * Waits for any in-progress build to complete before updating.
-   *
-   * @param oldDoc - The document before update
-   * @param newDoc - The document after update
-   */
-  async updateInIndexes<T extends Document>(oldDoc: T, newDoc: T): Promise<void> {
-    // Wait for any in-progress build to complete
-    if (this.buildInProgress) {
-      await this.buildInProgress;
-    }
-
-    // If indexes were never built, skip the update
-    if (!this.indexesBuilt) return;
-
-    // Simple implementation: remove old, add new
-    // Note: these calls won't need to wait again since buildInProgress is now null
-    await this.removeFromIndexes(oldDoc);
-    await this.addToIndexes(newDoc);
   }
 
   /**
@@ -388,29 +273,7 @@ export class IndexManager {
    */
   clearIndexData(): void {
     this.indexData.clear();
-    this.indexesBuilt = false;
-  }
-
-  /**
-   * Find the insert position for a value in a sorted array using binary search.
-   */
-  private findInsertPosition(
-    entries: Array<{ value: unknown; docIds: Set<string> }>,
-    value: unknown
-  ): number {
-    let low = 0;
-    let high = entries.length;
-
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      if (compareScalarValues(entries[mid].value, value) < 0) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-
-    return low;
+    this.builtStamp = null;
   }
 
   /**
