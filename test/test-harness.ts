@@ -184,7 +184,13 @@ export interface BulkWriteResult {
 
 export interface TestCollection<T extends Document = Document> {
   insertOne(doc: T): Promise<{ acknowledged: boolean; insertedId: unknown }>;
-  insertMany(docs: T[]): Promise<{ acknowledged: boolean; insertedCount: number; insertedIds: Record<number, unknown> }>;
+  insertMany(
+    docs: T[]
+  ): Promise<{
+    acknowledged: boolean;
+    insertedCount: number;
+    insertedIds: Record<number, unknown>;
+  }>;
   findOne(filter?: Partial<T>, options?: FindOptions): Promise<T | null>;
   find(filter?: Partial<T>, options?: FindOptions): TestCursor<T>;
   deleteOne(filter: Partial<T>): Promise<{ acknowledged: boolean; deletedCount: number }>;
@@ -270,12 +276,19 @@ export async function createTestClient(): Promise<{
   client: TestClient;
   dbName: string;
   cleanup: () => Promise<void>;
+  /**
+   * Open (unconnected) another client on the same storage as `client`: the
+   * same server, or the same MangoDB data folder. Models a second process
+   * sharing the data. Closed by `cleanup`.
+   */
+  openPeerClient: () => TestClient;
 }> {
   // Use clearly test-only prefix (_mtest_) + short UUID to stay under Atlas 38-byte limit
   const dbName = `_mtest_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
 
   if (isMongoDBMode()) {
     const client = new MongoClient(MONGODB_URI!);
+    const peers: MongoClient[] = [];
 
     const cleanup = async () => {
       try {
@@ -283,19 +296,29 @@ export async function createTestClient(): Promise<{
       } catch {
         // Ignore cleanup errors
       }
+      await Promise.all(peers.map((peer) => peer.close()));
       await client.close();
+    };
+
+    const openPeerClient = () => {
+      const peer = new MongoClient(MONGODB_URI!);
+      peers.push(peer);
+      return peer as unknown as TestClient;
     };
 
     return {
       client: client as unknown as TestClient,
       dbName,
       cleanup,
+      openPeerClient,
     };
   } else {
     const dataDir = `${tmpdir()}/mangodb_test_${randomUUID()}`;
     const client = new MangoClient(dataDir);
+    const peers: MangoClient[] = [];
 
     const cleanup = async () => {
+      await Promise.all(peers.map((peer) => peer.close()));
       await client.close();
       try {
         await rm(dataDir, { recursive: true, force: true });
@@ -304,10 +327,17 @@ export async function createTestClient(): Promise<{
       }
     };
 
+    const openPeerClient = () => {
+      const peer = new MangoClient(dataDir);
+      peers.push(peer);
+      return peer as unknown as TestClient;
+    };
+
     return {
       client: client as unknown as TestClient,
       dbName,
       cleanup,
+      openPeerClient,
     };
   }
 }
