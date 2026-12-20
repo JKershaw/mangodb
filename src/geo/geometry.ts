@@ -282,46 +282,6 @@ export function extractCoordinates(value: unknown): Position | null {
 }
 
 /**
- * Validate that coordinates are within valid bounds for spherical geometry.
- * Longitude: -180 to 180
- * Latitude: -90 to 90
- *
- * @throws Error if coordinates are out of bounds
- */
-export function validateSphericalCoordinates(lng: number, lat: number): void {
-  if (lng < -180 || lng > 180) {
-    throw new Error(`Can't extract geo keys: longitude/latitude is out of bounds, lng: ${lng}`);
-  }
-  if (lat < -90 || lat > 90) {
-    throw new Error(`Can't extract geo keys: longitude/latitude is out of bounds, lat: ${lat}`);
-  }
-}
-
-/**
- * Validate that a position has valid spherical coordinates.
- *
- * @throws Error if coordinates are out of bounds
- */
-export function validateSphericalPosition(pos: Position): void {
-  validateSphericalCoordinates(pos[0], pos[1]);
-}
-
-/**
- * Normalize a point value to a Position [lng, lat].
- * Throws an error if the value is not a valid point.
- */
-export function normalizePoint(value: unknown): Position {
-  const coords = extractCoordinates(value);
-  if (!coords) {
-    if (!value || typeof value !== 'object') {
-      throw new Error("Can't extract geo keys: Point must be an array or object");
-    }
-    throw new Error("Can't extract geo keys: Point must only contain numeric elements");
-  }
-  return coords;
-}
-
-/**
  * Get the bounding box of a geometry.
  * Returns [minLng, minLat, maxLng, maxLat].
  */

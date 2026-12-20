@@ -11,7 +11,7 @@ import {
   NamespaceNotFoundError,
   codeNameFor,
 } from '../../src/errors.ts';
-import { GeoNearNotFirstError } from '../../src/geo/errors.ts';
+import { GeoNearIndexRequiredError } from '../../src/geo/errors.ts';
 
 describe('MongoServerError', () => {
   it('carries name, code, codeName, errmsg and errorResponse', () => {
@@ -45,7 +45,7 @@ describe('MongoServerError', () => {
       new DuplicateKeyError('db', 'c', '_id_', { _id: 1 }, { _id: 1 }),
       new IndexNotFoundError('nope'),
       new NamespaceNotFoundError(),
-      new GeoNearNotFirstError(),
+      new GeoNearIndexRequiredError(),
     ];
     for (const err of cases) {
       assert.ok(err instanceof MongoServerError, err.constructor.name);

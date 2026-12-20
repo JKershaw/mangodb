@@ -1457,22 +1457,4 @@ export class IndexManager {
     const geoIndexes = await this.getGeoIndexes();
     return geoIndexes.length > 0 ? geoIndexes[0] : null;
   }
-
-  /**
-   * Validate that a geo index exists for a given field.
-   * Throws an error if no geo index is found.
-   * @param field - Field name to validate
-   * @param operator - Operator name for error message (e.g., "$near", "$geoNear")
-   * @throws Error if no geo index exists on the field
-   */
-  async requireGeoIndex(field: string, operator: string): Promise<'2d' | '2dsphere'> {
-    const indexType = await this.hasGeoIndex(field);
-    if (!indexType) {
-      throw new Error(
-        `error processing query: ns=${this.dbName}.${this.collectionName}: ` +
-          `${operator} requires a 2d or 2dsphere index on field '${field}'`
-      );
-    }
-    return indexType;
-  }
 }

@@ -315,7 +315,7 @@ export class InvalidIndexOptionsError extends MongoServerError {
  */
 export class BadHintError extends MongoServerError {
   /** The server reports a bad hint as BadValue (2). */
-  declare readonly code: 2;
+  declare readonly code: typeof MONGO_ERROR_CODES.BAD_VALUE;
 
   /** The hint that was specified (index name or key pattern). */
   readonly hint: string | Record<string, unknown>;
@@ -333,7 +333,7 @@ export class BadHintError extends MongoServerError {
   constructor(hint: string | Record<string, unknown>, ns = '', queryTree = '$and') {
     super(
       `error processing query: ns=${ns}Tree: ${queryTree}\nSort: {}\nProj: {}\n planner returned error :: caused by :: hint provided does not correspond to an existing index`,
-      2
+      MONGO_ERROR_CODES.BAD_VALUE
     );
     this.hint = hint;
   }

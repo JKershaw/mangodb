@@ -32,9 +32,6 @@ export {
   isValidLinearRing,
   isValidLegacyPoint,
   extractCoordinates,
-  validateSphericalCoordinates,
-  validateSphericalPosition,
-  normalizePoint,
   getBoundingBox,
   getAllPositions,
 } from './geometry.ts';
@@ -108,14 +105,4 @@ export {
 } from './operators.ts';
 
 // Error classes
-export {
-  GeoIndexRequiredError,
-  GeoNearIndexRequiredError,
-  InvalidGeoJSONError,
-  GeoNearNotFirstError,
-  GeoNearMissingFieldError,
-  InvalidGeoWithinError,
-  InvalidGeoIntersectsError,
-  DuplicateGeoIndexError,
-  CoordinateOutOfBoundsError,
-} from './errors.ts';
+export { GeoIndexRequiredError, GeoNearIndexRequiredError } from './errors.ts';
