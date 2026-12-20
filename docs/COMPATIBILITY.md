@@ -336,6 +336,14 @@ Known differences:
 | Invalid regex | PCRE wording | Common cases mapped to PCRE wording, others are V8's |
 | Date-string parse errors | Include timelib diagnostics | First sentence only |
 | Planner error text (`Tree:` dump) | Full canonical query | Exact for equality, comparison, `$in`, `$near`; approximate otherwise |
+| Unique index on an array field | Each element is a key; a repeat gives 11000 `dup key: { a: 1 }` | The array is compared as one value |
+| A second text index on a collection | Rejected (one text index per collection) | Allowed |
+| `$merge` with `on` fields lacking a unique index | Error 51183 | Not checked |
+| `$lookup` with `from: ''` | Error 73 (InvalidNamespace) | Not checked |
+
+Follow-up work: parse-time argument checks (MAN-47), the `find`/optimize
+prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner wording
+(MAN-49), and the missing write and lookup checks (MAN-50).
 
 ---
 
