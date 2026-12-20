@@ -1,6 +1,6 @@
 {
   "name": "@jkershaw/mangodb",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "File-based MongoDB drop-in replacement for TypeScript/Node.js. SQLite is to SQL as MangoDB is to MongoDB.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -8,7 +8,8 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -26,7 +27,7 @@
     "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test 'test/**/*.test.ts'",
     "test:coverage:ci": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=85 'test/**/*.test.ts'",
     "prepublishOnly": "npm run clean && npm run build && npm test",
-    "prepare": "husky",
+    "prepare": "husky && npm run build",
     "lint": "eslint src/ test/",
     "lint:fix": "eslint src/ test/ --fix",
     "format": "prettier --write 'src/**/*.ts' 'test/**/*.ts'",
