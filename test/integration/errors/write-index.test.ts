@@ -1272,4 +1272,73 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
       });
     });
   });
+
+  describe('immutable _id (code 66)', () => {
+    const CHANGED = "Performing an update on the path '_id' would modify the immutable field '_id'";
+    const altered = (v: string): string =>
+      `After applying the update, the (immutable) field '_id' was found to have been altered to _id: ${v}`;
+
+    it('updateOne $set _id onto an existing _id gives 66, not 11000', async () => {
+      const { coll } = fresh();
+      await coll.insertMany([{ _id: 1 }, { _id: 9 }]);
+      await assertWriteError(() => coll.updateOne({ _id: 9 }, { $set: { _id: 1 } }), {
+        code: 66,
+        message: UPDATE + CHANGED,
+      });
+    });
+
+    it('updateOne $set _id to a new value gives 66 and leaves the document', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9, a: 1 });
+      await assertWriteError(() => coll.updateOne({ _id: 9 }, { $set: { _id: 5 } }), {
+        code: 66,
+        message: UPDATE + CHANGED,
+      });
+      assert.deepStrictEqual(await coll.find({}).toArray(), [{ _id: 9, a: 1 }]);
+    });
+
+    it('updateOne $set _id to the same value is allowed', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9, a: 1 });
+      const result = await coll.updateOne({ _id: 9 }, { $set: { _id: 9, a: 2 } });
+      assert.strictEqual(result.modifiedCount, 1);
+    });
+
+    it('replaceOne with a different _id gives 66', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9 });
+      await assertWriteError(() => coll.replaceOne({ _id: 9 }, { _id: 7, a: 1 }), {
+        code: 66,
+        message: UPDATE + altered('7'),
+      });
+      assert.deepStrictEqual(await coll.find({}).toArray(), [{ _id: 9 }]);
+    });
+
+    it('replaceOne with the same _id is allowed', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9 });
+      const result = await coll.replaceOne({ _id: 9 }, { _id: 9, a: 1 });
+      assert.strictEqual(result.modifiedCount, 1);
+    });
+
+    it('findOneAndUpdate $set _id gives 66 with its code name', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9 });
+      await assertServerError(() => coll.findOneAndUpdate({ _id: 9 }, { $set: { _id: 7 } }), {
+        code: 66,
+        codeName: 'ImmutableField',
+        message: FAM + CHANGED,
+      });
+    });
+
+    it('findOneAndReplace with a different _id gives 66 with its code name', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ _id: 9 });
+      await assertServerError(() => coll.findOneAndReplace({ _id: 9 }, { _id: 7 }), {
+        code: 66,
+        codeName: 'ImmutableField',
+        message: FAM + altered('7'),
+      });
+    });
+  });
 });

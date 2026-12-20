@@ -11,7 +11,11 @@ export function getBSONTypeName(value: unknown): string {
   if (Array.isArray(value)) return 'array';
   if (value instanceof Date) return 'date';
   if (typeof value === 'number') {
-    return Number.isInteger(value) ? 'int' : 'double';
+    // The driver stores a JS number as int32 only when it is an integer in
+    // int32 range; any other number is a double.
+    return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+      ? 'int'
+      : 'double';
   }
   if (typeof value === 'boolean') return 'bool';
   if (typeof value === 'string') return 'string';

@@ -60,6 +60,7 @@ describe(`Array/object operator errors (${getTestModeName()})`, () => {
       kvWrongKeys: [{ a: 'a', b: 1 }],
       kvIntKey: [{ k: 1, v: 2 }],
       scalars: [5],
+      beyondInt32: 1099511627776,
       nullElem: [null],
       arrThenObj: [['a', 1], { k: 'b', v: 2 }],
       objThenArr: [{ k: 'b', v: 2 }, ['a', 1]],
@@ -117,6 +118,12 @@ describe(`Array/object operator errors (${getTestModeName()})`, () => {
         { $arrayElemAt: ['$s', 0] },
         28689,
         "$arrayElemAt's first argument must be an array, but is string"
+      ));
+    it('$arrayElemAt on an integer outside int32 names the type double', () =>
+      runtime(
+        { $arrayElemAt: ['$beyondInt32', 0] },
+        28689,
+        "$arrayElemAt's first argument must be an array, but is double"
       ));
     it('$arrayElemAt with a non-numeric index', () =>
       runtime(

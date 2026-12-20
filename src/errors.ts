@@ -2,7 +2,8 @@
  * MongoDB-compatible error classes for MangoDB.
  */
 
-import type { IndexKeySpec } from './types.ts';
+import type { ObjectId } from 'bson';
+import type { IndexKeySpec, BulkWriteResult } from './types.ts';
 import { formatBsonDocument } from './bson-format.ts';
 
 /**
@@ -14,7 +15,7 @@ export const MONGO_ERROR_CODES = {
   INDEX_NOT_FOUND: 27,
   NAMESPACE_NOT_FOUND: 26,
   NAMESPACE_EXISTS: 48,
-  INVALID_OPTIONS: 67,
+  CANNOT_CREATE_INDEX: 67,
   INVALID_NAMESPACE: 73,
   CANNOT_DROP_ID_INDEX: 72,
   DUPLICATE_KEY: 11000,
@@ -44,7 +45,6 @@ const CODE_NAMES: Record<number, string> = {
   30: 'InvalidPath',
   40: 'ConflictingUpdateOperators',
   48: 'NamespaceExists',
-  51: 'InvalidIdField',
   52: 'DollarPrefixedFieldName',
   53: 'InvalidIdField',
   54: 'NotSingleValueField',
@@ -110,6 +110,65 @@ export class MongoServerError extends Error {
 
   override get name(): string {
     return 'MongoServerError';
+  }
+}
+
+/** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
+export interface BulkWriteErrorEntry {
+  index: number;
+  code: number;
+  errmsg: string;
+  op: unknown;
+  errInfo?: unknown;
+}
+
+/**
+ * Mirrors the driver's `MongoBulkWriteError`: what `insertMany` and
+ * `bulkWrite` throw when any operation fails. `message` and `code` are the
+ * first failure's; `writeErrors` lists every failure and `result` what was
+ * written. Like any write error, it carries no `codeName`.
+ */
+export class MongoBulkWriteError extends MongoServerError {
+  writeErrors: BulkWriteErrorEntry[];
+  result: BulkWriteResult;
+
+  constructor(writeErrors: BulkWriteErrorEntry[], result: BulkWriteResult) {
+    const first = writeErrors[0];
+    super(first.errmsg, first.code);
+    delete (this as { codeName?: string }).codeName;
+    this.writeErrors = writeErrors;
+    this.result = result;
+    (this as { errorResponse: unknown }).errorResponse = {
+      message: first.errmsg,
+      code: first.code,
+      writeErrors,
+    };
+  }
+
+  override get name(): string {
+    return 'MongoBulkWriteError';
+  }
+
+  get insertedCount(): number {
+    return this.result.insertedCount;
+  }
+  get matchedCount(): number {
+    return this.result.matchedCount;
+  }
+  get modifiedCount(): number {
+    return this.result.modifiedCount;
+  }
+  get deletedCount(): number {
+    return this.result.deletedCount;
+  }
+  get upsertedCount(): number {
+    return this.result.upsertedCount;
+  }
+  get insertedIds(): Record<number, ObjectId> {
+    return this.result.insertedIds;
+  }
+  get upsertedIds(): Record<number, ObjectId> {
+    return this.result.upsertedIds;
   }
 }
 
@@ -268,7 +327,7 @@ export class TextIndexRequiredError extends MongoServerError {
 /**
  * Error thrown when invalid index options are specified.
  * For example, combining sparse and partialFilterExpression.
- * Matches MongoDB's InvalidOptions error (code 67).
+ * Matches MongoDB's CannotCreateIndex error (code 67).
  *
  * @example
  * ```typescript
@@ -285,8 +344,8 @@ export class TextIndexRequiredError extends MongoServerError {
  * ```
  */
 export class InvalidIndexOptionsError extends MongoServerError {
-  /** MongoDB error code for InvalidOptions */
-  declare readonly code: typeof MONGO_ERROR_CODES.INVALID_OPTIONS;
+  /** MongoDB error code for CannotCreateIndex */
+  declare readonly code: typeof MONGO_ERROR_CODES.CANNOT_CREATE_INDEX;
 
   /**
    * Create a new InvalidIndexOptionsError.
@@ -294,7 +353,7 @@ export class InvalidIndexOptionsError extends MongoServerError {
    * @param message - Description of the invalid options
    */
   constructor(message: string) {
-    super(message, MONGO_ERROR_CODES.INVALID_OPTIONS);
+    super(message, MONGO_ERROR_CODES.CANNOT_CREATE_INDEX);
   }
 }
 
