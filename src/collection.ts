@@ -14,7 +14,7 @@ import { AggregationCursor, type AggregationDbContext } from './aggregation/inde
 import { applyProjection, compareValuesForSort } from './utils.ts';
 import { mkdir, unlink, rename as renameFile, access, stat } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
-import { readJsonArray, streamJsonArrayEntries, countJsonArray } from './stream-json.ts';
+import { streamJsonArrayEntries, countJsonArray } from './stream-json.ts';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -169,6 +169,11 @@ function checkRenameTarget(dbName: string, newName: string): void {
   }
 }
 
+/** Whether a filter asks for a `$text` search, which scores the whole set and cannot stream. */
+function hasTextSearch(filter: unknown): boolean {
+  return '$text' in (filter as Record<string, unknown>);
+}
+
 /**
  * Compare two _id values for equality.
  * Handles both ObjectId (with .equals()) and primitive types (string, number).
@@ -288,20 +293,20 @@ export class MangoCollection<T extends Document = Document> {
     return false;
   }
 
+  /**
+   * Every document, as one array: for read-modify-write callers, which need
+   * the whole collection. Drains `streamDocuments()` so there is one parser;
+   * it is streamed rather than readFile+JSON.parse because building the whole
+   * file as one string throws RangeError past V8's max string length (~512MB),
+   * which used to leave a large collection permanently unreadable and
+   * therefore unshrinkable. See src/stream-json.ts.
+   */
   private async readDocuments(): Promise<T[]> {
-    try {
-      // Streamed rather than readFile+JSON.parse: building the whole collection
-      // as one string throws RangeError past V8's max string length (~512MB),
-      // which used to leave a large collection permanently unreadable and
-      // therefore unshrinkable. See src/stream-json.ts.
-      const parsed = await readJsonArray<Record<string, unknown>>(this.filePath);
-      return parsed.map((doc: Record<string, unknown>) => deserializeDocument<T>(doc));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return [];
-      }
-      throw error;
+    const documents: T[] = [];
+    for await (const doc of this.streamDocuments()) {
+      documents.push(doc);
     }
+    return documents;
   }
 
   /**
@@ -349,7 +354,7 @@ export class MangoCollection<T extends Document = Document> {
    * scan where an index lookup would have done.
    */
   private async streamIfScan(filter: Filter<T>): Promise<AsyncGenerator<T> | null> {
-    if ('$text' in (filter as Record<string, unknown>)) return null;
+    if (hasTextSearch(filter)) return null;
     const plan = analyzeQuery(filter, await this.indexManager.indexes());
     if (plan) return null;
     return this.streamMatching(filter);
@@ -1115,7 +1120,7 @@ export class MangoCollection<T extends Document = Document> {
     const { documents, stamp } = await this.readDocumentsWithStamp();
 
     // Check if this is a text search query - always use filterWithTextSupport for $text
-    const hasTextQuery = '$text' in (filter as Record<string, unknown>);
+    const hasTextQuery = hasTextSearch(filter);
 
     // Try to use index lookup for better performance (skip for $text queries)
     let filtered = hasTextQuery ? null : await this.tryIndexLookup(filter, documents, stamp);
@@ -1154,7 +1159,9 @@ export class MangoCollection<T extends Document = Document> {
    * Find all documents matching the filter.
    *
    * Returns a cursor that can be used to iterate through matching documents.
-   * The cursor supports methods like toArray(), sort(), limit(), skip(), and hint().
+   * The cursor supports toArray(), sort(), limit(), skip(), hint(), and iteration
+   * (for await, next(), hasNext(), forEach(), stream()), which reads a plain scan
+   * without loading the whole collection (see docs/EDGE-CASES.md).
    *
    * @param filter - Query filter to match documents (default: empty object matches all)
    * @param options - Query options including projection
@@ -1225,7 +1232,7 @@ export class MangoCollection<T extends Document = Document> {
         const { documents, stamp } = await this.readDocumentsWithStamp();
 
         // Check if this is a text search query - always use filterWithTextSupport for $text
-        const hasTextQuery = '$text' in (filter as Record<string, unknown>);
+        const hasTextQuery = hasTextSearch(filter);
 
         // Try to use index lookup for better performance (skip for $text queries)
         const indexResult = hasTextQuery
@@ -1381,7 +1388,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async countDocuments(filter: Filter<T> = {}): Promise<number> {
-    if ('$text' in (filter as Record<string, unknown>)) {
+    if (hasTextSearch(filter)) {
       const documents = await this.readDocuments();
       return (await this.filterWithTextSupport(documents, filter)).length;
     }
@@ -2458,10 +2465,9 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async distinct(field: string, filter: Filter<T> = {}): Promise<unknown[]> {
-    const filtered: AsyncIterable<T> | T[] =
-      '$text' in (filter as Record<string, unknown>)
-        ? await this.filterWithTextSupport(await this.readDocuments(), filter)
-        : this.streamMatching(filter);
+    const filtered: AsyncIterable<T> | T[] = hasTextSearch(filter)
+      ? await this.filterWithTextSupport(await this.readDocuments(), filter)
+      : this.streamMatching(filter);
 
     const seen = new Set<string>();
     const values: unknown[] = [];
