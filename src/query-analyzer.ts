@@ -74,10 +74,26 @@ const NON_INDEXABLE_FIELD_OPERATORS = new Set([
 ]);
 
 /**
+ * Check if a value is a regular expression (native or bson's BSONRegExp,
+ * from any bson copy). As a filter value a regex is a pattern match, not an
+ * exact value, so it can never be answered by an index key lookup (MAN-51).
+ */
+function isRegexValue(value: unknown): boolean {
+  if (value instanceof RegExp) return true;
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { _bsontype?: unknown })._bsontype === 'BSONRegExp'
+  );
+}
+
+/**
  * Check if a filter value is a simple equality (not an operator object).
+ * A regex is not: `{ field: /re/ }` matches by pattern.
  */
 function isSimpleEquality(value: unknown): boolean {
   if (value === null || value === undefined) return true;
+  if (isRegexValue(value)) return false;
   if (typeof value !== 'object') return true;
   if (Array.isArray(value)) return true;
 
@@ -156,13 +172,14 @@ function getFieldIndexUsage(
     return { type: 'equality', equalityValue: value };
   }
 
-  // $eq operator
-  if (isEqOperator(value)) {
+  // $eq operator (a regex operand is left to the scan's matcher)
+  if (isEqOperator(value) && !isRegexValue(value.$eq)) {
     return { type: 'equality', equalityValue: value.$eq };
   }
 
-  // $in with single value is effectively equality
-  if (isInOperator(value) && value.$in.length === 1) {
+  // $in with single value is effectively equality, unless it is a regex
+  // (`$in: [/re/]` matches by pattern)
+  if (isInOperator(value) && value.$in.length === 1 && !isRegexValue(value.$in[0])) {
     return { type: 'equality', equalityValue: value.$in[0] };
   }
 
@@ -237,8 +254,7 @@ function scoreIndexMatch(
   }
 
   // Check if all index fields are covered by equality conditions
-  const isFullKeyMatch =
-    !rangeField && Object.keys(equalityFields).length === indexFields.length;
+  const isFullKeyMatch = !rangeField && Object.keys(equalityFields).length === indexFields.length;
 
   // Bonus for using _id index (always exists, always unique)
   if (indexInfo.name === '_id_') {
@@ -255,10 +271,7 @@ function scoreIndexMatch(
  * @param indexes - Available indexes on the collection
  * @returns An execution plan if an index can be used, null for full scan
  */
-export function analyzeQuery(
-  filter: Filter<Document>,
-  indexes: IndexInfo[]
-): IndexScanPlan | null {
+export function analyzeQuery(filter: Filter<Document>, indexes: IndexInfo[]): IndexScanPlan | null {
   // Empty filter = full scan (need all documents anyway)
   if (!filter || Object.keys(filter).length === 0) {
     return null;
