@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getOwn, getValueByPath, setOwn, transformValue, valuesEqual } from './document-utils.ts';
+import { getOwn, getValueByPath, setOwn, valueKey, valuesEqual } from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -1038,7 +1038,7 @@ export class IndexManager {
     }
 
     // Use consistent JSON representation for hashing
-    return `hashed:${JSON.stringify(transformValue(normalizedValue, 'serialize'))}`;
+    return `hashed:${valueKey(normalizedValue)}`;
   }
 
   /**
@@ -1156,7 +1156,7 @@ export class IndexManager {
         return null;
       }
       const keyValue = this.extractKeyValue(doc, idx.key);
-      return { keyStr: JSON.stringify(transformValue(keyValue, 'serialize')), keyValue };
+      return { keyStr: valueKey(keyValue), keyValue };
     };
 
     const existingValues = new Map<string, Set<string>>();
@@ -1252,7 +1252,7 @@ export class IndexManager {
         continue;
       }
       const keyValue = this.extractKeyValue(doc, index.key);
-      const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
+      const keyStr = valueKey(keyValue);
       if (seen.has(keyStr)) {
         const error = new DuplicateKeyError(
           this.dbName,

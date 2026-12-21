@@ -21,7 +21,7 @@ import { ObjectId } from 'bson';
 import type { MangoCollection } from './collection.ts';
 import type { MangoCursor } from './cursor.ts';
 import type { MangoDb } from './db.ts';
-import { transformValue } from './document-utils.ts';
+import { valueKey } from './document-utils.ts';
 import { isObjectIdLike } from './bson-types.ts';
 import {
   DuplicateKeyError,
@@ -89,7 +89,7 @@ function keyForId(id: unknown): string {
   if (isObjectIdLike(id)) {
     return id.toHexString();
   }
-  const serialized = JSON.stringify(transformValue(id, 'serialize')) ?? 'undefined';
+  const serialized = valueKey(id);
   return 'id-' + createHash('sha256').update(serialized).digest('hex');
 }
 
