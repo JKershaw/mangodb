@@ -59,11 +59,12 @@
   },
   "homepage": "https://github.com/JKershaw/mangodb#readme",
   "dependencies": {
-    "bson": "^6.10.4"
+    "bson": "^6.10.4 || ^7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.2",
     "@types/node": "^25.0.3",
+    "bson6": "npm:bson@^6.10.4",
     "bson7": "npm:bson@^7.4.0",
     "eslint": "^9.39.2",
     "eslint-config-prettier": "^10.1.8",

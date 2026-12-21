@@ -5,7 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
-  # Weekly run of the jobs that depend on things outside this repo (the mongo:8.2 patch
+  # Weekly run of the jobs that depend on things outside this repo (the mongo:8.3 patch
   # release, the driver, Node), so drift shows up here and not on someone's next PR.
   # Scheduled runs only fire on the default branch, and GitHub disables them after 60 days
   # without repository activity.
@@ -41,6 +41,47 @@ jobs:
           # job has no MongoDB by design, so it is the one place they may skip (reported as
           # skipped, never as passed). test-mongodb and fuzz-tests have a URI.
           FUZZ_ALLOW_SKIP: true
+          # The tree has bson 6 (the lockfile); test-bson7 runs the same suite on 7.
+          EXPECT_BSON_MAJOR: 6
+
+  # MangoDB's own bson copy is bson 7 here; package.json allows ^6.10.4 || ^7 and test-mangodb
+  # runs bson 6. MangoDB-only on purpose: driver 6.21 refuses bson 7 values (BSONVersionError),
+  # so there is no MONGODB_URI. EXPECT_BSON_MAJOR makes the job fail if npm did not install 7.
+  test-bson7:
+    name: Test MangoDB Mode (bson 7)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install bson 7 as MangoDB's own bson
+        run: npm install --no-save bson@^7.4.0
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests with coverage
+        run: npm run test:coverage:ci
+        env:
+          FUZZ_ALLOW_SKIP: true
+          EXPECT_BSON_MAJOR: 7
+
+      - name: Run type tests
+        run: npm run test:types
 
   test-mongodb:
     name: Test MongoDB Mode
@@ -48,7 +89,7 @@ jobs:
 
     services:
       mongodb:
-        image: mongo:8.2  # pinned: mongo 8.3 no longer errors on dropIndex of a missing index, which the suite asserts
+        image: mongo:8.3  # pinned to a minor: bump it on purpose, with the tests that change
         ports:
           - 27017:27017
         options: >-
@@ -126,7 +167,7 @@ jobs:
 
     services:
       mongodb:
-        image: mongo:8.2  # pinned: mongo 8.3 no longer errors on dropIndex of a missing index, which the suite asserts
+        image: mongo:8.3  # pinned to a minor: bump it on purpose, with the tests that change
         ports:
           - 27017:27017
         options: >-
