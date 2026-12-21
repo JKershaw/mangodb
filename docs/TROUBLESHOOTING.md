@@ -90,23 +90,9 @@ await collection.updateOne(
 );
 ```
 
-### "index not found with name"
+### `dropIndex` of a missing index does nothing
 
-**Cause**: Trying to drop an index that doesn't exist.
-
-**Solution**:
-```typescript
-// Check existing indexes first
-const indexes = await collection.indexes();
-console.log(indexes);
-
-// Or use try/catch
-try {
-  await collection.dropIndex('nonexistent_1');
-} catch (err) {
-  // Index doesn't exist, that's ok
-}
-```
+**Cause**: MangoDB follows MongoDB 8.3, where dropping an index that does not exist (by name or by key) returns without error. MongoDB before 8.3 throws `index not found with name [...]` (code 27) there, so code that must also run against an older server should check `await collection.indexes()` first. A collection that does not exist is still code 26.
 
 ### "cannot drop _id index"
 
@@ -116,7 +102,7 @@ try {
 
 ### "unable to find index for $geoNear query" (code 291)
 
-**Cause**: Using `$near` or `$nearSphere` without a geospatial index. The full text is `error processing query: ns=<db>.<coll>Tree: GEONEAR ...` followed by `planner returned error :: caused by :: unable to find index for $geoNear query`; match on `err.code === 291`. See [Error Code Compatibility](./EDGE-CASES.md#error-code-compatibility).
+**Cause**: Using `$near` or `$nearSphere` without a geospatial index. The message is `unable to find index for $geoNear query` (MongoDB 8.3; 8.2 wrapped it in the planner's dump of the query); match on `err.code === 291`. See [Error Code Compatibility](./EDGE-CASES.md#error-code-compatibility).
 
 **Solution**:
 ```typescript

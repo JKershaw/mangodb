@@ -18,7 +18,14 @@ The best part: when you're ready for production, your code doesn't change. Just 
 npm install @jkershaw/mangodb
 ```
 
-Requires Node.js >= 22.0.0
+Requires Node.js >= 22.0.0. MangoDB depends on [`bson`](https://www.npmjs.com/package/bson) `^6.10.4 || ^7`.
+
+### Installing from GitHub
+
+The npm package ships built. A GitHub install does not: `dist/` is not committed, so
+`npm install github:JKershaw/mangodb#<ref>` builds the package on install (it runs the
+`prepare` script, which needs the devDependencies and takes a few seconds). Pin `<ref>` to a
+commit or tag.
 
 ## Quick Start
 
@@ -70,7 +77,6 @@ Without the cast, `client.db('x').collection('y')` does not compile (TS2349: the
 | [Examples](./docs/EXAMPLES.md) | Framework integration examples |
 | [API Reference](./docs/API.md) | Quick reference for all operations |
 | [Troubleshooting](./docs/TROUBLESHOOTING.md) | Common issues and solutions |
-| [Initial Prompt](./docs/INITIAL-PROMPT.md) | The original AI prompt that started this project |
 
 ## What is supported
 

@@ -83,6 +83,7 @@ describe('ci.yml', () => {
       .filter((name) => jobBlock(ci, name).includes('runs-on:'));
     assert.deepStrictEqual(jobs.sort(), [
       'fuzz-tests',
+      'test-bson7',
       'test-mangodb',
       'test-mongodb',
       'type-tests',
@@ -101,6 +102,22 @@ describe('ci.yml', () => {
       assert.doesNotMatch(jobBlock(ci, name), /FUZZ_ALLOW_SKIP/, `${name} must not opt out`);
     }
     assert.match(jobBlock(ci, 'test-mangodb'), /FUZZ_ALLOW_SKIP: true/);
+    assert.match(jobBlock(ci, 'test-bson7'), /FUZZ_ALLOW_SKIP: true/);
+  });
+
+  it('names the bson major each MangoDB-only job must run on (MAN-70)', () => {
+    // test/unit/own-bson.test.ts fails when the installed major differs, so test-bson7 cannot
+    // pass on bson 6 and test-mangodb cannot pass on 7. test-bson7 also installs bson 7 first.
+    assert.match(jobBlock(ci, 'test-mangodb'), /EXPECT_BSON_MAJOR: 6$/m);
+    assert.match(jobBlock(ci, 'test-bson7'), /EXPECT_BSON_MAJOR: 7$/m);
+    assert.match(jobBlock(ci, 'test-bson7'), /npm install --no-save bson@\^7/);
+  });
+
+  it('runs the MongoDB jobs on the tracked server minor (MAN-70)', () => {
+    for (const name of ['test-mongodb', 'fuzz-tests']) {
+      assert.match(jobBlock(ci, name), /image: mongo:8\.3\b/, `${name} must use mongo:8.3`);
+    }
+    assert.doesNotMatch(ci, /mongo:8\.2/);
   });
 });
 

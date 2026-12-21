@@ -2,7 +2,19 @@
  * Type conversion expression operators.
  */
 import { ObjectId } from 'bson';
-import { isObjectIdLike } from '../../bson-types.ts';
+import {
+  isBSONRegExpLike,
+  isBinaryLike,
+  isBinaryValue,
+  isDecimal128Like,
+  isDoubleLike,
+  isInt32Like,
+  isLongLike,
+  isMaxKeyLike,
+  isMinKeyLike,
+  isObjectIdLike,
+  isTimestampLike,
+} from '../../bson-types.ts';
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
@@ -56,17 +68,23 @@ function parseDoubleString(value: string): number {
   if (/^\s/.test(value)) {
     throw parseFailure(value, 'Leading whitespace');
   }
-  const special = /^([+-]?)(inf|infinity|nan)$/i.exec(value);
+  // MongoDB 8.3 (8.2 said 'Did not consume any digits' for the first and ended the second
+  // with a full stop): no number at the start is 'Invalid number', a number followed by
+  // anything else is 'Did not consume whole string'.
+  const special = /^([+-]?)(infinity|inf|nan)/i.exec(value);
   if (special) {
+    if (special[0].length !== value.length) {
+      throw parseFailure(value, 'Did not consume whole string');
+    }
     if (special[2].toLowerCase() === 'nan') return NaN;
     return special[1] === '-' ? -Infinity : Infinity;
   }
   const prefix = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(value);
   if (!prefix) {
-    throw parseFailure(value, 'Did not consume any digits');
+    throw parseFailure(value, 'Invalid number');
   }
   if (prefix[0].length !== value.length) {
-    throw parseFailure(value, 'Did not consume whole string.');
+    throw parseFailure(value, 'Did not consume whole string');
   }
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) {
@@ -189,12 +207,85 @@ function convertToObjectId(value: unknown): ObjectId {
   throw unsupported(value, 'objectId');
 }
 
-function convertToString(value: unknown): string {
+export function convertToString(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof Date) return value.toISOString();
   if (isObjectIdLike(value)) return value.toHexString();
+  // MongoDB 8.3 writes an object or an array as JSON (8.2: code 241, 'Unsupported conversion').
+  if (Array.isArray(value) || isPlainObjectValue(value)) return toServerJson(value);
   throw unsupported(value, 'string');
+}
+
+function isPlainObjectValue(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !(value instanceof Date) &&
+    !(value instanceof RegExp) &&
+    !isBinaryValue(value) &&
+    !isObjectIdLike(value) &&
+    !isDecimal128Like(value) &&
+    !isLongLike(value) &&
+    !isTimestampLike(value) &&
+    !isBSONRegExpLike(value) &&
+    !isMinKeyLike(value) &&
+    !isMaxKeyLike(value) &&
+    !isInt32Like(value) &&
+    !isDoubleLike(value)
+  );
+}
+
+/**
+ * A double as the server writes it inside JSON: the shortest digits that read back, plain
+ * unless the decimal exponent is below -4 or at least 16, and then `1e+16` / `1e-05` (an
+ * exponent of at least two digits, with its sign). Integers have no `.0`, and -0 is `-0`.
+ */
+function jsonDouble(n: number): string {
+  if (Object.is(n, -0)) return '-0';
+  const [mantissa, exponent] = n.toExponential().split('e');
+  const exp = Number(exponent);
+  if (exp >= -4 && exp < 16) return String(n);
+  return `${mantissa}e${exp < 0 ? '-' : '+'}${String(Math.abs(exp)).padStart(2, '0')}`;
+}
+
+/**
+ * The text `$toString` and `$convert` give an object or an array on MongoDB 8.3: JSON with no
+ * spaces, field names written as they are (not escaped), strings escaped as JSON, and the BSON
+ * types that JSON has no form for written as strings: a date as ISO text, an ObjectId as hex, a
+ * binary as base64, NaN and the infinities as `"NaN"`, `"Infinity"`, `"-Infinity"`, a regular
+ * expression as `"/pattern/options"`, a timestamp as `"Timestamp(t, i)"`, MinKey and MaxKey as
+ * their names. A Long and an Int32 are numbers, and a Decimal128 is its decimal text.
+ */
+function toServerJson(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'boolean') return String(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? jsonDouble(value) : JSON.stringify(String(value));
+  }
+  if (typeof value === 'bigint') return String(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (isObjectIdLike(value)) return JSON.stringify(value.toHexString());
+  if (isLongLike(value) || isDecimal128Like(value)) return String(value);
+  if (isInt32Like(value) || isDoubleLike(value)) return toServerJson(value.value);
+  if (isBinaryValue(value)) {
+    return JSON.stringify(
+      Buffer.from(isBinaryLike(value) ? value.buffer.subarray(0, value.position) : value).toString(
+        'base64'
+      )
+    );
+  }
+  if (isTimestampLike(value)) return JSON.stringify(`Timestamp(${value.t}, ${value.i})`);
+  if (value instanceof RegExp) return JSON.stringify(`/${value.source}/${value.flags}`);
+  if (isBSONRegExpLike(value)) return JSON.stringify(`/${value.pattern}/${value.options}`);
+  if (isMinKeyLike(value)) return '"MinKey"';
+  if (isMaxKeyLike(value)) return '"MaxKey"';
+  if (Array.isArray(value)) return `[${value.map(toServerJson).join(',')}]`;
+  const fields = Object.entries(value as Record<string, unknown>).map(
+    ([key, v]) => `"${key}":${toServerJson(v)}`
+  );
+  return `{${fields.join(',')}}`;
 }
 
 /** Run a single-argument conversion operator ($toInt etc.). */

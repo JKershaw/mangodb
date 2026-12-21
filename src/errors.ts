@@ -282,19 +282,11 @@ export class DuplicateKeyError extends MongoServerError {
 }
 
 /**
- * Error thrown when trying to drop an index that doesn't exist.
- * Matches MongoDB's IndexNotFound error (code 27).
+ * MongoDB's IndexNotFound error (code 27).
  *
- * @example
- * ```typescript
- * try {
- *   await collection.dropIndex('nonexistent_index');
- * } catch (err) {
- *   if (err instanceof IndexNotFoundError) {
- *     console.log('Index not found:', err.message);
- *   }
- * }
- * ```
+ * @deprecated Nothing in MangoDB throws it. MangoDB tracks MongoDB 8.3, where `dropIndex` of an
+ * index that does not exist does nothing; servers before 8.3 raised this error there. The class
+ * stays exported so that `instanceof` checks in existing code keep compiling.
  */
 export class IndexNotFoundError extends MongoServerError {
   /** MongoDB error code for IndexNotFound */
@@ -412,9 +404,13 @@ export class InvalidIndexOptionsError extends MongoServerError {
   }
 }
 
+/** The server's text for a hint that names no index; the one spelling, used by `badHintError()` too. */
+export const BAD_HINT_MESSAGE = 'hint provided does not correspond to an existing index';
+
 /**
- * Error thrown when using hint() with a non-existent index.
- * Matches MongoDB's planner error format.
+ * The error the server gives for a hint that names no index (BadValue). Every hint-taking
+ * method raises a plain `MongoServerError` with this text (`badHintError()` in `src/options.ts`);
+ * this class is exported for code that wants to construct or name the shape.
  *
  * @example
  * ```typescript
@@ -437,18 +433,13 @@ export class BadHintError extends MongoServerError {
   /**
    * Create a new BadHintError.
    *
-   * The server's message does not name the hint; it dumps the planner's view
-   * of the query instead (`Tree:` is the parsed filter, `$and` for `{}`).
+   * The server's message does not name the hint (MongoDB 8.3; 8.2 dumped the planner's
+   * view of the query around it).
    *
    * @param hint - The hint that was specified (index name or key pattern)
-   * @param ns - `db.collection` the query ran against
-   * @param queryTree - The planner's rendering of the filter
    */
-  constructor(hint: string | Record<string, unknown>, ns = '', queryTree = '$and') {
-    super(
-      `error processing query: ns=${ns}Tree: ${queryTree}\nSort: {}\nProj: {}\n planner returned error :: caused by :: hint provided does not correspond to an existing index`,
-      MONGO_ERROR_CODES.BAD_VALUE
-    );
+  constructor(hint: string | Record<string, unknown>) {
+    super(BAD_HINT_MESSAGE, MONGO_ERROR_CODES.BAD_VALUE);
     this.hint = hint;
   }
 }

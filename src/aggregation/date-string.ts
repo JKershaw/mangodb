@@ -943,9 +943,9 @@ export function parseDateString(input: string): Date {
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
     }
-  } else if (input !== '') {
-    outcome = 'incomplete';
   }
+  // A blank string ('' or only whitespace) is refused as a parse error. MongoDB 8.2 called a
+  // whitespace-only string incomplete; 8.3 treats it as it treats ''.
   // The server appends timelib's per-character diagnostics after the first text; not reproduced.
   throw new MongoServerError(
     outcome === 'incomplete'

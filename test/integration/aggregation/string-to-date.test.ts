@@ -228,8 +228,9 @@ const CORPUS: Array<[string, string]> = [
   ['midnight', 'incomplete'],
   ['noon', 'incomplete'],
   ['', 'parse'],
-  [' ', 'incomplete'],
-  ['  ', 'incomplete'],
+  // 8.2.4 called a whitespace-only string 'incomplete'; 8.3.18 refuses it like ''.
+  [' ', 'parse'],
+  ['  ', 'parse'],
   ['null', 'parse'],
   ['undefined', 'parse'],
   ['NaN', 'parse'],
