@@ -26,8 +26,31 @@ export type TimeUnit =
   | 'millisecond';
 
 /**
+ * Move a date by whole calendar months. The day of the month is clamped to the length of the
+ * target month (Jan 31 + 1 month is Feb 29 in a leap year, Feb 29 + 1 year is Feb 28), as the
+ * server does; the time of day is kept. Setting the month on the day itself would overflow into
+ * the month after (Jan 31 + 1 month = Mar 2).
+ */
+function addMonths(date: Date, months: number): Date {
+  const result = new Date(date.getTime());
+  const day = result.getUTCDate();
+  const total = result.getUTCFullYear() * 12 + result.getUTCMonth() + months;
+  const year = Math.floor(total / 12);
+  const month = total - year * 12;
+  // `setUTCFullYear(y, m, 0)` is the last day of month m - 1, whatever the year (also 0-99).
+  result.setUTCFullYear(year, month + 1, 0);
+  const lastDay = result.getUTCDate();
+  result.setUTCFullYear(year, month, Math.min(day, lastDay));
+  return result;
+}
+
+/**
  * Add a step amount to a date by a given time unit.
- * Uses calendar-aware arithmetic for month/year units.
+ * Calendar-aware for year/quarter/month: the day of the month is clamped to the length of the
+ * target month, so stepping from Jan 31 by month gives Feb 29, Mar 29, ... when each result is
+ * stepped again (the server's drift). The other units are fixed lengths in UTC.
+ *
+ * This is the one date-step function: `$densify` and the date arithmetic operators use it.
  *
  * @param date - The starting date
  * @param step - The amount to add (can be negative)
@@ -39,14 +62,11 @@ export function addDateStep(date: Date, step: number, unit: TimeUnit): Date {
 
   switch (unit) {
     case 'year':
-      result.setUTCFullYear(result.getUTCFullYear() + step);
-      break;
+      return addMonths(date, step * 12);
     case 'quarter':
-      result.setUTCMonth(result.getUTCMonth() + step * 3);
-      break;
+      return addMonths(date, step * 3);
     case 'month':
-      result.setUTCMonth(result.getUTCMonth() + step);
-      break;
+      return addMonths(date, step);
     case 'week':
       result.setUTCDate(result.getUTCDate() + step * 7);
       break;
