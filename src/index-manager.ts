@@ -1176,7 +1176,7 @@ export class IndexManager {
    * without repeats, and none when a sparse or partial index skips the document.
    *
    * Each element of an array along a key path is a key of its own, as on the
-   * server (MAN-50, see `index-keys.ts`). The one exceptions are the `_id` index
+   * server (MAN-50, see `index-keys.ts`). The exceptions are the `_id` index
    * and any index with a hashed, geo, text or wildcard field, which keep one key:
    * `_id` cannot be an array, and the others have their own key rules.
    * `extractKeyValue`, which the planner uses, is not changed.

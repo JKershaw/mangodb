@@ -2261,10 +2261,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
 
     if (collectionName === '') {
-      throw stageError(
-        `Invalid $out target namespace, ${targetDb ?? this.namespace?.split('.')[0] ?? ''}`,
-        73
-      );
+      throw stageError(`Invalid $out target namespace, ${targetDb ?? this.databaseName()}`, 73);
     }
     const targetCollection = this.openTarget('$out', targetDb, collectionName);
 
@@ -2280,12 +2277,8 @@ export class AggregationCursor<T extends Document = Document> {
    * $merge - Writes documents to a collection, with options for handling matches.
    */
   private async execMerge(spec: MergeSpec, docs: Document[]): Promise<Document[]> {
-    const { collectionName, targetDb, targetCollection, matchFields } =
+    const { collectionName, targetDb, targetCollection, matchFields, whenMatched, whenNotMatched } =
       await this.resolveMerge(spec);
-
-    // Get behaviors - defaults
-    const whenMatched = spec.whenMatched || 'merge';
-    const whenNotMatched = spec.whenNotMatched || 'insert';
 
     // Process each document from the pipeline
     for (const doc of docs) {
@@ -2377,6 +2370,8 @@ export class AggregationCursor<T extends Document = Document> {
     targetDb: string | undefined;
     targetCollection: ReturnType<AggregationCursor['openTarget']>;
     matchFields: string[];
+    whenMatched: NonNullable<MergeSpec['whenMatched']>;
+    whenNotMatched: NonNullable<MergeSpec['whenNotMatched']>;
   }> {
     const { whenMatched: matchedMode = 'merge', whenNotMatched: notMatchedMode = 'insert' } = spec;
     if (typeof matchedMode === 'string' && !MERGE_WHEN_MATCHED.includes(matchedMode)) {
@@ -2437,7 +2432,14 @@ export class AggregationCursor<T extends Document = Document> {
     const matchFields = this.mergeOnFields(spec.on);
     await this.checkMergeIndex(targetCollection, matchFields);
 
-    return { collectionName, targetDb, targetCollection, matchFields };
+    return {
+      collectionName,
+      targetDb,
+      targetCollection,
+      matchFields,
+      whenMatched: matchedMode,
+      whenNotMatched: notMatchedMode,
+    };
   }
 
   /** The `on` fields of a $merge, validated as the server does (default `_id`). */
