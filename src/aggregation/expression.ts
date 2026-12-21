@@ -8,6 +8,7 @@ import { setOwn } from '../document-utils.ts';
 import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
+import { finalError } from './stage-errors.ts';
 
 /**
  * Evaluate an aggregation expression against a document.
@@ -22,6 +23,15 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
   // String starting with $$ is a variable reference
   if (typeof expr === 'string' && expr.startsWith('$$')) {
     const varPath = expr.slice(2);
+    if (varPath.split('.', 1)[0] === 'CLUSTER_TIME' && vars?.CLUSTER_TIME === undefined) {
+      // MangoDB is a standalone server; only an update gives the variable a value.
+      throw finalError(
+        new MongoServerError(
+          'system variable $$CLUSTER_TIME is not available in standalone mode',
+          10071200
+        )
+      );
+    }
     const dotIndex = varPath.indexOf('.');
     if (dotIndex === -1) {
       return vars?.[varPath];

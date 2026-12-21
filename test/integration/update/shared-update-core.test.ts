@@ -2,7 +2,7 @@
  * Every update entry point runs one match-apply-write core (MAN-71, finding-5c4490e9).
  *
  * The matrix: {updateOne, updateMany, findOneAndUpdate, bulk updateOne, bulk updateMany}
- * x {operators with arrayFilters, positional $, upsert with $setOnInsert}. Each verb gets
+ * x {operators with arrayFilters, positional $, upsert with $setOnInsert, pipeline updates}. Each verb gets
  * the same documents and must leave the same stored result, in MangoDB and on mongod.
  * Before the core was shared, findOneAndUpdate and bulk writes dropped arrayFilters and
  * the matched array index.
@@ -33,7 +33,7 @@ interface Case {
   name: string;
   docs: Document[];
   filter: Document;
-  update: Document;
+  update: Document | Document[];
   arrayFilters?: Document[];
   upsert?: boolean;
   /** The stored collection afterwards, sorted by _id; a generated _id is dropped. */
@@ -129,6 +129,45 @@ const CASES: Case[] = [
     update: { $set: { v: 1 }, $setOnInsert: { _id: 9 } },
     upsert: true,
     expected: [{ _id: 9, k: 'x', v: 1 }],
+  },
+  {
+    name: 'pipeline $set with $cond (MAN-73)',
+    docs: [
+      { _id: 1, q: 5 },
+      { _id: 2, q: 0 },
+    ],
+    filter: { _id: 1 },
+    update: [{ $set: { s: { $cond: [{ $gt: ['$q', 0] }, 'in', 'out'] } } }],
+    expected: [
+      { _id: 1, q: 5, s: 'in' },
+      { _id: 2, q: 0 },
+    ],
+  },
+  {
+    name: 'pipeline $replaceWith keeps _id',
+    docs: [{ _id: 1, a: 1 }],
+    filter: { _id: 1 },
+    update: [{ $replaceWith: { b: 2 } }],
+    expected: [{ _id: 1, b: 2 }],
+  },
+  {
+    name: 'pipeline upsert starts from the filter',
+    docs: [{ _id: 1, k: 'old' }],
+    filter: { k: 'new' },
+    update: [{ $set: { v: { $concat: ['$k', '!'] } } }],
+    upsert: true,
+    expected: [
+      { _id: 1, k: 'old' },
+      { k: 'new', v: 'new!' },
+    ],
+  },
+  {
+    name: 'pipeline upsert takes _id from the filter',
+    docs: [],
+    filter: { _id: 7, k: 'x' },
+    update: [{ $set: { n: 1 } }],
+    upsert: true,
+    expected: [{ _id: 7, k: 'x', n: 1 }],
   },
   {
     name: 'a matching document is updated, not upserted',

@@ -293,6 +293,14 @@ export interface UpdateOperators {
 }
 
 /**
+ * What an update takes: a document of update operators, or a pipeline of stages
+ * (`$addFields`/`$set`, `$project`/`$unset`, `$replaceRoot`/`$replaceWith`) that
+ * computes the new document from the old one. A stage is typed as a `Document`,
+ * as in the driver, because the aggregation stage type has no `$unset` or `$replaceWith`.
+ */
+export type UpdateDocument = UpdateOperators | Document[];
+
+/**
  * Options for findOneAndDelete operation.
  * Configures the behavior of finding and deleting a single document.
  * @property projection - Specifies which fields to include or exclude in the returned document
@@ -352,14 +360,14 @@ export interface BulkWriteOperation<T> {
   insertOne?: { document: T };
   updateOne?: {
     filter: Filter<T>;
-    update: UpdateOperators;
+    update: UpdateDocument;
     upsert?: boolean;
     arrayFilters?: ArrayFilter[];
     hint?: string | Record<string, unknown>;
   };
   updateMany?: {
     filter: Filter<T>;
-    update: UpdateOperators;
+    update: UpdateDocument;
     upsert?: boolean;
     arrayFilters?: ArrayFilter[];
     hint?: string | Record<string, unknown>;

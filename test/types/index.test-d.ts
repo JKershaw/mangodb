@@ -168,6 +168,25 @@ async function testUpdateOneWithUpsert() {
   expectType<ObjectId | null>(result.upsertedId);
 }
 
+// A pipeline-style update: an array of stages computes the new document (MAN-73)
+async function testUpdatePipeline() {
+  const stages = [{ $set: { status: { $cond: [{ $gt: ['$age', 17] }, 'adult', 'minor'] } } }];
+  expectType<number>((await users.updateOne({ name: 'Alice' }, stages)).modifiedCount);
+  expectType<number>((await users.updateMany({}, [{ $unset: 'tags' }])).matchedCount);
+  expectType<number>(
+    (await users.updateMany({}, [{ $replaceWith: { name: '$name' } }], { upsert: true }))
+      .upsertedCount
+  );
+  await users.findOneAndUpdate({ name: 'Alice' }, stages, { returnDocument: 'after' });
+  await users.bulkWrite([
+    { updateOne: { filter: { name: 'Alice' }, update: stages } },
+    { updateMany: { filter: {}, update: [{ $project: { name: 1 } }], upsert: true } },
+  ]);
+  // an update is operators or stages, not a bare document of fields
+  expectError(users.updateOne({ name: 'Alice' }, 'not an update'));
+  expectError(users.updateOne({ name: 'Alice' }, 5));
+}
+
 // -----------------------------------------------------------------------------
 // updateMany
 // -----------------------------------------------------------------------------

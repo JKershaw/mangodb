@@ -30,6 +30,7 @@ import type {
   ArrayFilter,
   FindOptions,
   UpdateOperators,
+  UpdateDocument,
   FindOneAndDeleteOptions,
   FindOneAndReplaceOptions,
   FindOneAndUpdateOptions,
@@ -57,6 +58,15 @@ import {
   valueKey,
 } from './document-utils.ts';
 import { formatBsonValue } from './bson-format.ts';
+import { isFinal } from './aggregation/stage-errors.ts';
+import {
+  assertDriverAcceptsPipeline,
+  isCommandLevelUpdateError,
+  isPipelineUpdate,
+  runUpdatePipeline,
+  settlePipelineOutput,
+  validateUpdatePipeline,
+} from './update-pipeline.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 
@@ -117,7 +127,8 @@ interface UpdateRun<T> {
  * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
  */
 function planExecutorError(error: unknown, op: 'update' | 'findAndModify'): unknown {
-  if (error instanceof MongoServerError) {
+  // An error already in the server's final form (a pipeline update's parse-time error) has no executor prefix.
+  if (error instanceof MongoServerError && !isFinal(error)) {
     const message = `Plan executor error during ${op} :: caused by :: ${error.message}`;
     error.message = message;
     error.errmsg = message;
@@ -132,6 +143,8 @@ function planExecutorError(error: unknown, op: 'update' | 'findAndModify'): unkn
  * which has `index: 0` and no `codeName`.
  */
 function asWriteError(error: unknown): unknown {
+  // A pipeline the server cannot parse fails the whole command, not a write: it keeps its codeName.
+  if (isCommandLevelUpdateError(error)) return error;
   if (error instanceof MongoServerError && !(error instanceof MongoBulkWriteError)) {
     const e = error as MongoServerError & {
       index?: number;
@@ -1603,11 +1616,15 @@ export class MangoCollection<T extends Document = Document> {
    */
   private async runUpdate(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: UpdateCoreOptions
   ): Promise<UpdateRun<T>> {
     // Errors in the update document itself are raised even if nothing matches.
-    validateUpdateDocument(update, options.arrayFilters);
+    if (isPipelineUpdate(update)) {
+      await validateUpdatePipeline(update, options);
+    } else {
+      validateUpdateDocument(update, options.arrayFilters);
+    }
     return withLocks([this.lockKey], () => this.updateLocked(filter, update, options));
   }
 
@@ -1619,7 +1636,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   private async updateLocked(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: UpdateCoreOptions
   ): Promise<UpdateRun<T>> {
     const documents = await this.readDocuments();
@@ -1647,14 +1664,23 @@ export class MangoCollection<T extends Document = Document> {
     const modifiedDocs: T[] = [];
     let upserted: T | null = null;
     try {
-      for (const doc of targets) {
-        const updatedDoc = applyUpdateOperators(doc, update, {
-          arrayFilters: options.arrayFilters,
-          matchedArrayIndex: this.findMatchedArrayIndices(doc, filter),
-        });
-        assertIdUnchangedByUpdate(doc, updatedDoc);
-
-        const changed = !documentsEqual(doc, updatedDoc);
+      // A pipeline runs once over every target (one `$$NOW` for the call); operators run per document.
+      const outputs = isPipelineUpdate(update) ? await runUpdatePipeline(update, targets) : null;
+      for (const [i, doc] of targets.entries()) {
+        let updatedDoc: T;
+        let changed: boolean;
+        if (outputs) {
+          const settled = settlePipelineOutput(doc, outputs[i]);
+          updatedDoc = settled.doc as T;
+          changed = settled.changed;
+        } else {
+          updatedDoc = applyUpdateOperators(doc, update as UpdateOperators, {
+            arrayFilters: options.arrayFilters,
+            matchedArrayIndex: this.findMatchedArrayIndices(doc, filter),
+          });
+          assertIdUnchangedByUpdate(doc, updatedDoc);
+          changed = !documentsEqual(doc, updatedDoc);
+        }
         if (changed) {
           replacements.set(doc, updatedDoc);
           modifiedDocs.push(updatedDoc);
@@ -1663,7 +1689,7 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       if (targets.length === 0) {
-        upserted = this.buildUpsertDocument(filter, update, options.arrayFilters);
+        upserted = await this.buildUpsertDocument(filter, update, options.arrayFilters);
         modifiedDocs.push(upserted);
       }
 
@@ -1690,12 +1716,19 @@ export class MangoCollection<T extends Document = Document> {
    * The document an upsert inserts: the filter's equality fields, then `$setOnInsert`,
    * then the update's operators, with an `_id` of its own if none of those gave one.
    */
-  private buildUpsertDocument(
+  private async buildUpsertDocument(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     arrayFilters: ArrayFilter[] | undefined
-  ): T {
+  ): Promise<T> {
     const baseDoc = createDocumentFromFilter(filter);
+
+    // A pipeline starts from the filter's equality fields, like an operator update;
+    // there is no $setOnInsert in it.
+    if (isPipelineUpdate(update)) {
+      const [output] = await runUpdatePipeline(update, [baseDoc]);
+      return this.withGeneratedId(settlePipelineOutput(baseDoc, output).doc as T);
+    }
 
     // Apply $setOnInsert fields - only during upsert insert
     if (update.$setOnInsert) {
@@ -1709,7 +1742,7 @@ export class MangoCollection<T extends Document = Document> {
 
   private async performUpdate(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: UpdateOptions,
     limitOne: boolean
   ): Promise<UpdateResult> {
@@ -1766,7 +1799,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async updateOne(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: UpdateOptions = {}
   ): Promise<UpdateResult> {
     try {
@@ -1807,7 +1840,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async updateMany(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: UpdateOptions = {}
   ): Promise<UpdateResult> {
     try {
@@ -2256,7 +2289,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async findOneAndUpdate(
     filter: Filter<T>,
-    update: UpdateOperators,
+    update: UpdateDocument,
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
     const run = await this.runUpdate(filter, update, {
@@ -2360,6 +2393,13 @@ export class MangoCollection<T extends Document = Document> {
 
     const errors: BulkWriteErrorEntry[] = [];
 
+    // The driver checks every update before it sends any operation.
+    for (const op of operations) {
+      for (const update of [op.updateOne?.update, op.updateMany?.update]) {
+        if (isPipelineUpdate(update)) assertDriverAcceptsPipeline(update);
+      }
+    }
+
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
 
@@ -2415,6 +2455,8 @@ export class MangoCollection<T extends Document = Document> {
         // Server failures become write errors of a MongoBulkWriteError, as
         // with the driver; anything else (driver-side checks) is thrown as is.
         if (!(error instanceof MongoServerError)) throw error;
+        // A pipeline the server cannot parse fails the command, not the operation.
+        if (isCommandLevelUpdateError(error)) throw new MongoBulkWriteError([], result, error);
         errors.push({ index: i, code: error.code, errmsg: error.message, op: bulkOpDocument(op) });
         if (ordered) break;
       }

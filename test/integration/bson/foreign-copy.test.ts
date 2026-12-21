@@ -171,6 +171,39 @@ const SCENARIOS: [string, (ctx: Ctx) => Promise<unknown>][] = [
     },
   ],
   [
+    'updateOne pipeline $set with a typed literal',
+    async ({ c, x }) => {
+      await c.updateOne({ k: 1 }, [{ $set: { v: x(7), 'sub.v': x(7) } }]);
+      return c.find({}).toArray();
+    },
+  ],
+  [
+    'updateMany pipeline compares a field with a typed literal',
+    async ({ c, x }) => {
+      await c.updateMany({}, [{ $set: { same: { $cond: [{ $eq: ['$v', x(1)] }, 'y', 'n'] } } }]);
+      return c.find({}).toArray();
+    },
+  ],
+  [
+    'updateOne pipeline upsert with a typed filter',
+    async ({ c, x }) => {
+      await c.updateOne({ _id: x(5) } as never, [{ $set: { fresh: true } }], { upsert: true });
+      return c.findOne({ _id: x(5) } as never);
+    },
+  ],
+  [
+    'findOneAndUpdate pipeline returns the typed value',
+    ({ c, x }) =>
+      c.findOneAndUpdate({ v: x(1) } as never, [{ $set: { z: 1 } }], { returnDocument: 'after' }),
+  ],
+  [
+    'bulk updateMany pipeline with a typed literal',
+    async ({ c, x }) => {
+      await c.bulkWrite([{ updateMany: { filter: {}, update: [{ $set: { w: x(3) } }] } }]);
+      return c.find({}).toArray();
+    },
+  ],
+  [
     'findOneAndUpdate returns the typed value',
     ({ c, x }) =>
       c.findOneAndUpdate({ v: x(1) } as never, { $set: { z: 1 } }, { returnDocument: 'after' }),
