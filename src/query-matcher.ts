@@ -21,7 +21,7 @@ import {
 } from './bson-types.ts';
 import type { BSONRegExp } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
-import { getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
+import { getOwn, getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
@@ -1106,6 +1106,176 @@ export function matchesFilter<T extends Document>(doc: T, filter: Filter<T>): bo
     }
   }
   return true;
+}
+
+/**
+ * Match order of the server's expression types. The server records the matched element of
+ * the last condition (in this order, then by path) that matched through an array element, so
+ * `{arr: {$gt: 3, $lt: 5}}` positions at the first element above 3, not at one that is both.
+ */
+const POSITIONAL_RANK: Record<string, number> = {
+  $elemMatch: 1,
+  $eq: 3,
+  $lte: 4,
+  $lt: 5,
+  $gt: 6,
+  $gte: 7,
+  $regex: 8,
+  $mod: 9,
+  $exists: 10,
+  $in: 11,
+  $bitsAllSet: 12,
+  $bitsAllClear: 12,
+  $bitsAnySet: 12,
+  $bitsAnyClear: 12,
+  $type: 13,
+};
+const POSITIONAL_RANK_OTHER = 14;
+/** Conditions that hold of the array as a whole, so the server records no element for them. */
+const POSITIONAL_NO_ELEMENT = new Set(['$ne', '$nin', '$not', '$size', '$options']);
+
+/** One condition on one path: `value` is a single-operator object, or an equality operand. */
+interface PositionalAtom {
+  path: string;
+  rank: number;
+  value: unknown;
+}
+
+/**
+ * An `$or` whose branches are all equalities (or `$eq`) on one path is one `$in` to the server's
+ * optimizer, so it records an element; any other `$or` records none.
+ */
+function orOfEqualities(branches: unknown[]): PositionalAtom | undefined {
+  let path: string | undefined;
+  const operands: unknown[] = [];
+  for (const branch of branches) {
+    const entries = branch !== null && typeof branch === 'object' ? Object.entries(branch) : [];
+    if (entries.length !== 1 || entries[0][0].startsWith('$')) return undefined;
+    const [key, value] = entries[0];
+    if (path !== undefined && path !== key) return undefined;
+    path = key;
+    if (!isOperatorObject(value)) operands.push(value);
+    else if (Object.keys(value).length === 1 && '$eq' in value) operands.push(value.$eq);
+    else return undefined;
+  }
+  if (path === undefined) return undefined;
+  const single = operands.length === 1 && !isRegexOperand(operands[0]);
+  return {
+    path,
+    rank: single ? POSITIONAL_RANK.$eq : POSITIONAL_RANK.$in,
+    value: { $in: operands },
+  };
+}
+
+/** The single conditions a filter is the AND of: top-level fields and `$and` branches. */
+function positionalAtoms(filter: Document, atoms: PositionalAtom[]): void {
+  for (const [key, value] of Object.entries(filter)) {
+    if (key === '$and') {
+      if (Array.isArray(value))
+        value.forEach((branch) => positionalAtoms(branch as Document, atoms));
+      continue;
+    }
+    if (key === '$or' && Array.isArray(value)) {
+      const equalities = orOfEqualities(value);
+      if (equalities) atoms.push(equalities);
+      continue;
+    }
+    // $nor, $expr, $text...: the server records no element for them.
+    if (key.startsWith('$')) continue;
+    if (!isOperatorObject(value)) {
+      atoms.push({
+        path: key,
+        rank: POSITIONAL_RANK[isRegexOperand(value) ? '$regex' : '$eq'],
+        value,
+      });
+      continue;
+    }
+    for (const [op, operand] of Object.entries(value)) {
+      if (POSITIONAL_NO_ELEMENT.has(op) || (op === '$exists' && !operand)) continue;
+      if (op === '$all' && Array.isArray(operand)) {
+        // `$all` is the AND of its operands, each an equality or an `$elemMatch`.
+        for (const each of operand) {
+          const isElemMatch = isOperatorObject(each) && '$elemMatch' in each;
+          const rank = POSITIONAL_RANK[isElemMatch ? '$elemMatch' : '$eq'];
+          atoms.push({ path: key, rank, value: each });
+        }
+        continue;
+      }
+      // One `$in` operand is an equality to the server's optimizer.
+      const single = op === '$in' && Array.isArray(operand) && operand.length === 1;
+      const rank =
+        single && !isRegexOperand(operand[0]) ? POSITIONAL_RANK.$eq : POSITIONAL_RANK[op];
+      const group: Record<string, unknown> = { [op]: operand };
+      if (op === '$regex' && '$options' in value) group.$options = value.$options;
+      atoms.push({ path: key, rank: rank ?? POSITIONAL_RANK_OTHER, value: group });
+    }
+  }
+}
+
+/** The first array on `path` (reached through documents only) and the path below it. */
+function firstArrayOnPath(
+  doc: unknown,
+  path: string
+): { array: unknown[]; rest: string } | undefined {
+  const segments = path.split('.');
+  let current = doc;
+  for (let i = 0; i < segments.length; i++) {
+    if (Array.isArray(current)) {
+      // A numeric segment names an index, not an element to search.
+      if (/^\d+$/.test(segments[i])) return undefined;
+      return { array: current, rest: segments.slice(i).join('.') };
+    }
+    if (current === null || typeof current !== 'object') return undefined;
+    current = getOwn(current, segments[i]);
+  }
+  return Array.isArray(current) ? { array: current, rest: '' } : undefined;
+}
+
+/** Whether the array element satisfies the condition, decided by the matcher `find` uses. */
+function elementMatchesAtom(element: unknown, rest: string, atom: PositionalAtom): boolean {
+  const operators = isOperatorObject(atom.value) ? atom.value : undefined;
+  if (rest === '') {
+    if (!operators) return matchesSingleValue(element, atom.value, false, true);
+    // `$elemMatch` tests an array: the element alone, as a one-element array.
+    if ('$elemMatch' in operators) return matchesOperators([element], operators, atom.path);
+    return matchesOperators(element, operators, atom.path, true);
+  }
+  // Below the array: the field of this element, as a field value of a document.
+  if (element === null || typeof element !== 'object' || Array.isArray(element)) return false;
+  return anyValueMatches(getValuesByPath(element, rest), atom.value, !!operators, atom.path);
+}
+
+/**
+ * The index the positional `$` operator stands for: the array element through which the
+ * filter matched, as the server reports it (its `elemMatchKey`), or undefined when no
+ * condition matched through an element, which the update turns into the server's error.
+ *
+ * The document is known to match. Each condition is tested with the matcher `find` uses, on
+ * one element at a time, and the server's rules apply on top: only the outermost array on a
+ * path counts; the last condition to match wins, in the server's order (expression type,
+ * then path); conditions on the array as a whole (`$ne`, `$nin`, `$not`, `$size`, an array
+ * equal to the whole array) and `$or`/`$nor` record nothing, except that an `$or` of
+ * equalities on one path is treated as the `$in` the server's optimizer makes of it, which
+ * does record (`orOfEqualities`). The server's other optimizer rewrites are not replicated.
+ */
+export function matchedArrayIndex<T extends Document>(
+  doc: T,
+  filter: Filter<T>
+): number | undefined {
+  const atoms: PositionalAtom[] = [];
+  positionalAtoms(filter, atoms);
+  atoms.sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  let found: number | undefined;
+  for (const atom of atoms) {
+    const target = firstArrayOnPath(doc, atom.path);
+    if (!target) continue;
+    const index = target.array.findIndex((element) =>
+      elementMatchesAtom(element, target.rest, atom)
+    );
+    if (index !== -1) found = index;
+  }
+  return found;
 }
 
 /**
