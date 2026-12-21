@@ -1254,8 +1254,9 @@ function elementMatchesAtom(element: unknown, rest: string, atom: PositionalAtom
  * one element at a time, and the server's rules apply on top: only the outermost array on a
  * path counts; the last condition to match wins, in the server's order (expression type,
  * then path); conditions on the array as a whole (`$ne`, `$nin`, `$not`, `$size`, an array
- * equal to the whole array) and `$or`/`$nor` record nothing. (The server's optimizer also
- * turns an `$or` of equalities on one path into an `$in`, which does record; not replicated.)
+ * equal to the whole array) and `$or`/`$nor` record nothing, except that an `$or` of
+ * equalities on one path is treated as the `$in` the server's optimizer makes of it, which
+ * does record (`orOfEqualities`). The server's other optimizer rewrites are not replicated.
  */
 export function matchedArrayIndex<T extends Document>(
   doc: T,
