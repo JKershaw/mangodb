@@ -195,15 +195,68 @@ export interface UpdateResult {
 export type ArrayFilter = Record<string, unknown>;
 
 /**
+ * Options every method accepts and that change nothing in a single-process file store: the
+ * driver's write/read concern and routing, time limits, `comment`, cursor sizing and the
+ * `w`/`j`/`wtimeout` write-concern fields. `session` is accepted only as `undefined`.
+ * Any other option a method does not list throws `UnsupportedOptionError` (MAN-74).
+ */
+export interface NoEffectOptions {
+  writeConcern?: Record<string, unknown>;
+  readConcern?: { level?: 'local' | 'available' | 'majority' | 'linearizable' };
+  readPreference?: unknown;
+  maxTimeMS?: number;
+  timeoutMS?: number;
+  comment?: unknown;
+  batchSize?: number;
+  allowDiskUse?: boolean;
+  noCursorTimeout?: boolean;
+  w?: number | string;
+  j?: boolean;
+  wtimeout?: number;
+  session?: undefined;
+}
+
+/** An index name or key pattern; a name or pattern that names no index is an error, code 2. */
+export type HintOption = string | Record<string, unknown>;
+
+/** Options for countDocuments: skip, then limit, then count (limit 0 is an error, as on the server). */
+export interface CountDocumentsOptions extends NoEffectOptions {
+  skip?: number;
+  limit?: number;
+  hint?: HintOption;
+}
+
+/** Options for distinct. */
+export interface DistinctOptions extends NoEffectOptions {
+  hint?: HintOption;
+}
+
+/** Options for deleteOne and deleteMany. */
+export interface DeleteOptions extends NoEffectOptions {
+  hint?: HintOption;
+}
+
+/** Options for replaceOne. */
+export interface ReplaceOptions extends NoEffectOptions {
+  upsert?: boolean;
+  hint?: HintOption;
+}
+
+/** Options for insertMany. */
+export interface InsertManyOptions extends NoEffectOptions {
+  ordered?: boolean;
+}
+
+/**
  * Options for update operations (updateOne and updateMany).
  * @property upsert - When true, creates a new document if no document matches the filter
  * @property arrayFilters - Array of filter documents for positional update operators ($[identifier])
- * @property hint - Index name or key pattern the filter should use (accepted; not yet checked, see docs/COMPATIBILITY.md)
+ * @property hint - Index name or key pattern; one that names no index is an error, code 2
  */
-export interface UpdateOptions {
+export interface UpdateOptions extends NoEffectOptions {
   upsert?: boolean;
   arrayFilters?: ArrayFilter[];
-  hint?: string | Record<string, unknown>;
+  hint?: HintOption;
 }
 
 /**
@@ -212,11 +265,12 @@ export interface UpdateOptions {
  * @property sort - Specifies the sort order for matching documents
  * @property skip - Number of documents to skip before the first returned match (negative is an error, code 2)
  */
-export interface FindOptions {
+export interface FindOptions extends NoEffectOptions {
   projection?: ProjectionSpec;
   sort?: SortSpec;
   skip?: number;
   limit?: number;
+  hint?: HintOption;
 }
 
 /**
@@ -306,9 +360,10 @@ export type UpdateDocument = UpdateOperators | Document[];
  * @property projection - Specifies which fields to include or exclude in the returned document
  * @property sort - Determines which document to delete when multiple documents match (1 for ascending, -1 for descending)
  */
-export interface FindOneAndDeleteOptions {
+export interface FindOneAndDeleteOptions extends NoEffectOptions {
   projection?: ProjectionSpec;
   sort?: Record<string, 1 | -1>;
+  hint?: HintOption;
 }
 
 /**
@@ -319,11 +374,12 @@ export interface FindOneAndDeleteOptions {
  * @property upsert - When true, creates a new document if no document matches the filter
  * @property returnDocument - Specifies whether to return the document before ("before") or after ("after") the replacement
  */
-export interface FindOneAndReplaceOptions {
+export interface FindOneAndReplaceOptions extends NoEffectOptions {
   projection?: ProjectionSpec;
   sort?: Record<string, 1 | -1>;
   upsert?: boolean;
   returnDocument?: 'before' | 'after';
+  hint?: HintOption;
 }
 
 /**
@@ -334,15 +390,15 @@ export interface FindOneAndReplaceOptions {
  * @property upsert - When true, creates a new document if no document matches the filter
  * @property returnDocument - Specifies whether to return the document before ("before") or after ("after") the update
  * @property arrayFilters - Array of filter documents for positional update operators ($[identifier])
- * @property hint - Index name or key pattern the filter should use (accepted; not yet checked, see docs/COMPATIBILITY.md)
+ * @property hint - Index name or key pattern; one that names no index is an error, code 2
  */
-export interface FindOneAndUpdateOptions {
+export interface FindOneAndUpdateOptions extends NoEffectOptions {
   projection?: ProjectionSpec;
   sort?: Record<string, 1 | -1>;
   upsert?: boolean;
   returnDocument?: 'before' | 'after';
   arrayFilters?: ArrayFilter[];
-  hint?: string | Record<string, unknown>;
+  hint?: HintOption;
 }
 
 /**
@@ -372,9 +428,9 @@ export interface BulkWriteOperation<T> {
     arrayFilters?: ArrayFilter[];
     hint?: string | Record<string, unknown>;
   };
-  deleteOne?: { filter: Filter<T> };
-  deleteMany?: { filter: Filter<T> };
-  replaceOne?: { filter: Filter<T>; replacement: T; upsert?: boolean };
+  deleteOne?: { filter: Filter<T>; hint?: HintOption };
+  deleteMany?: { filter: Filter<T>; hint?: HintOption };
+  replaceOne?: { filter: Filter<T>; replacement: T; upsert?: boolean; hint?: HintOption };
 }
 
 /**
@@ -382,7 +438,7 @@ export interface BulkWriteOperation<T> {
  * Controls the execution behavior of batch write operations.
  * @property ordered - When true, operations are executed in order and stop on first error. When false, all operations are attempted regardless of errors (default: true)
  */
-export interface BulkWriteOptions {
+export interface BulkWriteOptions extends NoEffectOptions {
   ordered?: boolean;
 }
 
@@ -709,9 +765,9 @@ export type PipelineStage =
 /**
  * Options for the aggregate() method.
  */
-// eslint-disable-next-line @typescript-eslint/no-empty-object-type
-export interface AggregateOptions {
-  // Reserved for future options like allowDiskUse, batchSize, etc.
+export interface AggregateOptions extends NoEffectOptions {
+  /** Index name or key pattern; one that names no index is an error, code 2. */
+  hint?: HintOption;
 }
 
 // ==================== Administrative Operation Types ====================

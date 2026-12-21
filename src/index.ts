@@ -15,6 +15,7 @@ export { AggregationCursor } from './aggregation/index.ts';
 export {
   MongoServerError,
   UnsafeRegexError,
+  UnsupportedOptionError,
   MongoBulkWriteError,
   DuplicateKeyError,
   IndexNotFoundError,
@@ -45,5 +46,12 @@ export type {
   UnwindStage,
   UnwindOptions,
   AggregateOptions,
+  NoEffectOptions,
+  HintOption,
+  CountDocumentsOptions,
+  DistinctOptions,
+  DeleteOptions,
+  ReplaceOptions,
+  InsertManyOptions,
   ProjectExpression,
 } from './types.ts';
