@@ -116,9 +116,11 @@ MangoDB aims to be a drop-in replacement for MongoDB during development and test
 
 | Operator | Supported | Notes |
 |----------|-----------|-------|
-| `$` | Yes | First matching element |
+| `$` | Yes | The element the query matched through, decided by the query matcher; see below |
 | `$[]` | Yes | All elements |
 | `$[<identifier>]` | Yes | With `arrayFilters` |
+
+The positional `$` takes the index the server reports for the query (its `elemMatchKey`), and the update fails with code 2 ("The positional operator did not find the match needed from the query.") when no condition matched through an element. The rules, each checked against mongod in `test/integration/update/positional-matcher.test.ts`: there is one index per query, whatever path the `$` is on; only the outermost array on a path counts; every condition is tried alone (`{$gt: 3, $lt: 5}` positions at the first element above 3), and the last to match wins, in the server's order of expression types and then paths; `$ne`, `$nin`, `$not`, `$size`, `$or`, `$nor`, a whole-array operand and a numeric path segment record no element. One server optimization is replicated for equalities only: an `$or` of equalities on one path is an `$in`. Known differences: the matcher still disagrees with the server about whether a document matches for `$mod` over array elements, `$ne` through an array of documents, and a dotted path into an array of arrays, so an update positioned by those conditions differs too.
 
 ### Bitwise Updates
 

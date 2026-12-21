@@ -159,6 +159,8 @@ await collection.updateOne(
 );
 ```
 
+A condition on the whole array (`$ne`, `$nin`, `$size`, `$or`, an array equal to the whole array) matches the document but not an element, so it fails the same way. See [COMPATIBILITY.md](COMPATIBILITY.md#positional-updates) for which element is used when several conditions match.
+
 ---
 
 ## Sort Behavior
