@@ -31,8 +31,8 @@ describe('Date Utilities', () => {
       const date = new Date('2024-01-31T00:00:00Z');
       const result = addDateStep(date, 1, 'month');
 
-      // January 31 + 1 month = February 29 (2024 is leap year)
-      assert.strictEqual(result.toISOString(), '2024-03-02T00:00:00.000Z');
+      // January 31 + 1 month = February 29 (2024 is leap year): the day is clamped, not overflowed
+      assert.strictEqual(result.toISOString(), '2024-02-29T00:00:00.000Z');
     });
 
     it('should add years correctly', () => {
@@ -47,8 +47,8 @@ describe('Date Utilities', () => {
       const date = new Date('2024-02-29T00:00:00Z');
       const result = addDateStep(date, 1, 'year');
 
-      // 2025 is not a leap year, so Feb 29 becomes March 1
-      assert.strictEqual(result.toISOString(), '2025-03-01T00:00:00.000Z');
+      // 2025 is not a leap year, so Feb 29 is clamped to Feb 28
+      assert.strictEqual(result.toISOString(), '2025-02-28T00:00:00.000Z');
     });
 
     it('should add hours correctly', () => {
