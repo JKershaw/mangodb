@@ -39,30 +39,43 @@ const MAX_DATABASE_NAME_LENGTH = 63;
 
 // ==================== Validation ====================
 
+/** Why a database name is refused; the one place the rule is spelled. */
+export type DatabaseNameProblem = 'type' | 'dot' | 'nul' | 'length' | 'dollar' | 'invalid';
+
+/** `null` for a good name. `$` is reported alone: the server only refuses it on writes. */
+export function databaseNameProblem(name: unknown): DatabaseNameProblem | null {
+  if (typeof name !== 'string') return 'type';
+  if (name.includes('.')) return 'dot';
+  if (name.includes('\0')) return 'nul';
+  if (name.length > MAX_DATABASE_NAME_LENGTH) return 'length';
+  // The driver silently swaps an empty name for the connection's default
+  // database; there is no default here, so an empty name is refused.
+  if (name === '' || /[/\\ "]/.test(name)) return 'invalid';
+  if (name.includes('$')) return 'dollar';
+  return null;
+}
+
 /**
  * Refuse a database name the server refuses. A `.` is the driver's own check
  * (it throws from `client.db()` before the server sees the name); the rest are
  * the server's `InvalidNamespace` (73).
  */
 export function validateDatabaseName(name: unknown): asserts name is string {
-  if (typeof name !== 'string') {
-    throw new MongoInvalidArgumentError('Database name must be a string');
-  }
-  if (name.includes('.')) {
-    throw new MongoInvalidArgumentError("Database names cannot contain the character '.'");
-  }
-  if (name.includes('\0')) {
-    throw new InvalidNamespaceError('namespace cannot have embedded null characters');
-  }
-  if (name.length > MAX_DATABASE_NAME_LENGTH) {
-    throw new InvalidNamespaceError(
-      `db name must be at most ${MAX_DATABASE_NAME_LENGTH} characters, found: ${name.length}`
-    );
-  }
-  // The driver silently swaps an empty name for the connection's default
-  // database; there is no default here, so an empty name is refused.
-  if (name === '' || /[/\\ "$]/.test(name)) {
-    throw new InvalidNamespaceError(`Invalid database name: '${name}'`);
+  switch (databaseNameProblem(name)) {
+    case null:
+      return;
+    case 'type':
+      throw new MongoInvalidArgumentError('Database name must be a string');
+    case 'dot':
+      throw new MongoInvalidArgumentError("Database names cannot contain the character '.'");
+    case 'nul':
+      throw new InvalidNamespaceError('namespace cannot have embedded null characters');
+    case 'length':
+      throw new InvalidNamespaceError(
+        `db name must be at most ${MAX_DATABASE_NAME_LENGTH} characters, found: ${(name as string).length}`
+      );
+    default:
+      throw new InvalidNamespaceError(`Invalid database name: '${name as string}'`);
   }
 }
 
