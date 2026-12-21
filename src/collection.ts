@@ -95,8 +95,9 @@ import {
   hintToCheck,
   badHintError,
   countWindow,
+  bulkOperationKind,
+  aggregatePlannerQuery,
   type HintSpec,
-  type OptionedMethod,
 } from './options.ts';
 import type { PlannerQueryDescription } from './utils.ts';
 
@@ -1246,10 +1247,10 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async findOne(filter: Filter<T> = {}, options: FindOptions = {}): Promise<T | null> {
+    validateOptions('findOne', options);
     // The find cursor, limited to one: sort, skip, projection and their errors are
     // find's own. A plain scan still stops at the first match (see `streamIfScan`);
     // a limit met closes the cursor and with it the file.
-    validateOptions('findOne', options);
     const cursor = this.openCursor(filter, { ...options, limit: undefined }).limit(1);
     try {
       return await cursor.next();
@@ -1471,9 +1472,8 @@ export class MangoCollection<T extends Document = Document> {
 
     // A hint is checked when the cursor first reads, as the server does at planning.
     const hint = options?.hint;
-    const leadingMatch = (pipeline[0] as { $match?: Record<string, unknown> } | undefined)?.$match;
     const load = async () => {
-      await this.assertHint(hint, { filter: leadingMatch ?? {}, simpleCollation: true });
+      await this.assertHint(hint, aggregatePlannerQuery(pipeline));
       return this.readDocuments();
     };
     return new AggregationCursor<T>(load, pipeline, dbContext);
@@ -2383,10 +2383,12 @@ export class MangoCollection<T extends Document = Document> {
     // a refused option writes nothing, and is not a write error of the bulk result.
     validateOptions('bulkWrite', options);
     for (const op of operations) {
-      const [kind, spec] = Object.entries(op)[0] ?? [];
-      if (kind !== undefined) {
-        validateOptions(`bulkWrite.${kind}` as OptionedMethod, spec, `bulkWrite ${kind}`);
-      }
+      const kind = bulkOperationKind(op);
+      validateOptions(
+        `bulkWrite.${kind}`,
+        (op as unknown as Record<string, unknown>)[kind],
+        `bulkWrite ${kind}`
+      );
     }
     const ordered = options.ordered !== false;
 

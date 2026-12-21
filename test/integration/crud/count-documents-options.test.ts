@@ -19,8 +19,6 @@ import assert from 'node:assert';
 import { createTestClient, getTestModeName, type TestClient } from '../../test-harness.ts';
 import { assertServerError } from '../errors/assert-server-error.ts';
 
-type CountWithOptions = (filter: unknown, options?: Record<string, unknown>) => Promise<number>;
-
 describe(`countDocuments skip and limit (${getTestModeName()})`, () => {
   let client: TestClient;
   let cleanup: () => Promise<void>;
@@ -39,7 +37,7 @@ describe(`countDocuments skip and limit (${getTestModeName()})`, () => {
     await cleanup();
   });
 
-  /** A fresh collection of three documents; `count` takes the options the types do not yet declare. */
+  /** A fresh collection of three documents; `count` is its `countDocuments`. */
   async function threeDocs() {
     const coll = client.db(dbName).collection(`count_opts_${n++}`);
     await coll.insertMany([
@@ -47,11 +45,7 @@ describe(`countDocuments skip and limit (${getTestModeName()})`, () => {
       { _id: 2, v: 2 },
       { _id: 3, v: 3 },
     ]);
-    const count = ((filter: unknown, options?: Record<string, unknown>) =>
-      (coll as unknown as { countDocuments: CountWithOptions }).countDocuments(
-        filter,
-        options
-      )) as CountWithOptions;
+    const count = coll.countDocuments.bind(coll);
     return { coll, count };
   }
 
@@ -98,9 +92,7 @@ describe(`countDocuments skip and limit (${getTestModeName()})`, () => {
 
   it('counts an empty or missing collection as 0 with skip/limit', async () => {
     const coll = client.db(dbName).collection(`count_opts_missing_${n++}`);
-    const count = (coll as unknown as { countDocuments: CountWithOptions }).countDocuments.bind(
-      coll
-    );
+    const count = coll.countDocuments.bind(coll);
     assert.strictEqual(await count({}, { skip: 1 }), 0);
     assert.strictEqual(await count({}, { limit: 1 }), 0);
   });

@@ -6,7 +6,7 @@
  * own entry, and docs/COMPATIBILITY.md is checked against this map. An option that is in
  * neither the method's list nor `NO_EFFECT_OPTIONS` throws `UnsupportedOptionError`.
  */
-import { MongoServerError, UnsupportedOptionError } from './errors.ts';
+import { MongoInvalidArgumentError, MongoServerError, UnsupportedOptionError } from './errors.ts';
 import { plannerErrorMessage, formatServerNumber, type PlannerQueryDescription } from './utils.ts';
 
 /**
@@ -153,6 +153,58 @@ export function badHintError(query: PlannerQueryDescription): MongoServerError {
   return new MongoServerError(
     plannerErrorMessage(query, 'hint provided does not correspond to an existing index'),
     2
+  );
+}
+
+/**
+ * What the planner prints for an aggregate's hint error. The server moves a leading
+ * `$match`, then a `$sort`, then a `$limit` into the query it plans, and prints them
+ * (probed on mongod 8.2.4): `Tree` is the match, `Sort` the sort, `limit=n` the limit. Later
+ * stages that push a projection down (`$project`, `$group`) are not reproduced.
+ */
+export function aggregatePlannerQuery(
+  stages: readonly object[]
+): Omit<PlannerQueryDescription, 'namespace'> {
+  const pipeline = stages as readonly Record<string, unknown>[];
+  let i = 0;
+  const match = pipeline[i]?.$match;
+  if (match !== undefined) i++;
+  const sort = pipeline[i]?.$sort;
+  if (sort !== undefined) i++;
+  const limit = pipeline[i]?.$limit;
+  return {
+    filter: (match as Record<string, unknown> | undefined) ?? {},
+    sort: (sort as Record<string, unknown> | undefined) ?? null,
+    limit: typeof limit === 'number' && limit > 0 ? limit : null,
+    simpleCollation: true,
+  };
+}
+
+// ==================== bulkWrite operations ====================
+
+/**
+ * The operation an entry of `bulkWrite` is, as the driver reads it: the first of the six
+ * kinds the entry has. An entry with none (a misspelt `insertone`, `{}`) is the driver's
+ * `MongoInvalidArgumentError`, thrown before anything runs; its text lists five kinds
+ * though `replaceOne` is also accepted, and is kept word for word.
+ */
+export function bulkOperationKind(
+  op: unknown
+): 'insertOne' | 'updateOne' | 'updateMany' | 'replaceOne' | 'deleteOne' | 'deleteMany' {
+  if (op !== null && typeof op === 'object') {
+    for (const kind of [
+      'insertOne',
+      'updateOne',
+      'updateMany',
+      'replaceOne',
+      'deleteOne',
+      'deleteMany',
+    ] as const) {
+      if (kind in op) return kind;
+    }
+  }
+  throw new MongoInvalidArgumentError(
+    'bulkWrite only supports insertOne, updateOne, updateMany, deleteOne, deleteMany'
   );
 }
 
