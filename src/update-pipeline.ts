@@ -32,7 +32,7 @@ export function isCommandLevelUpdateError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && COMMAND_LEVEL.has(error);
 }
 
-/** The command a failure is reported under, as in `UpdateCoreOptions.command`. */
+/** The command a failure is reported under: `update` for updateOne/updateMany/replaceOne/bulk, `findAndModify` for findOneAnd*. */
 export type UpdateCommand = 'update' | 'findAndModify';
 
 /** An update that is an array of stages, not a document of operators. */
