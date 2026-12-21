@@ -237,6 +237,38 @@ describe(`Shared update core (${getTestModeName()})`, () => {
     });
   });
 
+  describe('a failed bulk update', () => {
+    it('reports the operation with its arrayFilters and hint', async () => {
+      const coll = client.db(dbName).collection('bulk_failed_op');
+      await coll.insertOne({ _id: 1, a: [1, 2] });
+      const arrayFilters = [{ x: 1 }];
+      type Entry = { getOperation?: () => unknown; op?: unknown };
+      const failure = await coll
+        .bulkWrite([
+          {
+            updateOne: {
+              filter: { _id: 1 },
+              update: { $set: { _id: 2, 'a.$[x]': 0 } },
+              arrayFilters,
+              hint: '_id_',
+            },
+          },
+        ])
+        .then(
+          () => null,
+          (e: unknown) => e as { writeErrors?: Entry[] }
+        );
+      const entry = failure?.writeErrors?.[0];
+      assert.ok(entry, 'the bulk write should fail on the immutable _id');
+      const op = (typeof entry.getOperation === 'function' ? entry.getOperation() : entry.op) as {
+        arrayFilters?: unknown;
+        hint?: unknown;
+      };
+      assert.deepStrictEqual(op.arrayFilters, arrayFilters);
+      assert.strictEqual(op.hint, '_id_');
+    });
+  });
+
   describe('findOne goes through the find cursor', () => {
     it('throws code 2 for a negative skip, as find does', async () => {
       const coll = client.db(dbName).collection('findone_skip');
