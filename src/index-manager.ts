@@ -156,27 +156,91 @@ function requestedIndex(
   return index;
 }
 
+/** The options a text index always has, in the order the server stores them. */
+const TEXT_OPTIONS = ['weights', 'default_language', 'language_override', 'textIndexVersion'];
+
+function isTextKey(key: IndexKeySpec): boolean {
+  return Object.values(key).includes('text');
+}
+
+/**
+ * A text index key as the server stores it: every text field is one
+ * `{ _fts: 'text', _ftsx: 1 }` at the place of the first, and the other fields
+ * stay where they are. Two text indexes with the same normalized key are the same
+ * index with other names or options; any other two cannot exist together (MAN-50).
+ * MangoDB keeps the key as given and normalizes only to compare and to print.
+ */
+function normalizeTextKey(key: IndexKeySpec): IndexKeySpec {
+  const normalized: IndexKeySpec = {};
+  let textSeen = false;
+  for (const [field, direction] of Object.entries(key)) {
+    if (field === '_ftsx') continue;
+    if (direction !== 'text' && field !== '_fts') {
+      setOwn(normalized, field, direction);
+    } else if (!textSeen) {
+      textSeen = true;
+      normalized['_fts'] = 'text';
+      normalized['_ftsx'] = 1;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * The text options an index has once the defaults are filled in: a weight of 1
+ * for each text field (the given weights replace them or come after), English,
+ * `language` as the override field, version 3.
+ */
+function textOptions(key: IndexKeySpec, given: Record<string, unknown>): Record<string, unknown> {
+  const weights: Record<string, unknown> = {};
+  for (const [field, direction] of Object.entries(key)) {
+    if (direction === 'text') setOwn(weights, field, 1);
+  }
+  for (const [field, weight] of Object.entries((given.weights ?? {}) as object)) {
+    setOwn(weights, field, weight);
+  }
+  return {
+    weights,
+    default_language: given.default_language ?? 'english',
+    language_override: given.language_override ?? 'language',
+    textIndexVersion: given.textIndexVersion ?? 3,
+  };
+}
+
 /**
  * An index specification in the server's normalized field order (as in
  * index conflict and index build messages): `v`, `unique`, `hidden`, `key`,
  * `name`, the other options, then the full collation.
+ *
+ * A text index prints its normalized key and all four text options; the ones
+ * the user gave come first, in their order (`given`: the option names as
+ * called), and the rest follow in the server's order.
  */
-function normalizedSpec(index: Record<string, unknown> | IndexInfo): string {
+function normalizedSpec(index: Record<string, unknown> | IndexInfo, given?: string[]): string {
   const idx = index as Record<string, unknown>;
   const key = idx.key as IndexKeySpec;
   const isWildcard = Object.keys(key).some((k) => k.endsWith('$**'));
+  const isText = isTextKey(key);
   const fields: SpecField[] = [['v', idx.v ?? 2]];
   if (idx.unique) fields.push(['unique', true]);
   if (idx.hidden) fields.push(['hidden', true]);
-  fields.push(['key', key], ['name', idx.name]);
+  fields.push(['key', isText ? normalizeTextKey(key) : key], ['name', idx.name]);
   for (const [field, value] of Object.entries(idx)) {
     if (['v', 'unique', 'hidden', 'key', 'name', 'collation', 'min', 'max'].includes(field)) {
       continue;
     }
+    if (isText && TEXT_OPTIONS.includes(field)) continue;
     if (value === undefined || value === false) continue;
     // Wildcard indexes are stored sparse by MangoDB; the server does not show it.
     if (field === 'sparse' && isWildcard) continue;
     fields.push([field, value]);
+  }
+  if (isText) {
+    const options = textOptions(key, idx);
+    const first = (given ?? []).filter((f) => TEXT_OPTIONS.includes(f));
+    for (const field of [...first, ...TEXT_OPTIONS.filter((f) => !first.includes(f))]) {
+      fields.push([field, options[field]]);
+    }
   }
   if (idx.collation) fields.push(['collation', normalizeCollation(idx.collation as object)]);
   return renderSpec(fields);
@@ -197,10 +261,32 @@ function sameIdentity(existing: IndexInfo, options: CreateIndexOptions): boolean
 }
 
 /** Options that may differ only if the index name differs too. */
-function sameNonIdentifying(existing: IndexInfo, options: CreateIndexOptions): boolean {
+function sameNonIdentifying(
+  existing: IndexInfo,
+  keySpec: IndexKeySpec,
+  options: CreateIndexOptions
+): boolean {
   return (
     existing.expireAfterSeconds === options.expireAfterSeconds &&
-    !!existing.hidden === !!options.hidden
+    !!existing.hidden === !!options.hidden &&
+    (!isTextKey(keySpec) || sameTextOptions(existing, keySpec, options))
+  );
+}
+
+/** Whether two text indexes have the same weights (in any order) and languages. */
+function sameTextOptions(
+  existing: IndexInfo,
+  keySpec: IndexKeySpec,
+  options: CreateIndexOptions
+): boolean {
+  const have = textOptions(existing.key, existing as unknown as Record<string, unknown>);
+  const want = textOptions(keySpec, options as Record<string, unknown>);
+  const sorted = (weights: unknown) =>
+    Object.entries(weights as object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return (
+    valuesEqual(sorted(have.weights), sorted(want.weights)) &&
+    have.default_language === want.default_language &&
+    have.language_override === want.language_override
   );
 }
 
@@ -738,18 +824,26 @@ export class IndexManager {
 
     // Conflicts with an index that already exists.
     const indexes = await this.loadIndexes();
-    const requested = normalizedSpec({ ...requestedIndex(keySpec, options, indexName) });
+    const requested = normalizedSpec(
+      { ...requestedIndex(keySpec, options, indexName) },
+      Object.keys(options)
+    );
+    // Text indexes are the same index when their normalized keys are.
+    const sameKey = (existing: IndexKeySpec): boolean =>
+      isTextKey(existing) && isTextKey(keySpec)
+        ? this.keySpecsEqual(normalizeTextKey(existing), normalizeTextKey(keySpec))
+        : this.keySpecsEqual(existing, keySpec);
     const sameName = indexes.find((idx) => idx.name === indexName);
     if (sameName) {
       const existing = normalizedSpec(sameName);
-      const keysMatch = this.keySpecsEqual(sameName.key, keySpec);
+      const keysMatch = sameKey(sameName.key);
       if (!keysMatch || !sameIdentity(sameName, options)) {
         throw new MongoServerError(
           `An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: ${requested}, existing index: ${existing}`,
           86
         );
       }
-      if (!sameNonIdentifying(sameName, options)) {
+      if (!sameNonIdentifying(sameName, keySpec, options)) {
         throw new MongoServerError(
           `An equivalent index already exists with the same name but different options. Requested index: ${requested}, existing index: ${existing}`,
           85
@@ -758,8 +852,8 @@ export class IndexManager {
       return indexName;
     }
     for (const idx of indexes) {
-      if (this.keySpecsEqual(idx.key, keySpec) && sameIdentity(idx, options)) {
-        if (sameNonIdentifying(idx, options)) {
+      if (sameKey(idx.key) && sameIdentity(idx, options)) {
+        if (sameNonIdentifying(idx, keySpec, options)) {
           throw new MongoServerError(`Index already exists with a different name: ${idx.name}`, 85);
         }
         throw new MongoServerError(
@@ -767,6 +861,14 @@ export class IndexManager {
           85
         );
       }
+    }
+    // A collection has one text index.
+    const otherText = isTextKey(keySpec) ? indexes.find((idx) => isTextKey(idx.key)) : undefined;
+    if (otherText) {
+      throw new MongoServerError(
+        `only one text index per collection allowed, found existing text index "${otherText.name}"`,
+        67
+      );
     }
 
     // Failures of the index build itself.

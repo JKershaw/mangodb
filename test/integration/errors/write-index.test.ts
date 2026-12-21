@@ -1449,6 +1449,212 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
     });
   });
 
+  describe('one text index per collection (MAN-50)', () => {
+    const ONE_ONLY = (name: string) =>
+      `only one text index per collection allowed, found existing text index "${name}"`;
+    const TAIL = (weights: string, lang = 'english', override = 'language') =>
+      `weights: ${weights}, default_language: "${lang}", language_override: "${override}", textIndexVersion: 3 }`;
+
+    async function second(
+      first: Record<string, unknown>,
+      firstOptions: Record<string, unknown>,
+      next: Record<string, unknown>,
+      nextOptions: Record<string, unknown> = {}
+    ) {
+      const { coll } = fresh();
+      await coll.insertOne({});
+      await coll.createIndex(first, firstOptions);
+      return () => coll.createIndex(next, nextOptions);
+    }
+
+    // Every row was taken from mongod 8.2.4: the existing index, the new one, the answer.
+    it('{a:text} then {b:text}: the same normalized index, code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "b_text", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{a:text} then {a:text,b:text}: code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text', b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text_b_text", ' +
+          TAIL('{ a: 1, b: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{a:text} then {$**:text}: code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { '$**': 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "$**_text", ' +
+          TAIL('{ $**: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{x:1,a:text} then {x:1,b:text}: code 85, with the plain field in place', async () => {
+      const run = await second({ x: 1, a: 'text' }, {}, { x: 1, b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { x: 1, _fts: "text", _ftsx: 1 }, name: "x_1_b_text", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { x: 1, _fts: "text", _ftsx: 1 }, name: "x_1_a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    const refused: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
+      ['{a:text} then {x:1,b:text}', { a: 'text' }, { x: 1, b: 'text' }, 'a_text'],
+      ['{x:1,a:text} then {y:1,b:text}', { x: 1, a: 'text' }, { y: 1, b: 'text' }, 'x_1_a_text'],
+      ['{x:1,a:text} then {b:text}', { x: 1, a: 'text' }, { b: 'text' }, 'x_1_a_text'],
+      ['{x:1,a:text} then {a:text,x:1}', { x: 1, a: 'text' }, { a: 'text', x: 1 }, 'x_1_a_text'],
+    ];
+    for (const [label, first, next, existing] of refused) {
+      it(`${label}: only one text index, code 67`, async () => {
+        const run = await second(first, {}, next);
+        await assertServerError(run, {
+          code: 67,
+          codeName: 'CannotCreateIndex',
+          message: ONE_ONLY(existing),
+        });
+      });
+    }
+
+    it('a sparse text index still allows no second one', async () => {
+      const run = await second({ a: 'text' }, { sparse: true }, { b: 'text' });
+      await assertServerError(run, {
+        code: 67,
+        codeName: 'CannotCreateIndex',
+        message: ONE_ONLY('a_text'),
+      });
+    });
+
+    it('the same text index again is accepted', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text' });
+      assert.strictEqual(await run(), 'a_text');
+    });
+
+    it('a text index with another name: already exists with a different name', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text' }, { name: 'zz' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message: 'Index already exists with a different name: a_text',
+      });
+    });
+
+    it('the same fields in another order: already exists with a different name', async () => {
+      const run = await second({ a: 'text', b: 'text' }, {}, { b: 'text', a: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message: 'Index already exists with a different name: a_text_b_text',
+      });
+    });
+
+    it('the same name with other weights is refused', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', weights: { a: 5 } }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 5 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('the same name with another default language is refused, the given option first', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', default_language: 'spanish' }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", default_language: "spanish", weights: { a: 1 }, language_override: "language", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('the same name with another language override field is refused', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', language_override: 'lg' }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", language_override: "lg", weights: { a: 1 }, default_language: "english", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('a weight given for a field outside the key comes after the key fields', async () => {
+      const run = await second({ a: 'text' }, { weights: { zzz: 5 } }, { c: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "c_text", ' +
+          TAIL('{ c: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1, zzz: 5 }'),
+      });
+    });
+
+    it('a plain index with the name of the text index asked for: code 86', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({});
+      await coll.createIndex({ a: 1 }, { name: 't' });
+      await assertServerError(() => coll.createIndex({ b: 'text' }, { name: 't' }), {
+        code: 86,
+        codeName: 'IndexKeySpecsConflict',
+        message:
+          'An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { a: 1 }, name: "t" }',
+      });
+    });
+
+    it('a text index can be created after the first is dropped', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ a: 'x', b: 'y' });
+      await coll.createIndex({ a: 'text' });
+      await coll.dropIndex('a_text');
+      assert.strictEqual(await coll.createIndex({ b: 'text' }), 'b_text');
+    });
+  });
+
   describe('createIndex conflicts with an existing index', () => {
     async function two(
       k1: Record<string, unknown>,
