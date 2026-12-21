@@ -1,27 +1,44 @@
 /**
- * Accumulator classes for $group stage.
+ * Accumulators: the one engine behind `$group`, `$bucket`, `$bucketAuto`, `$setWindowFields`
+ * (one per frame) and the `$sum`/`$avg`/`$min`/`$max`/`$stdDevPop`/`$stdDevSamp` expression
+ * operators. A second implementation of any of them drifts (MAN-77: the window code compared
+ * `$min`/`$max` only within one `typeof`).
  */
 import type { Document } from '../types.ts';
-import { compareValuesForSort } from '../utils.ts';
+import type { VariableContext } from './types.ts';
+import { compare } from '../bson-types.ts';
 import { valuesEqual, assignOwn } from '../document-utils.ts';
 import { evaluateExpression } from './expression.ts';
 import { MongoServerError } from '../errors.ts';
 
 export interface Accumulator {
-  accumulate(doc: Document): void;
+  /** Evaluate the accumulator's argument for `doc` (with the system variables) and add it. */
+  accumulate(doc: Document, vars?: VariableContext): void;
+  /** Add an already evaluated value; `undefined` is a missing field. */
+  add(value: unknown): void;
   getResult(): unknown;
 }
 
-class SumAccumulator implements Accumulator {
-  private sum = 0;
-  private expr: unknown;
+/** An accumulator with an argument expression: `accumulate` is `add` of its value. */
+abstract class ExpressionAccumulator implements Accumulator {
+  protected expr: unknown;
 
   constructor(expr: unknown) {
     this.expr = expr;
   }
 
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  accumulate(doc: Document, vars?: VariableContext): void {
+    this.add(evaluateExpression(this.expr, doc, vars));
+  }
+
+  abstract add(value: unknown): void;
+  abstract getResult(): unknown;
+}
+
+class SumAccumulator extends ExpressionAccumulator {
+  private sum = 0;
+
+  add(value: unknown): void {
     if (typeof value === 'number') {
       this.sum += value;
     }
@@ -32,17 +49,11 @@ class SumAccumulator implements Accumulator {
   }
 }
 
-class AvgAccumulator implements Accumulator {
+class AvgAccumulator extends ExpressionAccumulator {
   private sum = 0;
   private count = 0;
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
     if (typeof value === 'number') {
       this.sum += value;
       this.count++;
@@ -54,62 +65,35 @@ class AvgAccumulator implements Accumulator {
   }
 }
 
-class MinAccumulator implements Accumulator {
-  private min: unknown = undefined;
-  private expr: unknown;
+/** $min and $max: null and missing are skipped; arrays are compared whole, in the BSON order. */
+class ExtremeAccumulator extends ExpressionAccumulator {
+  private best: unknown = undefined;
+  private sign: 1 | -1;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
+  constructor(expr: unknown, sign: 1 | -1) {
+    super(expr);
+    this.sign = sign;
   }
 
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
-    if (value !== null && value !== undefined) {
-      if (this.min === undefined || compareValuesForSort(value, this.min, 1) < 0) {
-        this.min = value;
-      }
+  add(value: unknown): void {
+    if (value === null || value === undefined) return;
+    if (this.best === undefined || compare(value, this.best) * this.sign > 0) {
+      this.best = value;
     }
   }
 
   getResult(): unknown {
-    return this.min === undefined ? null : this.min;
+    return this.best === undefined ? null : this.best;
   }
 }
 
-class MaxAccumulator implements Accumulator {
-  private max: unknown = undefined;
-  private expr: unknown;
-
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
-    if (value !== null && value !== undefined) {
-      if (this.max === undefined || compareValuesForSort(value, this.max, 1) > 0) {
-        this.max = value;
-      }
-    }
-  }
-
-  getResult(): unknown {
-    return this.max === undefined ? null : this.max;
-  }
-}
-
-class FirstAccumulator implements Accumulator {
+class FirstAccumulator extends ExpressionAccumulator {
   private first: unknown = undefined;
   private hasValue = false;
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
+  add(value: unknown): void {
     if (!this.hasValue) {
-      this.first = evaluateExpression(this.expr, doc);
+      this.first = value;
       this.hasValue = true;
     }
   }
@@ -119,16 +103,11 @@ class FirstAccumulator implements Accumulator {
   }
 }
 
-class LastAccumulator implements Accumulator {
+class LastAccumulator extends ExpressionAccumulator {
   private last: unknown = undefined;
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    this.last = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
+    this.last = value;
   }
 
   getResult(): unknown {
@@ -136,16 +115,10 @@ class LastAccumulator implements Accumulator {
   }
 }
 
-class PushAccumulator implements Accumulator {
+class PushAccumulator extends ExpressionAccumulator {
   private values: unknown[] = [];
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
     // A missing field adds nothing, as on the server; [] and null are values and are pushed.
     if (value !== undefined) this.values.push(value);
   }
@@ -155,16 +128,10 @@ class PushAccumulator implements Accumulator {
   }
 }
 
-class AddToSetAccumulator implements Accumulator {
+class AddToSetAccumulator extends ExpressionAccumulator {
   private values: unknown[] = [];
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
     if (value === undefined) return; // a missing field adds nothing
     if (!this.values.some((v) => valuesEqual(v, value))) {
       this.values.push(value);
@@ -183,7 +150,11 @@ class AddToSetAccumulator implements Accumulator {
 class CountAccumulator implements Accumulator {
   private count = 0;
 
-  accumulate(_doc: Document): void {
+  accumulate(): void {
+    this.count++;
+  }
+
+  add(): void {
     this.count++;
   }
 
@@ -195,16 +166,10 @@ class CountAccumulator implements Accumulator {
 /**
  * $mergeObjects accumulator - merges documents into a single document.
  */
-class MergeObjectsAccumulator implements Accumulator {
+class MergeObjectsAccumulator extends ExpressionAccumulator {
   private result: Record<string, unknown> = {};
-  private expr: unknown;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
     if (
       value !== null &&
       value !== undefined &&
@@ -220,64 +185,31 @@ class MergeObjectsAccumulator implements Accumulator {
   }
 }
 
-/**
- * $stdDevPop accumulator - calculates the population standard deviation.
- */
-class StdDevPopAccumulator implements Accumulator {
+/** $stdDevPop and $stdDevSamp: numbers only (NaN skipped); `sample` divides by n - 1. */
+class StdDevAccumulator extends ExpressionAccumulator {
   private values: number[] = [];
-  private expr: unknown;
+  private sample: boolean;
 
-  constructor(expr: unknown) {
-    this.expr = expr;
+  constructor(expr: unknown, sample: boolean) {
+    super(expr);
+    this.sample = sample;
   }
 
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
+  add(value: unknown): void {
     if (typeof value === 'number' && !isNaN(value)) {
       this.values.push(value);
     }
   }
 
   getResult(): number | null {
-    if (this.values.length === 0) {
+    const n = this.values.length;
+    if (n === 0 || (this.sample && n < 2)) {
       return null;
     }
 
-    const n = this.values.length;
     const mean = this.values.reduce((a, b) => a + b, 0) / n;
     const squaredDiffs = this.values.map((v) => Math.pow(v - mean, 2));
-    const variance = squaredDiffs.reduce((a, b) => a + b, 0) / n;
-    return Math.sqrt(variance);
-  }
-}
-
-/**
- * $stdDevSamp accumulator - calculates the sample standard deviation.
- */
-class StdDevSampAccumulator implements Accumulator {
-  private values: number[] = [];
-  private expr: unknown;
-
-  constructor(expr: unknown) {
-    this.expr = expr;
-  }
-
-  accumulate(doc: Document): void {
-    const value = evaluateExpression(this.expr, doc);
-    if (typeof value === 'number' && !isNaN(value)) {
-      this.values.push(value);
-    }
-  }
-
-  getResult(): number | null {
-    if (this.values.length < 2) {
-      return null;
-    }
-
-    const n = this.values.length;
-    const mean = this.values.reduce((a, b) => a + b, 0) / n;
-    const squaredDiffs = this.values.map((v) => Math.pow(v - mean, 2));
-    const variance = squaredDiffs.reduce((a, b) => a + b, 0) / (n - 1);
+    const variance = squaredDiffs.reduce((a, b) => a + b, 0) / (this.sample ? n - 1 : n);
     return Math.sqrt(variance);
   }
 }
@@ -289,9 +221,9 @@ export function createAccumulator(op: string, expr: unknown): Accumulator {
     case '$avg':
       return new AvgAccumulator(expr);
     case '$min':
-      return new MinAccumulator(expr);
+      return new ExtremeAccumulator(expr, -1);
     case '$max':
-      return new MaxAccumulator(expr);
+      return new ExtremeAccumulator(expr, 1);
     case '$first':
       return new FirstAccumulator(expr);
     case '$last':
@@ -305,9 +237,9 @@ export function createAccumulator(op: string, expr: unknown): Accumulator {
     case '$mergeObjects':
       return new MergeObjectsAccumulator(expr);
     case '$stdDevPop':
-      return new StdDevPopAccumulator(expr);
+      return new StdDevAccumulator(expr, false);
     case '$stdDevSamp':
-      return new StdDevSampAccumulator(expr);
+      return new StdDevAccumulator(expr, true);
     default:
       throw new MongoServerError(`unknown group operator '${op}'`, 15952);
   }
