@@ -404,9 +404,13 @@ export class InvalidIndexOptionsError extends MongoServerError {
   }
 }
 
+/** The server's text for a hint that names no index; the one spelling, used by `badHintError()` too. */
+export const BAD_HINT_MESSAGE = 'hint provided does not correspond to an existing index';
+
 /**
- * Error thrown when using hint() with a non-existent index.
- * Matches MongoDB's planner error format.
+ * The error the server gives for a hint that names no index (BadValue). Every hint-taking
+ * method raises a plain `MongoServerError` with this text (`badHintError()` in `src/options.ts`);
+ * this class is exported for code that wants to construct or name the shape.
  *
  * @example
  * ```typescript
@@ -435,7 +439,7 @@ export class BadHintError extends MongoServerError {
    * @param hint - The hint that was specified (index name or key pattern)
    */
   constructor(hint: string | Record<string, unknown>) {
-    super('hint provided does not correspond to an existing index', MONGO_ERROR_CODES.BAD_VALUE);
+    super(BAD_HINT_MESSAGE, MONGO_ERROR_CODES.BAD_VALUE);
     this.hint = hint;
   }
 }

@@ -6,7 +6,12 @@
  * own entry, and docs/COMPATIBILITY.md is checked against this map. An option that is in
  * neither the method's list nor `NO_EFFECT_OPTIONS` throws `UnsupportedOptionError`.
  */
-import { MongoInvalidArgumentError, MongoServerError, UnsupportedOptionError } from './errors.ts';
+import {
+  BAD_HINT_MESSAGE,
+  MongoInvalidArgumentError,
+  MongoServerError,
+  UnsupportedOptionError,
+} from './errors.ts';
 import { formatServerNumber } from './utils.ts';
 
 /**
@@ -151,7 +156,7 @@ export function hintToCheck(hint: unknown): HintSpec | null {
  * `.hint()` raise it from here.
  */
 export function badHintError(): MongoServerError {
-  return new MongoServerError('hint provided does not correspond to an existing index', 2);
+  return new MongoServerError(BAD_HINT_MESSAGE, 2);
 }
 
 // ==================== bulkWrite operations ====================
