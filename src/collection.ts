@@ -71,6 +71,7 @@ import {
   runUpdatePipeline,
   settlePipelineOutput,
   validateUpdatePipeline,
+  type UpdateCommand,
 } from './update-pipeline.ts';
 
 import { matchesFilter, matchedArrayIndex } from './query-matcher.ts';
@@ -125,7 +126,7 @@ interface UpdateCoreOptions {
   /** Update the first match only (updateOne, findOneAndUpdate), not every match. */
   limitOne: boolean;
   /** The command a failure is reported under: `Plan executor error during <command>`. */
-  command: 'update' | 'findAndModify';
+  command: UpdateCommand;
 }
 
 /** What the update core did, for each verb to shape into its own result. */
@@ -143,7 +144,7 @@ interface UpdateRun<T> {
  * way the server's plan executor does. `op` is the command: `update` for
  * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
  */
-function planExecutorError(error: unknown, op: 'update' | 'findAndModify'): unknown {
+function planExecutorError(error: unknown, op: UpdateCommand): unknown {
   // An error already in the server's final form (a pipeline update's parse-time error) has no executor prefix.
   if (error instanceof MongoServerError && !isFinal(error)) {
     const message = `Plan executor error during ${op} :: caused by :: ${error.message}`;
