@@ -3,7 +3,7 @@
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
-import { compareValues, setOwn } from '../../document-utils.ts';
+import { compareValues, getOwn, setOwn } from '../../document-utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 
@@ -827,16 +827,9 @@ export function evalSortArray(
       for (const [field, dir] of sortFields) {
         const aObj = a as Record<string, unknown>;
         const bObj = b as Record<string, unknown>;
-        const aVal = field.includes('.')
-          ? field
-              .split('.')
-              .reduce((obj: unknown, key) => (obj as Record<string, unknown>)?.[key], aObj)
-          : aObj[field];
-        const bVal = field.includes('.')
-          ? field
-              .split('.')
-              .reduce((obj: unknown, key) => (obj as Record<string, unknown>)?.[key], bObj)
-          : bObj[field];
+        // Own fields only, as everywhere a caller's field name is read (MAN-60).
+        const aVal = field.split('.').reduce((obj: unknown, key) => getOwn(obj, key), aObj);
+        const bVal = field.split('.').reduce((obj: unknown, key) => getOwn(obj, key), bObj);
         const cmp = compareValues(aVal, bVal);
         if (cmp !== 0) {
           return dir === 1 ? cmp : -cmp;

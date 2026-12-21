@@ -503,6 +503,43 @@ describe(`Prototype pollution (${getTestModeName()})`, () => {
     });
   });
 
+  describe('$jsonSchema treats inherited names as absent', () => {
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      it(`required: ['${name}'] does not match a document that lacks the field`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const found = await col.find({ $jsonSchema: { required: [name] } }).toArray();
+        assertPristine();
+        assert.strictEqual(found.length, 0);
+      });
+
+      it(`required: ['${name}'] matches a document that holds it as an own field`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne(seeded(id, name, 1));
+        const found = await col.find({ $jsonSchema: { required: [name] } }).toArray();
+        assert.strictEqual(found.length, 1);
+      });
+
+      it(`properties: {${name}: ...} does not validate an inherited value`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const found = await col
+          .find({ $jsonSchema: { properties: { [name]: { bsonType: 'string' } } } })
+          .toArray();
+        assert.strictEqual(found.length, 1);
+      });
+
+      it(`dependencies on '${name}' are not triggered by an inherited name`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const found = await col
+          .find({ $jsonSchema: { dependencies: { [name]: ['nope'] } } })
+          .toArray();
+        assert.strictEqual(found.length, 1);
+      });
+    }
+  });
+
   describe('indexes on a hostile key', () => {
     for (const key of HOSTILE_KEYS) {
       it(`createIndex on '${key}' then insert, find and update`, async () => {

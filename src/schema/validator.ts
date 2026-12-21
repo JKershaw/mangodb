@@ -11,7 +11,7 @@ import {
   getBSONTypeCode,
   matchesBSONType,
 } from '../query-matcher.ts';
-import { valuesEqual } from '../document-utils.ts';
+import { getOwn, hasOwn, valuesEqual } from '../document-utils.ts';
 import { MongoServerError } from '../errors.ts';
 import { assertSafeRegex } from '../regex-guard.ts';
 import { serverTypeName } from '../utils.ts';
@@ -252,7 +252,8 @@ function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJS
   // required validation
   if (schema.required !== undefined) {
     for (const field of schema.required) {
-      if (!(field in obj)) {
+      // Own fields only: `in` also finds inherited names such as `constructor`.
+      if (!hasOwn(obj, field)) {
         return false;
       }
     }
@@ -269,8 +270,8 @@ function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJS
   // properties validation
   if (schema.properties !== undefined) {
     for (const [propName, propSchema] of Object.entries(schema.properties)) {
-      if (propName in obj) {
-        if (!validateDocument(obj[propName], propSchema)) {
+      if (hasOwn(obj, propName)) {
+        if (!validateDocument(getOwn(obj, propName), propSchema)) {
           return false;
         }
       }
@@ -322,11 +323,11 @@ function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJS
   // dependencies validation
   if (schema.dependencies !== undefined) {
     for (const [prop, dep] of Object.entries(schema.dependencies)) {
-      if (prop in obj) {
+      if (hasOwn(obj, prop)) {
         if (Array.isArray(dep)) {
           // Property dependency: if prop exists, all deps must exist
           for (const depProp of dep) {
-            if (!(depProp in obj)) {
+            if (!hasOwn(obj, depProp)) {
               return false;
             }
           }
