@@ -271,7 +271,9 @@ import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { MangoClient } from '@jkershaw/mangodb';
 
-export type TestClient = MongoClient | MangoClient;
+// The driver's type for both: a union `MongoClient | MangoClient` does not compile
+// (TS2349 on `client.db(..).collection(..)`). See MIGRATION.md, "Environment-Based Switching".
+export type TestClient = MongoClient;
 
 // Every database this harness makes starts with this prefix, and it only ever drops
 // databases it made. Never drop a fixed name like `test` (the shell's default database)
@@ -306,7 +308,7 @@ export async function createTestClient(): Promise<{
   const client = new MangoClient(dataDir);
   await client.connect();
   return {
-    client,
+    client: client as unknown as TestClient,
     dbName,
     cleanup: async () => {
       await client.close();
