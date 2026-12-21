@@ -7,7 +7,7 @@
  * neither the method's list nor `NO_EFFECT_OPTIONS` throws `UnsupportedOptionError`.
  */
 import { MongoInvalidArgumentError, MongoServerError, UnsupportedOptionError } from './errors.ts';
-import { plannerErrorMessage, formatServerNumber, type PlannerQueryDescription } from './utils.ts';
+import { formatServerNumber } from './utils.ts';
 
 /**
  * Options each method honours (the method acts on them). Bulk operations are keyed
@@ -146,38 +146,12 @@ export function hintToCheck(hint: unknown): HintSpec | null {
 }
 
 /**
- * The server's error for a hint that names no index, in the planner's words. Every
- * hint-taking method and the cursor's `.hint()` raise it from here.
+ * The server's error for a hint that names no index (MongoDB 8.3 gives the bare text; 8.2
+ * wrapped it in the planner's dump of the query). Every hint-taking method and the cursor's
+ * `.hint()` raise it from here.
  */
-export function badHintError(query: PlannerQueryDescription): MongoServerError {
-  return new MongoServerError(
-    plannerErrorMessage(query, 'hint provided does not correspond to an existing index'),
-    2
-  );
-}
-
-/**
- * What the planner prints for an aggregate's hint error. The server moves a leading
- * `$match`, then a `$sort`, then a `$limit` into the query it plans, and prints them
- * (probed on mongod 8.2.4): `Tree` is the match, `Sort` the sort, `limit=n` the limit. Later
- * stages that push a projection down (`$project`, `$group`) are not reproduced.
- */
-export function aggregatePlannerQuery(
-  stages: readonly object[]
-): Omit<PlannerQueryDescription, 'namespace'> {
-  const pipeline = stages as readonly Record<string, unknown>[];
-  let i = 0;
-  const match = pipeline[i]?.$match;
-  if (match !== undefined) i++;
-  const sort = pipeline[i]?.$sort;
-  if (sort !== undefined) i++;
-  const limit = pipeline[i]?.$limit;
-  return {
-    filter: (match as Record<string, unknown> | undefined) ?? {},
-    sort: (sort as Record<string, unknown> | undefined) ?? null,
-    limit: typeof limit === 'number' && limit > 0 ? limit : null,
-    simpleCollation: true,
-  };
+export function badHintError(): MongoServerError {
+  return new MongoServerError('hint provided does not correspond to an existing index', 2);
 }
 
 // ==================== bulkWrite operations ====================

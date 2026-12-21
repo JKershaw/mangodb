@@ -7,7 +7,6 @@
  * for the documents it picked. The checks, their order and their texts were probed
  * on mongod 8.2 (see docs/COMPATIBILITY.md).
  */
-import { Timestamp } from 'bson';
 import { AggregationCursor } from './aggregation/index.ts';
 import { checkStageShapes } from './aggregation/cursor.ts';
 import type { AggregationDbContext } from './aggregation/types.ts';
@@ -93,7 +92,10 @@ function disallowedStageError(name: string, spec: unknown): MongoServerError | n
   if (ALLOWED_STAGES.has(name)) return null;
   if (name === '$fill' && isValueOnlyFill(spec)) return null;
   if (name === '$documents') {
-    return new MongoServerError("'$documents' can only be run with {aggregate: 1}", 73);
+    return new MongoServerError(
+      "'$documents' can only be run with database or cluster-level aggregation {aggregate: 1}",
+      73
+    );
   }
   const shown = name === '$fill' ? '$_internalSetWindowFields' : (REWRITTEN_AS[name] ?? name);
   return new MongoServerError(`${shown} is not allowed to be used within an update`, 72);
@@ -142,7 +144,7 @@ export async function validateUpdatePipeline(
     throw new MongoServerError(
       options.command === 'update'
         ? 'arrayFilters may not be specified for pipeline-style updates'
-        : 'Cannot specify arrayFilters and a pipeline update',
+        : "Cannot specify 'arrayFilters' and a pipeline update",
       9
     );
   }
@@ -160,9 +162,9 @@ export async function validateUpdatePipeline(
 
 /**
  * Run the pipeline over `docs` and return one output per document, in order. One
- * cursor serves the whole call, so `$$NOW` is one instant for every document, and
- * `$$CLUSTER_TIME` is a Timestamp of that instant (a standalone mongod gives a fixed
- * past optime; nothing here can reproduce that).
+ * cursor serves the whole call, so `$$NOW` is one instant for every document.
+ * `$$CLUSTER_TIME` is an error here as in an aggregate: a standalone mongod 8.3 refuses it
+ * in an update (code 10071200); 8.2 gave a fixed optime.
  *
  * A run-time error is returned with the bare message, for the caller to name the
  * command (`Plan executor error during update :: caused by :: ...`); an error the
@@ -172,12 +174,11 @@ export async function runUpdatePipeline(
   pipeline: readonly unknown[],
   docs: readonly Document[]
 ): Promise<Document[]> {
-  const clusterTime = new Timestamp({ t: Math.floor(Date.now() / 1000), i: 1 });
   const cursor = new AggregationCursor(
     async () => docs.map((doc) => cloneDocument(doc)),
     pipeline as never,
     NO_COLLECTIONS,
-    { clusterTime, wholeDocumentInErrors: true }
+    { wholeDocumentInErrors: true }
   );
   try {
     return (await cursor.toArray()).map((doc) => withoutUndefined(doc) as Document);

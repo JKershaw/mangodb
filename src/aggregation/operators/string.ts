@@ -6,6 +6,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { assertSafeRegex } from '../../regex-guard.ts';
+import { convertToString } from './type-conversion.ts';
 import { isBSONRegExpLike, isObjectIdLike } from '../../bson-types.ts';
 
 /**
@@ -137,18 +138,56 @@ export function evalSplit(
     );
   }
 
-  if (typeof delim !== 'string') {
+  const delimRegex = typeof delim === 'string' ? null : asRegex('$split', delim);
+  if (typeof delim !== 'string' && delimRegex === null) {
+    // MongoDB 8.3 takes a regular expression too (8.2: code 10503900, 'a string').
     throw new MongoServerError(
-      `$split requires an expression that evaluates to a string as a second argument, found: ${getBSONTypeName(delim)}`,
-      10503900
+      `$split requires an expression that evaluates to a string or regular expression as a second argument, found: ${getBSONTypeName(delim)}`,
+      40086
     );
+  }
+
+  if (delimRegex !== null) {
+    return splitByRegex(str, delimRegex);
   }
 
   if (delim === '') {
     throw new MongoServerError('$split requires a non-empty separator', 40087);
   }
 
-  return str.split(delim);
+  return str.split(delim as string);
+}
+
+/**
+ * A regular expression argument of $split/$replaceOne/$replaceAll as a JavaScript RegExp with the
+ * global flag, or null when the value is not a regular expression (a JavaScript RegExp or a
+ * BSONRegExp). The pattern goes through the same guard and compile step as $regexMatch.
+ */
+function asRegex(op: string, value: unknown): RegExp | null {
+  if (value instanceof RegExp) return compileRegex(op, value.source, withGlobal(value.flags));
+  if (isBSONRegExpLike(value)) return compileRegex(op, value.pattern, withGlobal(value.options));
+  return null;
+}
+
+function withGlobal(flags: string): string {
+  return flags.includes('g') ? flags : `${flags}g`;
+}
+
+/**
+ * $split on a regular expression, as MongoDB 8.3 does it: the text before each match, then the
+ * match's capture groups, then the rest. An empty match splits too (`abc` on `x*` is
+ * `['', 'a', 'b', 'c', '']`), unlike JavaScript's `split`.
+ */
+function splitByRegex(str: string, re: RegExp): string[] {
+  const pieces: string[] = [];
+  let previousEnd = 0;
+  for (const match of str.matchAll(re)) {
+    pieces.push(str.slice(previousEnd, match.index));
+    for (const capture of match.slice(1)) pieces.push(capture ?? '');
+    previousEnd = match.index + match[0].length;
+  }
+  pieces.push(str.slice(previousEnd));
+  return pieces;
 }
 
 /**
@@ -274,29 +313,8 @@ export function evalToString(
     return null;
   }
 
-  if (typeof value === 'string') {
-    return value;
-  }
-
-  if (typeof value === 'boolean') {
-    return value ? 'true' : 'false';
-  }
-
-  if (typeof value === 'number') {
-    return String(value);
-  }
-
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-
-  if (isObjectIdLike(value)) return value.toHexString();
-
-  const typeName = getBSONTypeName(value);
-  throw new MongoServerError(
-    `Unsupported conversion from ${typeName} to string in $convert with no onError value`,
-    241
-  );
+  // One rule for $toString and $convert to 'string' (type-conversion.ts).
+  return convertToString(value);
 }
 
 export function evalIndexOfCP(
@@ -489,18 +507,20 @@ export function evalRegexMatch(
 /**
  * $replaceOne/$replaceAll argument check: each of input, find and
  * replacement must be a string or null/missing (which makes the result null).
+ * `find` may also be a regular expression (MongoDB 8.3).
  */
 function checkReplaceArg(op: string, name: string, value: unknown, code: number): void {
-  if (value !== null && value !== undefined && typeof value !== 'string') {
-    throw new MongoServerError(
-      `${op} requires that '${name}' be a string, found: ${renderValue(value)}`,
-      code
-    );
-  }
+  if (value === null || value === undefined || typeof value === 'string') return;
+  if (name === 'find' && (value instanceof RegExp || isBSONRegExpLike(value))) return;
+  throw new MongoServerError(
+    `${op} requires that '${name}' be a string${name === 'find' ? ' or regular expression' : ''}, found: ${renderValue(value)}`,
+    code
+  );
 }
 
 /**
- * $replaceOne - Replaces first occurrence of search string.
+ * $replaceOne - Replaces first occurrence of a search string or regular expression. The
+ * replacement is literal: `$1` is not a back-reference.
  */
 export function evalReplaceOne(
   args: unknown,
@@ -514,18 +534,23 @@ export function evalReplaceOne(
   const replacement = evaluate(spec.replacement, doc, vars);
 
   checkReplaceArg('$replaceOne', 'input', input, 10503904);
-  checkReplaceArg('$replaceOne', 'find', find, 10503901);
+  checkReplaceArg('$replaceOne', 'find', find, 10503903);
   checkReplaceArg('$replaceOne', 'replacement', replacement, 10503902);
 
-  if (typeof input !== 'string' || typeof find !== 'string' || typeof replacement !== 'string') {
-    return null;
-  }
+  if (typeof input !== 'string' || find === null || find === undefined) return null;
+  if (typeof replacement !== 'string') return null;
 
-  return input.replace(find, replacement);
+  if (typeof find === 'string') return input.replace(find, replacement);
+  const re = asRegex('$replaceOne', find) as RegExp;
+  const match = new RegExp(re.source, re.flags.replace('g', '')).exec(input);
+  if (match === null) return input;
+  return input.slice(0, match.index) + replacement + input.slice(match.index + match[0].length);
 }
 
 /**
- * $replaceAll - Replaces all occurrences of search string.
+ * $replaceAll - Replaces all occurrences of a search string or regular expression. The
+ * replacement is literal, and an empty match is replaced too (`abc` on `x*` with `-` is
+ * `-a-b-c-`).
  */
 export function evalReplaceAll(
   args: unknown,
@@ -539,14 +564,14 @@ export function evalReplaceAll(
   const replacement = evaluate(spec.replacement, doc, vars);
 
   checkReplaceArg('$replaceAll', 'input', input, 10503904);
-  checkReplaceArg('$replaceAll', 'find', find, 10503901);
+  checkReplaceArg('$replaceAll', 'find', find, 10503903);
   checkReplaceArg('$replaceAll', 'replacement', replacement, 10503902);
 
-  if (typeof input !== 'string' || typeof find !== 'string' || typeof replacement !== 'string') {
-    return null;
-  }
+  if (typeof input !== 'string' || find === null || find === undefined) return null;
+  if (typeof replacement !== 'string') return null;
 
-  return input.split(find).join(replacement);
+  if (typeof find === 'string') return input.split(find).join(replacement);
+  return input.replace(asRegex('$replaceAll', find) as RegExp, () => replacement);
 }
 
 /**

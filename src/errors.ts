@@ -440,18 +440,13 @@ export class BadHintError extends MongoServerError {
   /**
    * Create a new BadHintError.
    *
-   * The server's message does not name the hint; it dumps the planner's view
-   * of the query instead (`Tree:` is the parsed filter, `$and` for `{}`).
+   * The server's message does not name the hint (MongoDB 8.3; 8.2 dumped the planner's
+   * view of the query around it).
    *
    * @param hint - The hint that was specified (index name or key pattern)
-   * @param ns - `db.collection` the query ran against
-   * @param queryTree - The planner's rendering of the filter
    */
-  constructor(hint: string | Record<string, unknown>, ns = '', queryTree = '$and') {
-    super(
-      `error processing query: ns=${ns}Tree: ${queryTree}\nSort: {}\nProj: {}\n planner returned error :: caused by :: hint provided does not correspond to an existing index`,
-      MONGO_ERROR_CODES.BAD_VALUE
-    );
+  constructor(hint: string | Record<string, unknown>) {
+    super('hint provided does not correspond to an existing index', MONGO_ERROR_CODES.BAD_VALUE);
     this.hint = hint;
   }
 }

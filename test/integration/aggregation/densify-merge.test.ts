@@ -7,7 +7,7 @@
  * duplicates collapsed, null/missing/non-number documents vanished, `full` used each
  * partition's own bounds, and originals outside explicit bounds were dropped.
  *
- * Every expected output below was read from mongod 8.2.4 (the CI pin) and asserts the WHOLE
+ * Every expected output below was read from mongod 8.2.4 and asserts the WHOLE
  * output. Where a stage has partitions the server's partition order is unspecified, so the
  * output is grouped by partition (a stable sort on the partition fields) before comparing; the
  * order inside a partition is the stage's own and is compared as it comes.

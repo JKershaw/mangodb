@@ -112,10 +112,13 @@ for (const { label, lib, major } of COPIES) {
           describeValue(doc),
           '{_id: number:1, dec: Decimal128(1.50), big: Long(9007199254740993), small: number:5, ts: Timestamp(1, 2), re: RegExp(/ab+c/i), lo: MinKey(), hi: MaxKey(), i32: number:3, dbl: number:2, oid: ObjectId(507f1f77bcf86cd799439011)}'
         );
-        assert.ok(
-          (doc!.oid as object) instanceof ownBson.ObjectId,
-          'read back as MangoDB’s own class'
-        );
+        // Which class comes back is MangoDB's choice (its own copy); the driver returns its own.
+        if (!isMongoDBMode()) {
+          assert.ok(
+            (doc!.oid as object) instanceof ownBson.ObjectId,
+            'read back as MangoDB’s own class'
+          );
+        }
       });
     }
   );

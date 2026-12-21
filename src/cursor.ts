@@ -2,7 +2,6 @@ import {
   applyProjection,
   getValueByPath,
   compareValuesForSort,
-  plannerErrorMessage,
   projectionMode,
   type ProjectionSpec,
 } from './utils.ts';
@@ -361,7 +360,7 @@ export class MangoCursor<T extends Document = Document> {
     // An unknown hint; `$natural` and an empty hint need no index (see `hintToCheck`).
     const hint = hintToCheck(this.hintSpec ?? undefined);
     if (hint && this.hintValidator && !(await this.hintValidator(hint))) {
-      throw badHintError(this.describeQuery());
+      throw badHintError();
     }
   }
 
@@ -376,10 +375,7 @@ export class MangoCursor<T extends Document = Document> {
       docs = await this.fetchDocuments();
     } catch (err) {
       if (err instanceof GeoIndexRequiredError) {
-        throw new GeoIndexRequiredError(
-          err.operator,
-          plannerErrorMessage(this.describeQuery(), 'unable to find index for $geoNear query')
-        );
+        throw new GeoIndexRequiredError(err.operator);
       }
       throw err;
     }
@@ -630,19 +626,5 @@ export class MangoCursor<T extends Document = Document> {
     } finally {
       if (!this.closedFlag) await this.close();
     }
-  }
-
-  /**
-   * Describe this query the way the server prints it in planner errors.
-   */
-  private describeQuery() {
-    return {
-      namespace: this.namespace,
-      filter: this.filter,
-      sort: this.sortSpec,
-      projection: this.projectionSpec,
-      limit: this.limitValue,
-      skip: this.skipValue,
-    };
   }
 }

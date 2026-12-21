@@ -104,6 +104,7 @@ export {
   hasNearQuery,
   calculateDistance,
   validateNearPoint,
+  invalidNearPointMessage,
   getGeoFieldFromIndexes,
 } from './operators.ts';
 

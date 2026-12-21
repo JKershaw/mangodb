@@ -25,20 +25,14 @@ export const REDACT_KEEP = 'keep';
  *
  * @param doc - The current document being processed (for $$ROOT)
  * @param now - Optional fixed Date for $$NOW (defaults to new Date())
- * @param clusterTime - $$CLUSTER_TIME, given only by an update; without it the variable is an error
  * @returns Variable context with system variables
  */
-export function createSystemVars(
-  doc?: Document,
-  now?: Date,
-  clusterTime?: unknown
-): VariableContext {
+export function createSystemVars(doc?: Document, now?: Date): VariableContext {
   return {
     // $$NOW - Current datetime (fixed per aggregation pipeline)
     NOW: now ?? new Date(),
 
-    // $$CLUSTER_TIME - a standalone server refuses it in an aggregate (see evaluateExpression)
-    ...(clusterTime === undefined ? {} : { CLUSTER_TIME: clusterTime }),
+    // $$CLUSTER_TIME is not set: a standalone server refuses it (see evaluateExpression)
 
     // $$ROOT - The original root document
     ROOT: doc ?? {},

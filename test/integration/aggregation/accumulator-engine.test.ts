@@ -9,7 +9,7 @@
  * window `$max` was 1, `$group` and mongod say true) and `$sum`/`$avg`/`$min`/`$max`/`$stdDevPop`/
  * `$stdDevSamp` were "Unknown expression" in `$project`.
  *
- * Every expected value was read from mongod 8.2.4 (the CI pin); run the file with MONGODB_URI
+ * Every expected value was read from mongod 8.2.4; run the file with MONGODB_URI
  * set to see the same rows pass against it. `$addToSet` order is unspecified on the server, so
  * those arrays are compared as sets; floats are compared to 9 decimals (the server's running
  * variance and ours may differ in the last bit).

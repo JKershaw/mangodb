@@ -102,7 +102,7 @@ await collection.updateOne(
 
 ### "unable to find index for $geoNear query" (code 291)
 
-**Cause**: Using `$near` or `$nearSphere` without a geospatial index. The full text is `error processing query: ns=<db>.<coll>Tree: GEONEAR ...` followed by `planner returned error :: caused by :: unable to find index for $geoNear query`; match on `err.code === 291`. See [Error Code Compatibility](./EDGE-CASES.md#error-code-compatibility).
+**Cause**: Using `$near` or `$nearSphere` without a geospatial index. The message is `unable to find index for $geoNear query` (MongoDB 8.3; 8.2 wrapped it in the planner's dump of the query); match on `err.code === 291`. See [Error Code Compatibility](./EDGE-CASES.md#error-code-compatibility).
 
 **Solution**:
 ```typescript

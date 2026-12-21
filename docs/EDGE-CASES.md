@@ -171,7 +171,7 @@ MongoDB orders values by type first, then by value; the order is in the
 [manual](https://www.mongodb.com/docs/manual/reference/bson-type-comparison-order/). MangoDB uses
 that order for sort, indexes, `$gt`/`$gte`/`$lt`/`$lte`, `$min`/`$max` and the aggregation
 comparison operators, through one comparison (`compare` in `src/bson-types.ts`). Its answers are
-checked against a real MongoDB 8.2 for every BSON type. The differences that remain:
+checked against a real MongoDB (8.2.4 and 8.3) for every BSON type. The differences that remain:
 
 - Numbers of every class (JS number, `Int32`, `Double`, `Long`, `Decimal128`) are one bracket and
   compare by exact value, as on the server. `NaN` sorts before every number.
@@ -443,11 +443,7 @@ GeoJSON uses `[longitude, latitude]`, not `[latitude, longitude]`:
 await collection.find({
   location: { $near: { $geometry: { type: "Point", coordinates: [0, 0] } } }
 }).toArray();
-// MongoServerError, code 291. The text is the server's, not a sentence of its own:
-//   error processing query: ns=<db>.<coll>Tree: GEONEAR  field=location maxdist=1.79769e+308 isNearSphere=0
-//   Sort: {}
-//   Proj: {}
-//    planner returned error :: caused by :: unable to find index for $geoNear query
+// MongoServerError, code 291, message: unable to find index for $geoNear query
 ```
 
 Match on `err.code === 291`, not on the text. The same error comes from MongoDB and MangoDB.
