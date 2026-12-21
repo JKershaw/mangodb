@@ -12,7 +12,7 @@ import type {
   UnwindOptions,
   ProjectExpression,
 } from '../types.ts';
-import type { AggregationDbContext } from './types.ts';
+import type { AggregationDbContext, MergeDecision } from './types.ts';
 import { evaluateExpression } from './expression.ts';
 import { createAccumulator } from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
@@ -2511,11 +2511,10 @@ export class AggregationCursor<T extends Document = Document> {
     }
     const targetCollection = this.openTarget('$out', targetDb, collectionName);
 
-    await targetCollection.deleteMany({});
-
-    if (docs.length > 0) {
-      await targetCollection.insertMany(docs);
-    }
+    // One step under the target's lock, written as a new file renamed over
+    // the old one: a reader sees the old collection or the new, never an
+    // empty one, and a failed check leaves the old documents (MAN-61).
+    await targetCollection._replaceAll(docs);
 
     return [];
   }
@@ -2603,68 +2602,70 @@ export class AggregationCursor<T extends Document = Document> {
         setOwn(filter, field, getValueByPath(doc as Record<string, unknown>, field));
       }
 
-      // Find existing document
-      const existingDoc = await targetCollection.findOne(filter);
-
-      if (existingDoc) {
-        // Document exists - apply whenMatched behavior
-        switch (whenMatched) {
-          case 'replace':
-            await targetCollection.replaceOne(filter, doc);
-            break;
-          case 'keepExisting':
-            // Do nothing - keep the existing document
-            break;
-          case 'merge': {
-            // Merge source doc fields into existing doc
-            const mergedDoc = { ...existingDoc, ...doc };
-            await targetCollection.replaceOne(filter, mergedDoc);
-            break;
-          }
-          case 'fail': {
-            const dbName = targetDb ?? this.namespace?.split('.')[0];
-            const target = dbName === undefined ? collectionName : `${dbName}.${collectionName}`;
-            const index =
-              matchFields.length === 1 && matchFields[0] === '_id'
-                ? '_id_'
-                : matchFields.map((f) => `${f}_1`).join('_');
-            const key = `{ ${matchFields.map((f) => `${f}: ${formatBson(filter[f])}`).join(', ')} }`;
-            throw this.executorError(
-              `$merge with whenMatched: fail found an existing document with the same values for the 'on' fields :: caused by :: E11000 duplicate key error collection: ${target} index: ${index} dup key: ${key}`,
-              11000
-            );
-          }
-          default:
-            // Pipeline form of whenMatched - execute pipeline with $$new available
-            if (Array.isArray(whenMatched)) {
-              // Substitute $$new references with the incoming document
-              const pipelineWithNew = this.substituteLetVars(whenMatched, {
-                new: doc,
-              }) as PipelineStage[];
-              const cursor = this.subCursor(async () => [existingDoc], pipelineWithNew);
-              const [updatedDoc] = await cursor.toArray();
-              if (updatedDoc) {
-                await targetCollection.replaceOne(filter, updatedDoc);
+      // Check and write under one hold of the target's lock, so a write from
+      // elsewhere cannot land between the two (MAN-61). The callback runs
+      // inside that hold: in memory only, no call on the target.
+      await targetCollection._mergeOne(
+        filter,
+        async (existingDoc): Promise<MergeDecision<Document>> => {
+          if (existingDoc) {
+            // Document exists - apply whenMatched behavior
+            switch (whenMatched) {
+              case 'replace':
+                return { action: 'replace', doc };
+              case 'keepExisting':
+                // Do nothing - keep the existing document
+                return { action: 'skip' };
+              case 'merge':
+                // Merge source doc fields into existing doc
+                return { action: 'replace', doc: { ...existingDoc, ...doc } };
+              case 'fail': {
+                const dbName = targetDb ?? this.namespace?.split('.')[0];
+                const target =
+                  dbName === undefined ? collectionName : `${dbName}.${collectionName}`;
+                const index =
+                  matchFields.length === 1 && matchFields[0] === '_id'
+                    ? '_id_'
+                    : matchFields.map((f) => `${f}_1`).join('_');
+                const key = `{ ${matchFields.map((f) => `${f}: ${formatBson(filter[f])}`).join(', ')} }`;
+                throw this.executorError(
+                  `$merge with whenMatched: fail found an existing document with the same values for the 'on' fields :: caused by :: E11000 duplicate key error collection: ${target} index: ${index} dup key: ${key}`,
+                  11000
+                );
+              }
+              default: {
+                // Pipeline form of whenMatched - execute pipeline with $$new available
+                if (Array.isArray(whenMatched)) {
+                  // Substitute $$new references with the incoming document
+                  const pipelineWithNew = this.substituteLetVars(whenMatched, {
+                    new: doc,
+                  }) as PipelineStage[];
+                  const cursor = this.subCursor(async () => [existingDoc], pipelineWithNew);
+                  const [updatedDoc] = await cursor.toArray();
+                  if (updatedDoc) {
+                    return { action: 'replace', doc: updatedDoc };
+                  }
+                }
+                return { action: 'skip' };
               }
             }
+          }
+          // No existing document - apply whenNotMatched behavior
+          switch (whenNotMatched) {
+            case 'insert':
+              return { action: 'insert', doc };
+            case 'fail':
+              throw this.executorError(
+                '$merge could not find a matching document in the target collection for at least one document in the source collection',
+                13113,
+                'MergeStageNoMatchingDocument'
+              );
+            default:
+              // 'discard': drop the document
+              return { action: 'skip' };
+          }
         }
-      } else {
-        // No existing document - apply whenNotMatched behavior
-        switch (whenNotMatched) {
-          case 'insert':
-            await targetCollection.insertOne(doc);
-            break;
-          case 'discard':
-            // Do nothing - discard the document
-            break;
-          case 'fail':
-            throw this.executorError(
-              '$merge could not find a matching document in the target collection for at least one document in the source collection',
-              13113,
-              'MergeStageNoMatchingDocument'
-            );
-        }
-      }
+      );
     }
 
     // $merge returns empty array like $out

@@ -436,15 +436,17 @@ MangoDB uses MongoDB error codes for common errors:
 
 ## Concurrency Limitations
 
-MangoDB is **not safe for concurrent writes** from multiple processes:
+**One process per data directory.** A second process that writes to the same directory loses updates silently: each process keeps its own write queue, so two read-modify-write cycles can overlap, and the later one overwrites the earlier one. Nothing throws and the file stays valid JSON, so the loss shows only as a wrong count or a missing change.
 
 ```javascript
-// DON'T: Multiple processes writing to same data directory
+// DON'T: two processes on one data directory
 // Process 1:
 const client1 = new MangoClient('./data');
 
 // Process 2:
-const client2 = new MangoClient('./data');  // May cause data corruption
+const client2 = new MangoClient('./data');  // updates from either one can be lost
 ```
+
+Inside one process there is no such limit. Every write to a collection queues behind every other write to its file, whichever `MangoClient`, database or collection object makes it, and whether it comes from `$merge`, `$out`, `rename` or `dropDatabase`. Two clients opened on the same directory in one process are safe. "The same directory" means the same path (any spelling of it: relative, absolute, a trailing slash, `..`); two different paths that reach one folder through a symlink do not share a queue.
 
 For testing with parallel test runners, use isolated data directories per test file or process.
