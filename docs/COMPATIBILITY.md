@@ -2,16 +2,12 @@
 
 MangoDB aims to be a drop-in replacement for MongoDB during development and testing. This document details what's supported, what's not, and known behavioral differences.
 
-## Quick Reference
+This page is the one support table and the one register of deviations. The other docs link here and do not repeat it, so a difference is written down once. It carries no coverage counts: the tables list names, and a name is either there or it is not. Every claim here was checked against mongod 8.2 or is pinned by a test named beside it.
 
-| Category | Coverage | Notes |
-|----------|----------|-------|
-| Query Operators | 31/32 | Missing `$where` |
-| Update Operators | 20/20 | Full coverage including positional |
-| Aggregation Stages | 29/34 | Core stages + window functions |
-| Expression Operators | 121/127 | Nearly complete |
-| Index Types | 9/9 | All types supported |
-| Collection Methods | 24/27 | Missing `watch`, bulk op builders |
+- [API surface](#api-surface): the driver methods MangoDB lacks, and the one it adds
+- [Deviations](#deviations): behaviour that differs from MongoDB, one row each
+- [Options](#options): which options each method honours (machine-checked)
+- [Errors](#errors): error shape, codes and known differences
 
 ---
 
@@ -64,7 +60,10 @@ MangoDB aims to be a drop-in replacement for MongoDB during development and test
 | `$text` | Yes | Requires text index |
 | `$comment` | Yes | No-op, for logging/profiling |
 | `$jsonSchema` | Yes | JSON Schema draft 4 with BSON extensions |
-| `$where` | No | JavaScript execution not supported |
+| `$where` | No | JavaScript execution not supported. As a top-level filter key it silently matches nothing; see [Deviations](#deviations) |
+| `$sampleRate` | No | A query operator, not an expression. Silently matches nothing, even at rate 1; see [Deviations](#deviations) |
+| `$alwaysTrue` | No | Silently matches nothing; see [Deviations](#deviations) |
+| `$alwaysFalse` | Yes | Matches nothing, as on the server |
 
 ### Geospatial
 
@@ -168,9 +167,9 @@ Known differences:
 | `$fill` | `value`, `locf`, `linear` methods |
 | `$geoNear` | Must be first stage |
 | `$graphLookup` | Recursive traversal |
-| `$group` | 12 accumulator operators |
+| `$group` | |
 | `$limit` | |
-| `$lookup` | Basic form only |
+| `$lookup` | Both forms: `localField`/`foreignField`, and `let` with `pipeline` |
 | `$match` | |
 | `$merge` | `whenMatched`, `whenNotMatched`, custom `on` fields, pipeline form, `into: { db, coll }` for another database |
 | `$out` | Must be final stage; `{ db, coll }` writes to another database |
@@ -180,7 +179,7 @@ Known differences:
 | `$replaceWith` | |
 | `$sample` | |
 | `$set` | Alias for `$addFields` |
-| `$setWindowFields` | 22 window operators |
+| `$setWindowFields` | |
 | `$skip` | |
 | `$sort` | |
 | `$sortByCount` | |
@@ -193,24 +192,12 @@ Known differences:
 | Stage | Reason |
 |-------|--------|
 | `$changeStream` | Requires change streams |
-| `$collStats` | Use `collection.stats()` |
+| `$collStats` | No equivalent. `collection.stats()` exists on MangoDB only; see [API surface](#api-surface) |
 | `$indexStats` | No query planner |
 | `$listSessions` | No session support |
 | `$planCacheStats` | No query planner |
 | `$search` | Atlas-only feature |
 | `$searchMeta` | Atlas-only feature |
-
-### $lookup Limitation
-
-Only basic form is supported:
-
-```javascript
-// Supported
-{ $lookup: { from: "coll", localField: "a", foreignField: "b", as: "results" } }
-
-// NOT supported - pipeline form
-{ $lookup: { from: "coll", let: { x: "$a" }, pipeline: [...], as: "results" } }
-```
 
 ---
 
@@ -220,20 +207,21 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 
 ### Categories
 
-| Category | Count | Notes |
-|----------|-------|-------|
-| Arithmetic | 17 | `$add`, `$subtract`, `$multiply`, `$divide`, `$mod`, `$abs`, `$ceil`, `$floor`, `$round`, `$trunc`, `$sqrt`, `$pow`, `$exp`, `$ln`, `$log`, `$log10`, `$rand` |
-| String | 19 | `$concat`, `$toLower`, `$toUpper`, `$trim`, `$split`, `$substrCP`, `$regexMatch`, etc. |
-| Array | 22 | `$arrayElemAt`, `$first`, `$last`, `$size`, `$filter`, `$map`, `$reduce`, etc. |
-| Set | 7 | `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset`, `$allElementsTrue`, `$anyElementTrue` |
-| Date | 19 | `$year`, `$month`, `$dayOfMonth`, `$dateAdd`, `$dateDiff`, `$dateToString`, etc. |
-| Comparison | 7 | `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$cmp` |
-| Conditional | 4 | `$cond`, `$ifNull`, `$switch`, `$let` |
-| Type | 10 | `$type`, `$toBool`, `$toDate`, `$toDouble`, `$toInt`, `$convert`, etc. |
-| Boolean | 3 | `$and`, `$or`, `$not` |
-| Object | 3 | `$getField`, `$setField`, `$mergeObjects` |
-| Accumulator | 6 | `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop`, `$stdDevSamp` as expressions (`$project`, `$addFields`, `$expr`...): one operand that is an array aggregates its elements, otherwise the operands are aggregated. The same engine as `$group` and `$setWindowFields` |
-| Trigonometry | 15 | See below |
+| Category | Notes |
+|----------|-------|
+| Arithmetic | `$add`, `$subtract`, `$multiply`, `$divide`, `$mod`, `$abs`, `$ceil`, `$floor`, `$round`, `$trunc`, `$sqrt`, `$pow`, `$exp`, `$ln`, `$log`, `$log10`, `$rand` |
+| String | `$concat`, `$toLower`, `$toUpper`, `$trim`, `$split`, `$substrCP`, `$regexMatch`, etc. |
+| Array | `$arrayElemAt`, `$first`, `$last`, `$size`, `$filter`, `$map`, `$reduce`, etc. |
+| Set | `$setUnion`, `$setIntersection`, `$setDifference`, `$setEquals`, `$setIsSubset`, `$allElementsTrue`, `$anyElementTrue` |
+| Date | `$year`, `$month`, `$dayOfMonth`, `$dateAdd`, `$dateDiff`, `$dateToString`, etc. |
+| Comparison | `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$cmp` |
+| Conditional | `$cond`, `$ifNull`, `$switch`, `$let` |
+| Type | `$type`, `$toBool`, `$toDate`, `$toDouble`, `$toInt`, `$convert`, etc. |
+| Boolean | `$and`, `$or`, `$not` |
+| Object | `$getField`, `$setField`, `$mergeObjects` |
+| Accumulator | `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop`, `$stdDevSamp` as expressions (`$project`, `$addFields`, `$expr`...): one operand that is an array aggregates its elements, otherwise the operands are aggregated. The same engine as `$group` and `$setWindowFields` |
+| Trigonometry | See below |
+| Literal | `$literal`: the operand is returned unparsed, so `{ $literal: '$k' }` is the string `"$k"` and `{ $literal: { $x: 1 } }` is the document `{ $x: 1 }` |
 
 ### Trigonometry Operators
 
@@ -262,9 +250,7 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 | `$accumulator` | JavaScript execution |
 | `$function` | JavaScript execution |
 | `$getField` (with $$) | Limited variable support |
-| `$literal` | Not implemented |
 | `$meta` | No text search scoring |
-| `$sampleRate` | Not implemented |
 
 ---
 
@@ -275,14 +261,14 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 | Single Field | Yes | `unique`, `sparse`, `name`, `hidden` |
 | Compound | Yes | Same as single field |
 | Text | Yes | `weights`, `default_language` |
-| TTL | Yes | `expireAfterSeconds` |
+| TTL | Accepted and stored, **not enforced** | `expireAfterSeconds` is validated like the server (a negative value or a compound key is code 67) and kept in the index, but nothing deletes an expired document. See [Deviations](#deviations) |
 | Partial | Yes | `partialFilterExpression` |
 | 2d | Yes | Flat/planar geometry |
 | 2dsphere | Yes | Spherical geometry |
 | Hashed | Yes | Cannot be unique |
 | Wildcard | Yes | `wildcardProjection` |
 
-**Note**: Indexes enforce constraints but don't optimize queries. MangoDB performs full collection scans.
+**Note**: Indexes enforce constraints, and `find`, `findOne` and `countDocuments` use one to narrow the documents they check (equality, ranges, a compound index's leading fields; never a multikey index, and the matcher still decides every row). There is no cost-based planner, no covered query and no `explain`; every other query is a collection scan. The rules are in `docs/areas/indexes.md`.
 
 ---
 
@@ -298,19 +284,13 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 - `bulkWrite` (ordered and unordered)
 - `aggregate`
 - `countDocuments`, `estimatedDocumentCount`, `distinct`
-- `createIndex`, `createIndexes`, `dropIndex`, `dropIndexes`
+- `createIndex`, `createIndexes`, `dropIndex`, `dropIndexes` (`dropIndexes` differs from the driver, see [Deviations](#deviations); `expireAfterSeconds` is stored, not enforced)
 - `indexes`, `listIndexes`
-- `drop`, `rename`, `stats`
+- `drop`, `rename`
 
 Every update entry point (`updateOne`, `updateMany`, `findOneAndUpdate`, and `updateOne`/`updateMany` in `bulkWrite`) runs one shared core, so each applies `upsert`, `arrayFilters` and the positional `$` the same way. The options each method honours are listed under [Options](#options).
 
-### Not Supported
-
-| Method | Alternative |
-|--------|-------------|
-| `watch` | Poll with `find()` |
-| `initializeOrderedBulkOp` | Use `bulkWrite({ ordered: true })` |
-| `initializeUnorderedBulkOp` | Use `bulkWrite({ ordered: false })` |
+Methods the driver has and MangoDB lacks (`watch`, the bulk-operation builders, `count`, ...) are listed per class under [API surface](#api-surface), with what to use instead.
 
 ## Options
 
@@ -391,6 +371,61 @@ Also new in the same change, and also a tightening: a `hint` that names no index
 
 ---
 
+## API surface
+
+MangoDB has the driver's API for the operations in this page, not every class member. Code that must also run on real MongoDB should stay inside it. The two tables are machine-checked: `test/unit/compatibility-surface.test.ts` computes them from the installed `mongodb` types and from `src/`, and fails when a method is missing from a row or listed in a row it is not in. A driver upgrade that adds a method therefore fails that test until the method is listed here.
+
+Properties (`options`, `namespace`, `readConcern`, `writeConcern`, `bsonOptions`, ...) are not mirrored either. `ObjectId`, `Binary` and the other BSON types are not exported by MangoDB: import them from `bson` (MangoDB's own dependency), or from `mongodb`.
+
+### Not implemented
+
+Public methods of the driver's class that the MangoDB class does not have, by the 6.21 driver. Calling one is a `TypeError` (not a function).
+
+| Class | Methods |
+|-------|---------|
+| `MongoClient` | `appendMetadata`, `bulkWrite`, `startSession`, `watch`, `withSession`; the EventEmitter methods `addListener`, `emit`, `eventNames`, `getMaxListeners`, `listenerCount`, `listeners`, `off`, `on`, `once`, `prependListener`, `prependOnceListener`, `rawListeners`, `removeAllListeners`, `removeListener`, `setMaxListeners` |
+| `Db` | `admin`, `collections`, `command`, `createCollection`, `createIndex`, `dropCollection`, `indexInformation`, `profilingLevel`, `removeUser`, `renameCollection`, `runCursorCommand`, `setProfilingLevel`, `watch` |
+| `Collection` | `count`, `createSearchIndex`, `createSearchIndexes`, `dropSearchIndex`, `indexExists`, `indexInformation`, `initializeOrderedBulkOp`, `initializeUnorderedBulkOp`, `isCapped`, `listSearchIndexes`, `options`, `updateSearchIndex`, `watch` |
+| `FindCursor` | `addCursorFlag`, `addQueryModifier`, `allowDiskUse`, `batchSize`, `bufferedCount`, `clone`, `collation`, `comment`, `count`, `explain`, `filter`, `map`, `max`, `maxAwaitTimeMS`, `maxTimeMS`, `min`, `project`, `readBufferedDocuments`, `returnKey`, `rewind`, `showRecordId`, `tryNext`, `withReadConcern`, `withReadPreference`; the EventEmitter methods `addListener`, `emit`, `eventNames`, `getMaxListeners`, `listenerCount`, `listeners`, `off`, `on`, `once`, `prependListener`, `prependOnceListener`, `rawListeners`, `removeAllListeners`, `removeListener`, `setMaxListeners` |
+| `AggregationCursor` | `addCursorFlag`, `addStage`, `batchSize`, `bufferedCount`, `clone`, `close`, `explain`, `forEach`, `geoNear`, `group`, `hasNext`, `limit`, `lookup`, `map`, `match`, `maxTimeMS`, `next`, `out`, `project`, `readBufferedDocuments`, `redact`, `rewind`, `skip`, `sort`, `stream`, `tryNext`, `unwind`, `withReadConcern`, `withReadPreference`; the EventEmitter methods `addListener`, `emit`, `eventNames`, `getMaxListeners`, `listenerCount`, `listeners`, `off`, `on`, `once`, `prependListener`, `prependOnceListener`, `rawListeners`, `removeAllListeners`, `removeListener`, `setMaxListeners` |
+
+### What to use instead
+
+Where there is a way that works on both targets:
+
+| Instead of | Use |
+|------------|-----|
+| `find().project(spec)` | `find(filter, { projection: spec })`. The driver has `.project()`; MangoDB's cursor does not, so the old examples that called it threw `.toArray is not a function` |
+| `initializeOrderedBulkOp()`, `initializeUnorderedBulkOp()` | `bulkWrite(ops, { ordered: true })`, `{ ordered: false }` |
+| `count()` | `countDocuments()` |
+| `watch()` | Poll with `find()`; there are no change streams |
+| `Db.createIndex`, `Db.dropCollection`, `Db.renameCollection`, `Db.collections()` | `collection.createIndex`, `collection.drop()`, `collection.rename()`, `db.listCollections().toArray()` |
+| `indexInformation()` | `collection.indexes()` or `listIndexes()` |
+| `await cursor` of an aggregation (`next`, `forEach`, `for await`) | `await aggregate(...).toArray()`. A `FindCursor` supports `next`, `hasNext`, `forEach`, `stream`, `close` and `for await`; an aggregation cursor has only `toArray` |
+
+### MangoDB-only
+
+Public methods MangoDB has and the driver's class does not. Do not call these in code that must run on real MongoDB: it fails there.
+
+| Class | Methods |
+|-------|---------|
+| `Collection` | `stats` |
+
+## Deviations
+
+Differences from MongoDB in behaviour, each checked on both targets (mongod 8.2.4 and MangoDB). Differences in options are under [Options](#options), in errors under [Errors](#errors), in names under [Database and collection names](#database-and-collection-names), in storage under [Architectural Differences](#architectural-differences).
+
+| Case | MongoDB | MangoDB |
+|------|---------|---------|
+| TTL index: `createIndex({ at: 1 }, { expireAfterSeconds: 1 })` | A background task deletes expired documents about once a minute (a document dated 100 s ago was gone at 70 s) | The option is accepted, validated and stored, and listed by `indexes()`. **Nothing ever deletes the document** (still there at 70 s). Delete expired rows yourself with `deleteMany({ at: { $lt: cutoff } })` |
+| `$where`, `$sampleRate`, `$alwaysTrue` as a top-level filter key, in `find` or in an aggregation `$match` | `$where` runs its function (`find`) or is refused with code 2, `$where is not allowed in this context` (`$match`); `$alwaysTrue` matches every document; `$sampleRate: 1` matches every document and `0` none | Match nothing, with no error (`$alwaysFalse` matches nothing on both) |
+| `collection.dropIndexes(...)` | The driver's method takes options only and always drops every index but `_id_`: `dropIndexes(['a_1'])` leaves only `_id_` | Takes `'*'` or an array of names and drops exactly those: `dropIndexes(['a_1'])` leaves the other indexes. To drop one index on both targets use `dropIndex(name)` |
+| `collection.stats()` | Not a method of the 6.x driver | Exists, and is the only extra method. See [MangoDB-only](#mangodb-only) |
+| `find().project(spec)` | Supported | No `project` on the cursor; use `find(filter, { projection })` |
+| `ObjectId`, `Binary` and the other BSON types | Exported by `mongodb` | Not exported by `@jkershaw/mangodb`; import from `bson` |
+| A second `$geoNear` stage | Code 40603 (`$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?`) | Not refused: the pipeline runs. A `$geoNear` after any other stage but an empty `$match` is refused with 40603 on both |
+| `createIndex` on a collection that does not exist yet | Creates the collection; `listCollections()` lists it | `listCollections()` does not list it |
+
 ## Architectural Differences
 
 These are fundamental differences from MongoDB's architecture:
@@ -398,7 +433,7 @@ These are fundamental differences from MongoDB's architecture:
 | Aspect | MongoDB | MangoDB |
 |--------|---------|---------|
 | Storage | BSON binary format | JSON text files |
-| Query execution | Index-optimized | Full collection scan |
+| Query execution | Cost-based planner | An index narrows equality and range lookups; otherwise a collection scan. See [Index Types](#index-types) |
 | Concurrency | Multi-process safe | One process per data directory; a second process loses updates silently. See [Concurrency Limitations](./EDGE-CASES.md#concurrency-limitations) |
 | Atomicity | Multi-document transactions | Single-document only |
 | Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts); sorted, indexed, `$text` and geo queries and every write load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
@@ -469,6 +504,23 @@ As with the driver:
 The typed classes (`DuplicateKeyError`, `IndexNotFoundError`, ...) still
 exist and work with `instanceof`, but their `name` is now `'MongoServerError'`.
 `BadHintError.code` is 2 (BadValue), as on the server.
+
+Codes and messages of the errors users meet most, identical on both targets (probed on mongod 8.2.4):
+
+| Error | Code | Message |
+|-------|------|---------|
+| Duplicate key | 11000 | `E11000 duplicate key error collection: <db>.<coll> index: _id_ dup key: { _id: 1 }` (no `codeName`) |
+| `dropIndex` of an index that does not exist | 27 `IndexNotFound` | `index not found with name [nope_1]` |
+| `dropIndex('_id_')` | 72 `InvalidOptions` | `cannot drop _id index` |
+| `$text` without a text index | 27 `IndexNotFound` | `text index required for $text query` |
+| `$near`, `$nearSphere` with no `2d` or `2dsphere` index | 291 | `error processing query: ns=<db>.<coll>Tree: GEONEAR  field=<field> maxdist=1.79769e+308 isNearSphere=0` then `Sort: {}`, `Proj: {}` on their own lines, then ` planner returned error :: caused by :: unable to find index for $geoNear query` |
+| `$geoNear` with no `2d` or `2dsphere` index | 27 | `$geoNear requires a 2d or 2dsphere index, but none were found` |
+| `$geoNear` after another stage (`$limit`, `$sort`, a non-empty `$match`, ...) | 40603 | `$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?` |
+| `$geoNear` inside `$facet` | 40600 | `$geoNear is not allowed to be used within a $facet stage` |
+| `$geoNear` without `near` | 5860400 | `$geoNear requires a 'near' argument` |
+| TTL option below 0, or on a compound key | 67 `CannotCreateIndex` | `... :: caused by :: TTL index 'expireAfterSeconds' option cannot be less than 0`; `TTL indexes are single-field indexes, compound indexes do not support TTL. Index spec: ...` |
+
+The position check comes before the index check: `[{ $match: { active: true } }, { $geoNear: ... }]` is 40603 with or without a geo index, and an empty `$match: {}` in front is optimized away, so that pipeline reports the missing index (27) instead. Both targets do the same.
 
 Known differences:
 

@@ -114,9 +114,9 @@ try {
 
 **Solution**: The `_id` index cannot be dropped. It's required for document identification.
 
-### "$near requires a 2d or 2dsphere index"
+### "unable to find index for $geoNear query" (code 291)
 
-**Cause**: Using `$near` or `$nearSphere` without a geospatial index.
+**Cause**: Using `$near` or `$nearSphere` without a geospatial index. The full text is `error processing query: ns=<db>.<coll>Tree: GEONEAR ...` followed by `planner returned error :: caused by :: unable to find index for $geoNear query`; match on `err.code === 291`. See [Error Code Compatibility](./EDGE-CASES.md#error-code-compatibility).
 
 **Solution**:
 ```typescript
@@ -326,21 +326,21 @@ This is correct and will be parsed back to ObjectId instances.
 1. Review [COMPATIBILITY.md](./COMPATIBILITY.md) for feature support.
 2. Check if the feature is a MongoDB-only feature (transactions, change streams, etc.).
 
-### $lookup returns empty results
+### "x is not a function" on a client, database, collection or cursor
 
-**Cause**: `$lookup` only supports basic form.
+**Cause**: MangoDB does not have every method of the driver's classes (`createCollection`, `startSession`, `find().project()`, `aggregate().next()`, ...). If your client is cast to `MongoClient`, the code compiles and throws only when it runs on MangoDB.
 
-**Not supported**:
-```javascript
-// Pipeline form - NOT supported
-{ $lookup: { from: 'coll', let: { x: '$a' }, pipeline: [...], as: 'results' } }
-```
+**Solution**: Look the method up under [API surface](./COMPATIBILITY.md#api-surface), which lists every missing method and what to use instead.
 
-**Supported**:
-```javascript
-// Basic form - supported
-{ $lookup: { from: 'coll', localField: 'a', foreignField: 'b', as: 'results' } }
-```
+### A TTL index does not delete documents
+
+**Cause**: `expireAfterSeconds` is accepted and stored but never enforced. See [Deviations](./COMPATIBILITY.md#deviations).
+
+**Solution**: Delete expired documents with `deleteMany`.
+
+### A filter with `$where`, `$sampleRate` or `$alwaysTrue` returns nothing
+
+**Cause**: As top-level filter keys these match nothing, with no error. See [Deviations](./COMPATIBILITY.md#deviations).
 
 ### Aggregation expression returns null
 

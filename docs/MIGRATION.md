@@ -30,22 +30,33 @@ const users = db.collection('users');
 
 ## Environment-Based Switching
 
-The recommended pattern uses an environment variable to switch implementations:
+The recommended pattern uses an environment variable to switch implementations. This is the one switching pattern in these docs; the other pages link here:
 
 ```typescript
 import { MongoClient } from 'mongodb';
 import { MangoClient } from '@jkershaw/mangodb';
 
-function createClient() {
+// Declared as the driver's type: MangoClient has the same methods for everything
+// listed in COMPATIBILITY.md, and the rest of the code sees one type.
+function createClient(): MongoClient {
   if (process.env.MONGODB_URI) {
     return new MongoClient(process.env.MONGODB_URI);
   }
-  return new MangoClient(process.env.DATA_DIR || './data');
+  return new MangoClient(process.env.DATA_DIR || './data') as unknown as MongoClient;
 }
 
 const client = createClient();
 await client.connect();
 ```
+
+**Why the cast.** The two classes are not the same type. A conditional such as `cond ? new MongoClient(uri) : new MangoClient(dir)` has the type `MongoClient | MangoClient`, and under `strict` TypeScript refuses to call anything generic on it:
+
+```
+error TS2349: This expression is not callable.
+  Each member of the union type '(<TSchema extends Document = Document>(name: string, options?: CollectionOptions | undefined) => Collection<TSchema>) | (<T extends Document = Document>(name: string) => MangoCollection<...>)' has signatures, but none of those signatures are compatible with each other.
+```
+
+`client.db('x').collection('y')` is that call. Casting to the driver's `MongoClient` fixes it. The cast also means the compiler checks your code against the driver, not against MangoDB, so a method MangoDB lacks compiles and then throws `TypeError` (not a function) when you run on MangoDB. Those methods are listed under [API surface](./COMPATIBILITY.md#api-surface) (for example `createCollection`, `startSession` and `find().project()`); running your tests on both targets is what catches them. The project's own test harness casts the same way (`test/test-harness.ts`).
 
 ### Environment Files
 
@@ -68,21 +79,18 @@ DATA_DIR=./test-data
 
 ## TypeScript Types
 
-Both clients expose compatible interfaces. For type safety across both:
+Both clients have the same methods for what [COMPATIBILITY.md](./COMPATIBILITY.md) lists as supported, but they are different classes. Type your code against the driver's, and get the client from `createClient()` above:
 
 ```typescript
-import type { MongoClient, Db, Collection, Document } from 'mongodb';
-import { MangoClient } from '@jkershaw/mangodb';
+import type { MongoClient, Document } from 'mongodb';
 
-// The MangoClient interface matches MongoClient for common operations
-type AppClient = MongoClient | MangoClient;
-
-async function getUsers(client: AppClient): Promise<Document[]> {
-  const db = client.db('myapp');
-  const users = db.collection('users');
+async function getUsers(client: MongoClient): Promise<Document[]> {
+  const users = client.db('myapp').collection('users');
   return users.find({}).toArray();
 }
 ```
+
+Do not write `type AppClient = MongoClient | MangoClient`: it fails with TS2349 on the first `collection()` call, as above.
 
 ## Factory Pattern
 
@@ -99,11 +107,11 @@ interface DatabaseConfig {
 }
 
 class DatabaseFactory {
-  static create(config: DatabaseConfig) {
+  static create(config: DatabaseConfig): MongoClient {
     if (config.type === 'mongodb' && config.uri) {
       return new MongoClient(config.uri);
     }
-    return new MangoClient(config.dataDir || './data');
+    return new MangoClient(config.dataDir || './data') as unknown as MongoClient;
   }
 }
 
@@ -128,9 +136,11 @@ import { MangoClient } from '@jkershaw/mangodb';
 
 const app = express();
 
-const client = process.env.MONGODB_URI
-  ? new MongoClient(process.env.MONGODB_URI)
-  : new MangoClient('./data');
+const client = (
+  process.env.MONGODB_URI
+    ? new MongoClient(process.env.MONGODB_URI)
+    : new MangoClient('./data')
+) as unknown as MongoClient; // see "Environment-Based Switching"
 
 app.locals.db = null;
 
@@ -158,9 +168,11 @@ import { MangoClient } from '@jkershaw/mangodb';
 
 const fastify = Fastify();
 
-const client = process.env.MONGODB_URI
-  ? new MongoClient(process.env.MONGODB_URI)
-  : new MangoClient('./data');
+const client = (
+  process.env.MONGODB_URI
+    ? new MongoClient(process.env.MONGODB_URI)
+    : new MangoClient('./data')
+) as unknown as MongoClient; // see "Environment-Based Switching"
 
 fastify.decorate('db', null);
 
