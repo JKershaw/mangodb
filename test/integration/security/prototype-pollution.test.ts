@@ -270,6 +270,59 @@ describe(`Prototype pollution (${getTestModeName()})`, () => {
         assertOwn(await col.findOne({ _id: id }), key, 1);
       });
 
+      it(`updateOne pipeline $set on '${key}'`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        await col.updateOne({ _id: id }, [{ $set: keyed(key, 1) }]);
+        assertOwn(await col.findOne({ _id: id }), key, 1);
+      });
+
+      it(`updateMany pipeline $set of a dotted path through '${key}'`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        await col.updateMany({ _id: id }, [{ $set: { [`sub.${key}`]: 1 } }]);
+        assertPristine();
+        const sub = ownAt(await col.findOne({ _id: id }), 'sub');
+        assertOwn(sub, key, 1);
+      });
+
+      it(`updateOne pipeline $unset of '${key}' removes only the own field`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne(seeded(id, key, 1));
+        await col.updateOne({ _id: id }, [{ $unset: key }]);
+        const doc = await col.findOne({ _id: id });
+        assertPristine();
+        assert.strictEqual(ownAt(doc, key), MISSING);
+        assert.strictEqual((doc as Document).other, 2);
+      });
+
+      it(`updateOne pipeline filter-seeded upsert on '${key}'`, async () => {
+        const { col, id } = fresh();
+        await col.updateOne({ _id: id, ...keyed(key, 1) }, [{ $set: { q: 1 } }], { upsert: true });
+        const doc = await col.findOne({ _id: id });
+        assertOwn(doc, key, 1);
+        assert.strictEqual((doc as Document).q, 1);
+      });
+
+      it(`findOneAndUpdate pipeline $set on '${key}' (returned and stored)`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const after = await col.findOneAndUpdate({ _id: id }, [{ $set: keyed(key, 1) }], {
+          returnDocument: 'after',
+        });
+        assertOwn(after, key, 1);
+        assertOwn(await col.findOne({ _id: id }), key, 1);
+      });
+
+      it(`bulkWrite updateOne pipeline on '${key}'`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        await col.bulkWrite([
+          { updateOne: { filter: { _id: id }, update: [{ $set: keyed(key, 1) }] } },
+        ]);
+        assertOwn(await col.findOne({ _id: id }), key, 1);
+      });
+
       it(`$unset on '${key}' removes only the own field`, async () => {
         const { col, id } = fresh();
         await col.insertOne(seeded(id, key, 1));
@@ -288,6 +341,18 @@ describe(`Prototype pollution (${getTestModeName()})`, () => {
         const hostile = key.replace(/x$/, 'hasOwnProperty');
         await col.updateOne({ _id: id }, { $unset: keyed(hostile, '') });
         assertPristine();
+      });
+    }
+  });
+
+  describe('pipeline update literal documents', () => {
+    // A literal field name is not a path: only the flat keys are valid names in $replaceWith.
+    for (const key of FLAT_KEYS) {
+      it(`updateOne pipeline $replaceWith with '${key}' as a field`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        await col.updateOne({ _id: id }, [{ $replaceWith: keyed(key, 1) }]);
+        assertOwn(await col.findOne({ _id: id }), key, 1);
       });
     }
   });

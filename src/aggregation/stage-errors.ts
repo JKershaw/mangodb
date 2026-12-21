@@ -59,7 +59,8 @@ export function finalError<T extends Error>(err: T): T {
   return err;
 }
 
-function isFinal(err: unknown): boolean {
+/** Whether an error already carries the server's final message (see `finalError`). */
+export function isFinal(err: unknown): boolean {
   return (err as Record<symbol, unknown> | null)?.[FINAL] === true;
 }
 

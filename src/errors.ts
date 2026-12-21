@@ -176,15 +176,26 @@ export class MongoBulkWriteError extends MongoServerError {
   writeErrors: BulkWriteErrorEntry[];
   result: BulkWriteResult;
 
-  constructor(writeErrors: BulkWriteErrorEntry[], result: BulkWriteResult) {
-    const first = writeErrors[0];
-    super(first.errmsg, first.code);
-    delete (this as { codeName?: string }).codeName;
+  /**
+   * `commandError`: the whole command failed (a pipeline update the server cannot
+   * parse), which the driver reports as a bulk error with no write errors and the
+   * command's own code and `codeName`.
+   */
+  constructor(
+    writeErrors: BulkWriteErrorEntry[],
+    result: BulkWriteResult,
+    commandError?: MongoServerError
+  ) {
+    const first = commandError ?? writeErrors[0];
+    const message = commandError ? commandError.message : writeErrors[0].errmsg;
+    super(message, first.code, commandError?.codeName);
+    if (!commandError) delete (this as { codeName?: string }).codeName;
     this.writeErrors = writeErrors;
     this.result = result;
     (this as { errorResponse: unknown }).errorResponse = {
-      message: first.errmsg,
+      message,
       code: first.code,
+      ...(commandError ? { codeName: commandError.codeName } : {}),
       writeErrors,
     };
   }
