@@ -169,14 +169,14 @@ export interface BulkWriteOperation {
   insertOne?: { document: Document };
   updateOne?: {
     filter: Document;
-    update: Document;
+    update: Document | Document[];
     upsert?: boolean;
     arrayFilters?: Record<string, unknown>[];
     hint?: string | Record<string, unknown>;
   };
   updateMany?: {
     filter: Document;
-    update: Document;
+    update: Document | Document[];
     upsert?: boolean;
     arrayFilters?: Record<string, unknown>[];
     hint?: string | Record<string, unknown>;
@@ -208,8 +208,16 @@ export interface TestCollection<T extends Document = Document> {
   find(filter?: Partial<T>, options?: FindOptions): TestCursor<T>;
   deleteOne(filter: Partial<T>): Promise<{ acknowledged: boolean; deletedCount: number }>;
   deleteMany(filter: Partial<T>): Promise<{ acknowledged: boolean; deletedCount: number }>;
-  updateOne(filter: Partial<T>, update: Document, options?: UpdateOptions): Promise<UpdateResult>;
-  updateMany(filter: Partial<T>, update: Document, options?: UpdateOptions): Promise<UpdateResult>;
+  updateOne(
+    filter: Partial<T>,
+    update: Document | Document[],
+    options?: UpdateOptions
+  ): Promise<UpdateResult>;
+  updateMany(
+    filter: Partial<T>,
+    update: Document | Document[],
+    options?: UpdateOptions
+  ): Promise<UpdateResult>;
   replaceOne(
     filter: Partial<T>,
     replacement: T,
@@ -241,7 +249,7 @@ export interface TestCollection<T extends Document = Document> {
   ): Promise<T | null>;
   findOneAndUpdate(
     filter: Partial<T>,
-    update: Document,
+    update: Document | Document[],
     options?: FindOneAndUpdateOptions
   ): Promise<T | null>;
   bulkWrite(

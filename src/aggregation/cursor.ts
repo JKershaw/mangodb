@@ -32,6 +32,7 @@ import {
   parseNearQuery,
   GeoNearIndexRequiredError,
 } from '../geo/index.ts';
+import type { Timestamp } from 'bson';
 import { MongoServerError } from '../errors.ts';
 import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
 import { operators } from './operators/index.ts';
@@ -170,6 +171,29 @@ function withFieldPath(doc: Document, path: string, value: unknown): Document {
 /**
  * AggregationCursor represents a cursor over aggregation pipeline results.
  */
+/**
+ * The first check the server makes of a pipeline, shared by `aggregate` and
+ * pipeline-style updates: each stage is an object with exactly one field, and
+ * that field names a stage. Returns the stage names.
+ */
+export function checkStageShapes(pipeline: readonly unknown[]): string[] {
+  const names: string[] = [];
+  for (const stage of pipeline) {
+    const keys = isPlainObject(stage) ? Object.keys(stage) : [];
+    if (keys.length !== 1) {
+      throw stageError(
+        'A pipeline stage specification object must contain exactly one field.',
+        40323
+      );
+    }
+    if (!KNOWN_STAGES.has(keys[0])) {
+      throw stageError(`Unrecognized pipeline stage name: '${keys[0]}'`, 40324);
+    }
+    names.push(keys[0]);
+  }
+  return names;
+}
+
 export class AggregationCursor<T extends Document = Document> {
   private readonly source: () => Promise<T[]>;
   private readonly pipeline: PipelineStage[];
@@ -177,17 +201,23 @@ export class AggregationCursor<T extends Document = Document> {
   /** True for $lookup/$unionWith/$facet sub-pipelines. */
   private readonly subPipeline: boolean;
   private pipelineNow?: Date;
+  /** `$$CLUSTER_TIME`: given by an update, absent (an error to read) in an aggregate. */
+  private readonly clusterTime?: Timestamp;
+  /** An update prints the whole input document in a `$replaceRoot` error; an aggregate prints what the expression reads. */
+  private readonly wholeDocumentInErrors: boolean;
 
   constructor(
     source: () => Promise<T[]>,
     pipeline: PipelineStage[],
     dbContext?: AggregationDbContext,
-    options?: { subPipeline?: boolean }
+    options?: { subPipeline?: boolean; clusterTime?: Timestamp; wholeDocumentInErrors?: boolean }
   ) {
     this.source = source;
     this.pipeline = pipeline;
     this.dbContext = dbContext;
     this.subPipeline = options?.subPipeline ?? false;
+    this.clusterTime = options?.clusterTime;
+    this.wholeDocumentInErrors = options?.wholeDocumentInErrors ?? false;
   }
 
   /** The aggregate command's namespace, for run-time error messages. */
@@ -260,20 +290,7 @@ export class AggregationCursor<T extends Document = Document> {
    */
   private validatePipeline(): void {
     const last = this.pipeline.length - 1;
-    const names: string[] = [];
-    for (const stage of this.pipeline) {
-      const keys = isPlainObject(stage) ? Object.keys(stage) : [];
-      if (keys.length !== 1) {
-        throw stageError(
-          'A pipeline stage specification object must contain exactly one field.',
-          40323
-        );
-      }
-      if (!KNOWN_STAGES.has(keys[0])) {
-        throw stageError(`Unrecognized pipeline stage name: '${keys[0]}'`, 40324);
-      }
-      names.push(keys[0]);
-    }
+    const names = checkStageShapes(this.pipeline);
 
     const namespace = this.namespace;
     if (!this.subPipeline && namespace !== undefined && names.length > 0) {
@@ -315,7 +332,7 @@ export class AggregationCursor<T extends Document = Document> {
    * Uses shared $$NOW date for consistency across pipeline.
    */
   private getSystemVars(doc: Document): ReturnType<typeof createSystemVars> {
-    return createSystemVars(doc, this.pipelineNow);
+    return createSystemVars(doc, this.pipelineNow, this.clusterTime);
   }
 
   async toArray(): Promise<Document[]> {
@@ -631,7 +648,7 @@ export class AggregationCursor<T extends Document = Document> {
   private execDocuments(spec: unknown): Document[] {
     // Evaluate expression to get array of documents
     // Use empty doc and system vars since there's no input document
-    const systemVars = createSystemVars({}, this.pipelineNow);
+    const systemVars = createSystemVars({}, this.pipelineNow, this.clusterTime);
     const result = evaluateExpression(spec, {}, systemVars);
 
     if (!Array.isArray(result)) {
@@ -2461,7 +2478,7 @@ export class AggregationCursor<T extends Document = Document> {
 
       if (!isPlainObject(newRoot)) {
         throw this.executorError(
-          `${label}  must evaluate to an object, but resulting value was: ${formatValue(newRoot)}. Type of resulting value: '${typeName(newRoot)}'. Input document: ${dependencyDocument(newRootExpr, doc)}`,
+          `${label}  must evaluate to an object, but resulting value was: ${formatValue(newRoot)}. Type of resulting value: '${typeName(newRoot)}'. Input document: ${this.wholeDocumentInErrors ? formatValue(doc) : dependencyDocument(newRootExpr, doc)}`,
           40228
         );
       }
