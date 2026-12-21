@@ -3,15 +3,10 @@
  */
 import { MongoServerError, UnsafeRegexError } from '../errors.ts';
 import { getBSONTypeName } from './helpers.ts';
-import { setOwn } from '../document-utils.ts';
-import { isLeafValue, isObjectIdLike } from '../bson-types.ts';
+import { isPlainObject, setOwn } from '../document-utils.ts';
+import { isObjectIdLike } from '../bson-types.ts';
 
-/** A document-like object (not an array, Date or ObjectId). */
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === 'object' && value !== null && !Array.isArray(value) && !isLeafValue(value)
-  );
-}
+export { isPlainObject };
 
 /**
  * Render a value the way the server's BSONObj/BSONElement toString does, as

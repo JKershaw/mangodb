@@ -45,8 +45,6 @@ interface Ctx {
   c: TestCollection;
   otherName: string;
   x: (n: number) => unknown;
-  client: TestClient;
-  dbName: string;
 }
 
 const FILTER_OPS: [string, (x: unknown) => Record<string, unknown>][] = [
@@ -389,7 +387,7 @@ describe(`foreign bson copy against own copy (${getTestModeName()})`, () => {
     if (index === 'asc') await c.createIndex({ v: 1 });
     if (index === 'hashed') await c.createIndex({ v: 'hashed' });
     if (index === 'unique') await c.createIndex({ v: 1, k: 1 }, { unique: true });
-    return { c, otherName, x, client, dbName };
+    return { c, otherName, x };
   }
 
   const variants: ['field' | 'id', string | null][] = [

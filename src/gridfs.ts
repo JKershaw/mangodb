@@ -21,7 +21,8 @@ import { ObjectId } from 'bson';
 import type { MangoCollection } from './collection.ts';
 import type { MangoCursor } from './cursor.ts';
 import type { MangoDb } from './db.ts';
-import { isObjectIdLike, transformValue } from './document-utils.ts';
+import { transformValue } from './document-utils.ts';
+import { isObjectIdLike } from './bson-types.ts';
 import {
   DuplicateKeyError,
   MongoAPIError,

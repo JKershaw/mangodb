@@ -6,7 +6,7 @@
  */
 
 import type { Filter, IndexInfo, Document } from './types.ts';
-import { isObjectIdLike } from './document-utils.ts';
+import { isObjectIdLike } from './bson-types.ts';
 
 /**
  * Bounds for a range query on a single field.

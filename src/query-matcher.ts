@@ -2,6 +2,7 @@
  * Query matching logic for MongoDB-compatible filters.
  */
 import {
+  isBinaryValue,
   isBSONRegExpLike,
   isDecimal128Like,
   isDoubleLike,
@@ -13,13 +14,7 @@ import {
   isTimestampLike,
 } from './bson-types.ts';
 import type { Document, Filter, QueryOperators } from './types.ts';
-import {
-  getValuesByPath,
-  getValueByPath,
-  compareValues,
-  valuesEqual,
-  isBinaryValue,
-} from './document-utils.ts';
+import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
