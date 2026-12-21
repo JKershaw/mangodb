@@ -5,7 +5,6 @@ import { ObjectId } from 'bson';
 import { isObjectIdLike } from '../../bson-types.ts';
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
-import { getValueByPath } from '../../utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 
@@ -259,15 +258,8 @@ export function evalType(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string {
-  // Special handling for $type - detect "missing" before evaluating
-  if (typeof args === 'string' && args.startsWith('$') && !args.startsWith('$$')) {
-    const fieldPath = args.slice(1);
-    const value = getValueByPath(doc, fieldPath);
-    if (value === undefined) {
-      return 'missing';
-    }
-  }
-
+  // A missing field evaluates to undefined (an empty array is a value, `[]`), so the one
+  // evaluation tells "missing" from "array" and there is no second lookup (MAN-76).
   const value = evaluate(args, doc, vars);
 
   if (value === undefined) {

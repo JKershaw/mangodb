@@ -146,7 +146,8 @@ class PushAccumulator implements Accumulator {
 
   accumulate(doc: Document): void {
     const value = evaluateExpression(this.expr, doc);
-    this.values.push(value);
+    // A missing field adds nothing, as on the server; [] and null are values and are pushed.
+    if (value !== undefined) this.values.push(value);
   }
 
   getResult(): unknown[] {
@@ -164,6 +165,7 @@ class AddToSetAccumulator implements Accumulator {
 
   accumulate(doc: Document): void {
     const value = evaluateExpression(this.expr, doc);
+    if (value === undefined) return; // a missing field adds nothing
     if (!this.values.some((v) => valuesEqual(v, value))) {
       this.values.push(value);
     }
