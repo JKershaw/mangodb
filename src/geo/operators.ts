@@ -238,7 +238,11 @@ function invalidNearError(spec: unknown): MongoServerError {
       return new MongoServerError(invalidNearPointMessage(spec), 2);
     }
     if (Array.isArray(obj.$geometry)) {
-      return new MongoServerError('invalid argument in geo near query: 0', 2);
+      // A bare legacy point (`$near: ['a', 'b']`) arrives wrapped as `{ $geometry: [...] }`, so
+      // this is the bare-point message. A point the user wrapped in `$geometry` themselves gets a
+      // longer text on the server ('invalid point in geo near query $geometry argument: ...'),
+      // which is not reproduced.
+      return new MongoServerError(invalidNearPointMessage(obj.$geometry), 2);
     }
   }
   return new MongoServerError('$geometry is required for geo near query', 2);
