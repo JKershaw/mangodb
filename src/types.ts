@@ -207,10 +207,10 @@ export interface UpdateOptions {
 }
 
 /**
- * Options for find operations (find and findOne).
+ * Options for find operations (find and findOne; findOne is find limited to one document).
  * @property projection - Specifies which fields to include or exclude in the returned documents
- * @property sort - Specifies the sort order for matching documents (findOne only)
- * @property skip - Number of documents to skip before returning the first match (findOne only)
+ * @property sort - Specifies the sort order for matching documents
+ * @property skip - Number of documents to skip before the first returned match (negative is an error, code 2)
  */
 export interface FindOptions {
   projection?: ProjectionSpec;

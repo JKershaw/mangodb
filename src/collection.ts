@@ -155,8 +155,21 @@ function bulkOpDocument(op: object): unknown {
   const [kind, spec] = Object.entries(op)[0] ?? [];
   if (kind === 'insertOne') return (spec as { document: unknown }).document;
   if (kind === 'updateOne' || kind === 'updateMany') {
-    const s = spec as { filter: unknown; update: unknown; upsert?: boolean };
-    return { q: s.filter, u: s.update, multi: kind === 'updateMany', upsert: !!s.upsert };
+    const s = spec as {
+      filter: unknown;
+      update: unknown;
+      upsert?: boolean;
+      hint?: unknown;
+      arrayFilters?: unknown;
+    };
+    return {
+      q: s.filter,
+      u: s.update,
+      multi: kind === 'updateMany',
+      upsert: !!s.upsert,
+      ...(s.hint !== undefined ? { hint: s.hint } : {}),
+      ...(s.arrayFilters !== undefined ? { arrayFilters: s.arrayFilters } : {}),
+    };
   }
   if (kind === 'replaceOne') {
     const s = spec as { filter: unknown; replacement: unknown; upsert?: boolean };
