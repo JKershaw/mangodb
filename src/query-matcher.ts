@@ -15,6 +15,9 @@ import {
   isTimestampLike,
   compare,
   typeRank,
+  MAX_KEY_RANK,
+  MIN_KEY_RANK,
+  REGEX_RANK,
 } from './bson-types.ts';
 import type { Document, Filter, QueryOperators } from './types.ts';
 import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
@@ -315,7 +318,7 @@ export function isOperatorObject(value: unknown): value is QueryOperators {
 
 /** A RegExp filter value against one document value: a pattern for a string, equal to a regex. */
 function regexMatchesValue(value: unknown, filter: RegExp, regexIsValue: boolean): boolean {
-  if (typeRank(value) === 12) return valuesEqual(value, filter);
+  if (typeRank(value) === REGEX_RANK) return valuesEqual(value, filter);
   return !regexIsValue && typeof value === 'string' && filter.test(value);
 }
 
@@ -445,7 +448,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
 function compareRange(docValue: unknown, opValue: unknown): number {
   // MinKey and MaxKey are not bracketed: `$lt: MaxKey` matches every other type
   const opRank = typeRank(opValue);
-  if (opRank === 1 || opRank === 13) return compare(docValue, opValue);
+  if (opRank === MIN_KEY_RANK || opRank === MAX_KEY_RANK) return compare(docValue, opValue);
   // NaN is comparable only with NaN here, though it has a place in the order (below every number)
   const docNaN = isNaNValue(docValue);
   const opNaN = isNaNValue(opValue);

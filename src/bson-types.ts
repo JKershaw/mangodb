@@ -172,12 +172,24 @@ export function binaryParts(value: Binary | Uint8Array): { bytes: Uint8Array; su
 // https://www.mongodb.com/docs/manual/reference/bson-type-comparison-order/
 // ---------------------------------------------------------------------------------------
 
+/** MinKey, below everything. */
+export const MIN_KEY_RANK = 1;
 /** Rank of null and a missing value, which share one place in the order. */
 export const NULL_RANK = 2;
 /** Rank of the numbers: JS numbers, Int32, Double, Long and Decimal128 are one bracket. */
-export const NUMBER_RANK = 3;
-export const OBJECT_RANK = 5;
+const NUMBER_RANK = 3;
+const STRING_RANK = 4;
+const OBJECT_RANK = 5;
 export const ARRAY_RANK = 6;
+const BINARY_RANK = 7;
+const OBJECT_ID_RANK = 8;
+const BOOLEAN_RANK = 9;
+const DATE_RANK = 10;
+const TIMESTAMP_RANK = 11;
+/** A regex: a native RegExp or a BSONRegExp. */
+export const REGEX_RANK = 12;
+/** MaxKey, above everything. */
+export const MAX_KEY_RANK = 13;
 
 /**
  * A value's place in the BSON type order: MinKey 1, null 2, numbers 3, string 4, object 5,
@@ -191,37 +203,37 @@ export function typeRank(value: unknown): number {
     case 'bigint':
       return NUMBER_RANK;
     case 'string':
-      return 4;
+      return STRING_RANK;
     case 'boolean':
-      return 9;
+      return BOOLEAN_RANK;
     case 'object':
       break;
     default:
-      return 13;
+      return MAX_KEY_RANK;
   }
   if (Array.isArray(value)) return ARRAY_RANK;
-  if (value instanceof Date) return 10;
-  if (value instanceof RegExp) return 12;
-  if (value instanceof Uint8Array) return 7;
+  if (value instanceof Date) return DATE_RANK;
+  if (value instanceof RegExp) return REGEX_RANK;
+  if (value instanceof Uint8Array) return BINARY_RANK;
   switch (bsonTag(value)) {
     case 'ObjectId':
     case 'ObjectID':
-      return 8;
+      return OBJECT_ID_RANK;
     case 'Binary':
-      return 7;
+      return BINARY_RANK;
     case 'Decimal128':
     case 'Long':
     case 'Int32':
     case 'Double':
       return NUMBER_RANK;
     case 'Timestamp':
-      return 11;
+      return TIMESTAMP_RANK;
     case 'BSONRegExp':
-      return 12;
+      return REGEX_RANK;
     case 'MinKey':
-      return 1;
+      return MIN_KEY_RANK;
     case 'MaxKey':
-      return 13;
+      return MAX_KEY_RANK;
     default:
       return OBJECT_RANK; // an embedded document
   }
@@ -398,31 +410,31 @@ export function compare(a: unknown, b: unknown): number {
   switch (ra) {
     case NUMBER_RANK:
       return compareNumbers(a, b);
-    case 4:
+    case STRING_RANK:
       return compareStrings(a as string, b as string);
     case OBJECT_RANK:
       return compareDocuments(a as object, b as object);
     case ARRAY_RANK:
       return compareArrays(a as unknown[], b as unknown[]);
-    case 7:
+    case BINARY_RANK:
       return compareBinary(a as Binary | Uint8Array, b as Binary | Uint8Array);
-    case 8:
+    case OBJECT_ID_RANK:
       return compareStrings((a as ObjectId).toHexString(), (b as ObjectId).toHexString());
-    case 9:
+    case BOOLEAN_RANK:
       return a === b ? 0 : a ? 1 : -1;
-    case 10: {
+    case DATE_RANK: {
       // An invalid Date is before every Date, as the index has always put it
       const ta = (a as Date).getTime();
       const tb = (b as Date).getTime();
       if (ta !== ta || tb !== tb) return ta !== ta ? (tb !== tb ? 0 : -1) : 1;
       return ta < tb ? -1 : ta > tb ? 1 : 0;
     }
-    case 11: {
+    case TIMESTAMP_RANK: {
       const ta = a as Timestamp;
       const tb = b as Timestamp;
       return ta.t !== tb.t ? (ta.t < tb.t ? -1 : 1) : sign(ta.i - tb.i);
     }
-    case 12: {
+    case REGEX_RANK: {
       const [pa, oa] = regexParts(a);
       const [pb, ob] = regexParts(b);
       return compareStrings(pa, pb) || compareStrings(oa, ob);
@@ -431,11 +443,6 @@ export function compare(a: unknown, b: unknown): number {
       // null/undefined, MinKey, MaxKey: one value per rank
       return 0;
   }
-}
-
-/** Whether a value is a number of any class (JS number, Int32, Double, Long, Decimal128). */
-export function isNumberValue(value: unknown): boolean {
-  return typeRank(value) === NUMBER_RANK;
 }
 
 /** Whether a value is NaN, as a JS number or a Decimal128 (the Int32/Double/Long cannot be). */
