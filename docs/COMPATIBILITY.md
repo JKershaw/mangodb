@@ -295,7 +295,7 @@ These are fundamental differences from MongoDB's architecture:
 |--------|---------|---------|
 | Storage | BSON binary format | JSON text files |
 | Query execution | Index-optimized | Full collection scan |
-| Concurrency | Multi-process safe | Single process only |
+| Concurrency | Multi-process safe | One process per data directory; a second process loses updates silently. See [Concurrency Limitations](./EDGE-CASES.md#concurrency-limitations) |
 | Atomicity | Multi-document transactions | Single-document only |
 | Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts); sorted, indexed, `$text` and geo queries and every write load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
 | Authentication | Built-in auth | Filesystem permissions |
@@ -469,6 +469,6 @@ These features don't apply to file-based storage:
 **Not recommended:**
 - Production deployments
 - Large datasets
-- Multi-process access
+- More than one process on one data directory (a second process loses updates silently)
 - High-throughput workloads
 - Applications requiring transactions

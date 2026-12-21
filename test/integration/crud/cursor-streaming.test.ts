@@ -201,7 +201,7 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
       const live = collection.find({});
       assert.strictEqual((await live.next())?.n, 1);
 
-      // These would hang forever if the open cursor held the collection's mutex.
+      // These would hang forever if the open cursor held the collection's write lock.
       await collection.insertOne({ n: 99, even: false });
       await collection.deleteMany({ n: { $lte: 3 } });
       assert.strictEqual(await collection.countDocuments({}), 3);
