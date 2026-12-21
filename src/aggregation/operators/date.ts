@@ -10,6 +10,7 @@ import {
   addDateStep,
   dateDiff,
   isoWeekOfYear,
+  isoWeekYearOf,
   isValidTimeUnit,
   parseDayOfWeek,
   weekOfYear,
@@ -148,21 +149,6 @@ function formatDate(date: Date, format: string): string {
   const startOfYear = Date.UTC(date.getUTCFullYear(), 0, 1);
   const dayOfYear = Math.floor((date.getTime() - startOfYear) / (24 * 60 * 60 * 1000)) + 1;
 
-  const startOfYearDate = new Date(startOfYear);
-  const startDayOfWeek = startOfYearDate.getUTCDay();
-  const daysSinceStart = dayOfYear - 1;
-  const weekOfYear = Math.floor((daysSinceStart + startDayOfWeek) / 7);
-
-  const jan4 = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-  const daysSinceISOWeek1 = Math.floor(
-    (date.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-  );
-  let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-  if (isoWeek < 1) isoWeek = 52;
-  if (isoWeek > 52) isoWeek = 1;
-
   const isoDayOfWeek = date.getUTCDay() === 0 ? 7 : date.getUTCDay();
 
   return format
@@ -176,8 +162,8 @@ function formatDate(date: Date, format: string): string {
     .replace(/%j/g, pad3(dayOfYear))
     .replace(/%w/g, (date.getUTCDay() + 1).toString())
     .replace(/%u/g, isoDayOfWeek.toString())
-    .replace(/%U/g, pad2(weekOfYear))
-    .replace(/%V/g, pad2(isoWeek));
+    .replace(/%U/g, pad2(weekOfYear(date)))
+    .replace(/%V/g, pad2(isoWeekOfYear(date)));
 }
 
 /** Format specifiers $dateToString accepts. */
@@ -311,26 +297,7 @@ export function evalIsoWeekYear(
   const value = extractDateValue(args, doc, vars, '$isoWeekYear', evaluate);
   if (value === null) return null;
 
-  const jan4 = new Date(Date.UTC(value.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-
-  if (value.getTime() < startOfISOWeek1.getTime()) {
-    return value.getUTCFullYear() - 1;
-  }
-
-  // Check if we're in the last week of the year
-  const nextJan4 = new Date(Date.UTC(value.getUTCFullYear() + 1, 0, 4));
-  const nextJan4DayOfWeek = nextJan4.getUTCDay() || 7;
-  const startOfNextISOWeek1 = new Date(
-    nextJan4.getTime() - (nextJan4DayOfWeek - 1) * 24 * 60 * 60 * 1000
-  );
-
-  if (value.getTime() >= startOfNextISOWeek1.getTime()) {
-    return value.getUTCFullYear() + 1;
-  }
-
-  return value.getUTCFullYear();
+  return isoWeekYearOf(value);
 }
 
 /**
@@ -622,24 +589,8 @@ export function evalDateToParts(
     const day = dateValue.getUTCDay();
     const isoDayOfWeek = day === 0 ? 7 : day;
 
-    // Calculate ISO week
-    const jan4 = new Date(Date.UTC(dateValue.getUTCFullYear(), 0, 4));
-    const jan4DayOfWeek = jan4.getUTCDay() || 7;
-    const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-    const daysSinceISOWeek1 = Math.floor(
-      (dateValue.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-    );
-    let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-    let isoWeekYear = dateValue.getUTCFullYear();
-
-    if (isoWeek < 1) {
-      isoWeek = 52;
-      isoWeekYear -= 1;
-    }
-    if (isoWeek > 52) {
-      isoWeek = 1;
-      isoWeekYear += 1;
-    }
+    const isoWeek = isoWeekOfYear(dateValue);
+    const isoWeekYear = isoWeekYearOf(dateValue);
 
     return {
       isoWeekYear,
