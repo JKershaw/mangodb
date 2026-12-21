@@ -505,12 +505,13 @@ The typed classes (`DuplicateKeyError`, `IndexNotFoundError`, ...) still
 exist and work with `instanceof`, but their `name` is now `'MongoServerError'`.
 `BadHintError.code` is 2 (BadValue), as on the server.
 
-Codes and messages of the errors users meet most, identical on both targets (probed on mongod 8.2.4):
+MangoDB tracks MongoDB 8.3. `dropIndex` and `dropIndexes` of an index that does not exist (by name or by key) do nothing, as on 8.3; servers before 8.3 throw 27 `IndexNotFound` there, and MangoDB does not. `dropIndex` on a collection that does not exist is still 26 `NamespaceNotFound`.
+
+Codes and messages of the errors users meet most, identical on both targets (probed on mongod 8.2.4; the dual-target suite passes on 8.3):
 
 | Error | Code | Message |
 |-------|------|---------|
 | Duplicate key | 11000 | `E11000 duplicate key error collection: <db>.<coll> index: _id_ dup key: { _id: 1 }` (no `codeName`) |
-| `dropIndex` of an index that does not exist | 27 `IndexNotFound` | `index not found with name [nope_1]` |
 | `dropIndex('_id_')` | 72 `InvalidOptions` | `cannot drop _id index` |
 | `$text` without a text index | 27 `IndexNotFound` | `text index required for $text query` |
 | `$near`, `$nearSphere` with no `2d` or `2dsphere` index | 291 | `error processing query: ns=<db>.<coll>Tree: GEONEAR  field=<field> maxdist=1.79769e+308 isNearSphere=0` then `Sort: {}`, `Proj: {}` on their own lines, then ` planner returned error :: caused by :: unable to find index for $geoNear query` |

@@ -1,0 +1,140 @@
+# Changelog
+
+All notable changes to `@jkershaw/mangodb` are listed here, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
+[Semantic Versioning](https://semver.org/); while the version is 0.x, a minor release may
+contain breaking changes, and they are marked **Breaking**.
+
+Earlier history (0.1.0 and 0.1.1) is in git and on npm. Ticket ids (MAN-n) are the project's
+tracker; `docs/COMPATIBILITY.md` is the register of what MangoDB does and does not match.
+
+## [Unreleased]
+
+Everything merged after the 0.2.0 tag (`v0.2.0`, `7ac19e0`). The release that carries it is
+named when it is cut.
+
+### Breaking
+
+- **Server-side errors are `MongoServerError`** (MAN-13). Every typed server error now extends
+  `MongoServerError`: its `name` is `'MongoServerError'` (it used to be the subclass's name), and
+  it carries a numeric `code`, the server's `codeName`, `errmsg` and `errorResponse`, with the
+  server's message text. `instanceof` the old classes still works. `BadHintError.code` is now 2
+  (`BadValue`). Single writes drop `codeName`, as the driver does; `insertMany` and `bulkWrite`
+  throw `MongoBulkWriteError`. Code that compared `err.name` to a class name must change.
+- **Options a method does not honour throw `UnsupportedOptionError`** instead of being silently
+  ignored (MAN-74). A small set that cannot change a single-process file store's result is
+  accepted without effect (for example `writeConcern`, `maxTimeMS`, `comment`); see "Options" in
+  `docs/COMPATIBILITY.md`.
+- **`dropIndex` and `dropIndexes` of an index that does not exist now do nothing** (MAN-70),
+  as on MongoDB 8.3, instead of throwing `IndexNotFound` (code 27). MangoDB tracks 8.3 only.
+  Dropping `_id_` still throws code 72, and a collection that does not exist still throws code 26.
+  `IndexNotFoundError` is still exported, but nothing in MangoDB throws it any more.
+- **`$out: { coll }` without `db` is refused**, as on the server (code 40414) (MAN-59).
+- **Names that could leave the data directory are refused or encoded** (MAN-59). Database and
+  collection names go through one validated name-to-file rule. Names the server accepts but that
+  are unsafe as file names (`a/b`, `x.indexes`) are encoded on disk; every other name keeps its
+  existing file name. `docs/MIGRATION.md` notes the escaping.
+
+### Security
+
+- `db('..').dropDatabase()` could delete the parent of the data directory, and a collection
+  named like `../../victim` could rewrite or drop files outside the store. Names can no longer
+  leave `dataDir` (MAN-59).
+- Field paths named `__proto__`, `constructor` or `prototype` can no longer reach
+  `Object.prototype`; they are ordinary field names, as on mongod (MAN-60). `$jsonSchema`
+  `required`/`properties`/`dependencies` and `$sortArray` read own fields only.
+- A regex with nested unbounded quantifiers is refused before it is compiled, in `$regex`,
+  `$regexMatch`, `$regexFind`, `$regexFindAll` and `$jsonSchema` `pattern`/`patternProperties`
+  (error 51091, or 51111 for the operators), because such a pattern can block the event loop
+  (MAN-60).
+
+### Fixed
+
+- Indexed queries returned fewer rows than a full scan after another client wrote to the same
+  data folder, and for a regex filter value; index data is now tied to the on-disk state it was
+  built from, and regexes are left to the matcher (MAN-51).
+- Index lookups only narrow the candidates now and the matcher decides, which fixes a range on a
+  non-leading compound field, a dropped top-level `$and`, `$gt` plus `$gte` bounds, cross-type
+  ranges, multikey fields and natural order for `limit`/`skip`/`findOne` (MAN-54).
+- `find` matches arrays, `null`, missing fields, embedded documents, `BSONRegExp` and strings as
+  MongoDB does: range operators are type-bracketed and match an array when any element does,
+  `$lt`/`$lte` no longer match `null` or a missing field, embedded documents compare in key
+  order, and strings compare in UTF-8 code point order (MAN-64).
+- One BSON order serves sort, index, the matcher and `$min`/`$max`: BinData, embedded documents
+  field by field, and every numeric class (number, Int32, Double, Long, Decimal128) by exact
+  value with NaN first (MAN-69).
+- BSON values keep their type through storage and come back as the driver returns them
+  (Decimal128, Long, Timestamp, regex, MinKey, MaxKey, NaN, Infinity, -0). `$group`, `distinct`
+  and `$addToSet` no longer treat an ObjectId and its hex string, or a Date and its ISO string,
+  as the same key. A regex literal reaches `$regexMatch` and `$regexFind` intact (MAN-68).
+- An ObjectId from any copy of the `bson` package matches one from another copy (MAN-68).
+- `findOneAndUpdate` applies `arrayFilters` and the positional `$` operator, as `updateOne`,
+  `updateMany` and bulk updates do; all of them run one update core and one upsert builder
+  (MAN-71). The positional `$` uses the query matcher (MAN-72).
+- Every insert and upsert path refuses a duplicate `_id`; a GridFS file's row is committed before
+  its bytes (MAN-75).
+- Expression field paths (`'$a.b'`, `'$$var.a.b'`) through arrays and nested arrays return what
+  the server returns; a missing `$group` key is `null`, `$push` and `$addToSet` skip a missing
+  value, and `'$__proto__.a'` reads nothing (MAN-76).
+- `$group`, window frames and `$project` share one accumulator engine. `$min`/`$max` compare
+  arrays whole, `$$ROOT`/`$$CURRENT`/`$$NOW` work in accumulator arguments, `$stdDevPop` and
+  `$stdDevSamp` count NaN and Infinity, and `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and
+  `$stdDevSamp` work as expression operators (MAN-77).
+- `$densify` returns the originals and the generated grid, merged (MAN-78).
+- Date handling matches the server (MAN-79): `$dateDiff` counts unit boundaries and honours
+  `startOfWeek`; `$week` and `$isoWeek` return the server's numbers (and `%V`, `%U`,
+  `$isoWeekYear` and `$dateToParts` with `iso8601` follow); `$toDate`, `$convert` and
+  `$dateFromString` share one string-to-date parser that reads the server's grammar;
+  `$dateAdd` and `$dateSubtract` clamp month, quarter and year steps (2024-01-31 plus one month
+  is 2024-02-29, not 2 March).
+- `$near`, `$nearSphere` and `$geoNear` measure the distance to the nearest point of any
+  geometry (lines, polygons with holes, `Multi*`, `GeometryCollection`), not only points
+  (MAN-80).
+- One write lock per data file: `$merge`, `$out`, `rename`, `dropDatabase` and a second
+  `MangoClient` on the same folder now take it, and `$out` replaces its target in one step so a
+  reader never sees it empty (MAN-61).
+- `countDocuments` honours `skip` and `limit` as mongod does, a bad `hint` is refused with code 2
+  and the server's planner text on every method that takes one, and an unknown `bulkWrite`
+  operation kind throws the driver's `MongoInvalidArgumentError` (MAN-74).
+- An update filter the server rejects is reported bare by `updateOne` and `updateMany`, without a
+  "Plan executor error" prefix (MAN-71).
+
+### Changed
+
+- `find()` cursors that are iterated (`for await`, `next`, `hasNext`, `forEach`, `stream`) on a
+  plain scan read the file as they go and stop once `skip` + `limit` matches are found, and
+  `findOne()` without a sort stops at the first match. `countDocuments`, `distinct`,
+  `estimatedDocumentCount` and `stats()` no longer build the collection as an array. Sorted,
+  indexed, `$text`, `$near` and `$natural: -1` queries still materialise. Changing
+  `sort`/`limit`/`skip`/`hint` after reading has begun throws `MongoCursorInUseError` (MAN-21).
+- `require('@jkershaw/mangodb')` works (the `exports` map gained a `default` condition)
+  (MAN-51).
+- A GitHub install (`github:JKershaw/mangodb#<ref>`) builds `dist/` on install, because
+  `prepare` runs the build; registry installs ship built (MAN-51). The README says so (MAN-70).
+- The `bson` dependency range is `^6.10.4 || ^7`. The suite runs against both, and an ObjectId
+  from either copy matches (MAN-70).
+- The CI MongoDB jobs run `mongo:8.3` (MAN-70). Behaviour is tracked against MongoDB 8.3.
+- `mongodb-memory-server`, whose postinstall downloaded a 140 MB `mongod`, and the unused
+  `eslint-plugin-prettier` are no longer dependencies. CI actions are pinned by commit SHA, with
+  a weekly scheduled run (MAN-62).
+- `docs/COMPATIBILITY.md` is the one support table and deviations register; the other docs link
+  to it (MAN-67).
+
+### Added
+
+- Pipeline-style updates: `updateOne`, `updateMany`, `findOneAndUpdate` and bulk
+  `updateOne`/`updateMany` accept an array of aggregation stages (MAN-73).
+- `arrayFilters` and `hint` on `findOneAndUpdate` and bulk `updateOne`/`updateMany` (MAN-71).
+- `$out` and `$merge` honour `db` (MAN-59).
+- `UnsupportedOptionError` (MAN-74), `UnsafeRegexError` (MAN-60) and `MongoBulkWriteError` as an
+  export of `errors.ts` (MAN-13).
+
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- `GridFSBucket` with on-disk file storage, and a `Binary` round-trip (MAN-46).
+
+### Fixed
+
+- Collection files are read as a stream, so large collections stay readable.
