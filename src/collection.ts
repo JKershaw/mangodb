@@ -1733,10 +1733,11 @@ export class MangoCollection<T extends Document = Document> {
    *
    * Updates the first document that matches the filter using update operators.
    * Supports MongoDB update operators like $set, $inc, $push, etc.
+   * Shares one match-apply-write core with updateMany and findOneAndUpdate.
    *
    * @param filter - Query filter to match the document to update
    * @param update - Update operations to apply (must use update operators)
-   * @param options - Update options including upsert
+   * @param options - Update options: upsert, arrayFilters (for `$[<id>]` paths) and hint
    * @returns Result containing matched, modified, and upserted counts
    * @throws DuplicateKeyError if upsert violates a unique constraint
    *
@@ -1780,10 +1781,11 @@ export class MangoCollection<T extends Document = Document> {
    *
    * Updates all documents that match the filter using update operators.
    * Supports MongoDB update operators like $set, $inc, $push, etc.
+   * Shares one match-apply-write core with updateOne and findOneAndUpdate.
    *
    * @param filter - Query filter to match documents to update
    * @param update - Update operations to apply (must use update operators)
-   * @param options - Update options including upsert
+   * @param options - Update options: upsert, arrayFilters (for `$[<id>]` paths) and hint
    * @returns Result containing matched, modified, and upserted counts
    * @throws DuplicateKeyError if upsert violates a unique constraint
    *
@@ -2213,10 +2215,12 @@ export class MangoCollection<T extends Document = Document> {
    * Finds the first document matching the filter and updates it using update operators.
    * By default, returns the original document; use returnDocument: 'after' to return
    * the updated document. Supports sorting to control which document is selected.
+   * Shares one match-apply-write core with updateOne and updateMany, so arrayFilters and
+   * the positional `$` operator behave identically.
    *
    * @param filter - Query filter to match the document
    * @param update - Update operations to apply (must use update operators)
-   * @param options - Options including upsert, sort, projection, and returnDocument
+   * @param options - Options including upsert, arrayFilters, hint, sort, projection, and returnDocument
    * @returns The original or updated document, or null if not found and no upsert
    * @throws DuplicateKeyError if update or upsert violates a unique constraint
    *
