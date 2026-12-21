@@ -2,6 +2,8 @@ import { ObjectId } from 'bson';
 import {
   getValueByPath,
   setValueByPath,
+  deleteValueByPath,
+  setOwn,
   cloneValue,
   isBinaryValue,
   compareBinary,
@@ -509,19 +511,15 @@ export function applyProjection<T extends Document>(
         // Simple inclusion
         const value = getValueByPath(doc, key);
         if (value !== undefined) {
-          if (key.includes('.')) {
-            setValueByPath(result, key, value);
-          } else {
-            result[key] = value;
-          }
+          setValueByPath(result, key, value);
         }
       } else if (isSliceProjection(projValue)) {
         // $slice projection
         const value = getValueByPath(doc, key);
         if (Array.isArray(value)) {
-          result[key] = applySliceProjection(value, projValue.$slice);
+          setOwn(result, key, applySliceProjection(value, projValue.$slice));
         } else if (value !== undefined) {
-          result[key] = value;
+          setOwn(result, key, value);
         }
       } else if (isElemMatchProjection(projValue)) {
         // $elemMatch projection
@@ -529,13 +527,13 @@ export function applyProjection<T extends Document>(
         if (Array.isArray(value)) {
           const matched = applyElemMatchProjection(value, projValue.$elemMatch);
           if (matched.length > 0) {
-            result[key] = matched;
+            setOwn(result, key, matched);
           }
         }
       } else if (isMetaProjection(projValue)) {
         // $meta projection
         if (projValue.$meta === 'textScore' && metadata?.textScore !== undefined) {
-          result[key] = metadata.textScore;
+          setOwn(result, key, metadata.textScore);
         }
         // indexKey not implemented
       }
@@ -544,27 +542,14 @@ export function applyProjection<T extends Document>(
     // Exclusion mode: include all fields except specified
     // Deep copy all fields first to avoid mutating original
     for (const [key, value] of Object.entries(doc)) {
-      result[key] = cloneValue(value);
+      setOwn(result, key, cloneValue(value));
     }
 
     // Remove excluded fields
     for (const key of keys) {
       if (projection[key] === 0) {
-        if (key.includes('.')) {
-          // Handle nested field exclusion
-          const parts = key.split('.');
-          let current: Record<string, unknown> = result;
-          for (let i = 0; i < parts.length - 1; i++) {
-            if (current[parts[i]] && typeof current[parts[i]] === 'object') {
-              current = current[parts[i]] as Record<string, unknown>;
-            } else {
-              break;
-            }
-          }
-          delete current[parts[parts.length - 1]];
-        } else {
-          delete result[key];
-        }
+        // Own fields only: `__proto__.hasOwnProperty` must not reach the built-in (MAN-60).
+        deleteValueByPath(result, key);
       }
     }
   }

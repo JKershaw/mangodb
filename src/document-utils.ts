@@ -202,7 +202,7 @@ export function transformDocument(
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(doc)) {
-    result[key] = transformValue(value, mode);
+    setOwn(result, key, transformValue(value, mode));
   }
   return result;
 }
@@ -240,10 +240,63 @@ export function deserializeDocument<T extends Document>(doc: Record<string, unkn
 }
 
 /**
+ * Set an own data property, whatever the key is.
+ * @description A key from a caller is a field name, never an instruction. A plain
+ * `obj['__proto__'] = v` does not create a field: it runs the inherited setter and swaps
+ * the object's prototype. This defines `__proto__` as an ordinary own, enumerable, writable
+ * property, as mongod stores it; every other key is a plain assignment.
+ *
+ * Use this (and `getOwn` / `hasOwn`) for every write or read by a key that came from a caller:
+ * never `obj[key] = v` or `obj[a][b]` on caller keys (MAN-60).
+ * @param obj - The object to write to
+ * @param key - The field name
+ * @param value - The value to store
+ */
+export function setOwn(obj: object, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(obj, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  } else {
+    (obj as Record<string, unknown>)[key] = value;
+  }
+}
+
+/**
+ * Whether `key` is an own property of `obj`. Inherited names (`constructor`, `toString`,
+ * `__proto__`) are not fields.
+ */
+export function hasOwn(obj: unknown, key: string): boolean {
+  return obj !== null && typeof obj === 'object' && Object.hasOwn(obj, key);
+}
+
+/**
+ * Read an own property; `undefined` when `key` is only inherited.
+ */
+export function getOwn(obj: unknown, key: string): unknown {
+  return hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * `Object.assign` for caller-keyed documents: copies own enumerable fields with `setOwn`, so a
+ * `__proto__` field is copied as a field and does not swap the target's prototype.
+ */
+export function assignOwn<T extends object>(target: T, source: object): T {
+  for (const [key, value] of Object.entries(source)) {
+    setOwn(target, key, value);
+  }
+  return target;
+}
+
+/**
  * Get all possible values from a document using dot notation.
  * @description Retrieves all values matching a dot-notation path. When traversing arrays with
  * non-numeric path segments, returns values from all matching elements. This matches MongoDB's
- * query behavior for nested arrays.
+ * query behavior for nested arrays. Only own properties are read: `constructor` or `toString`
+ * is not a field (MAN-60).
  * @param doc - The document to query
  * @param path - Dot-notation path (e.g., "user.address.city", "items.0.name")
  * @returns Array of all values found at the path (may include undefined)
@@ -273,18 +326,18 @@ export function getValuesByPath(doc: unknown, path: string): unknown[] {
         } else {
           for (const elem of current) {
             if (elem !== null && typeof elem === 'object' && !Array.isArray(elem)) {
-              nextValues.push((elem as Record<string, unknown>)[part]);
+              nextValues.push(getOwn(elem, part));
             } else if (Array.isArray(elem)) {
               for (const nested of elem) {
                 if (nested !== null && typeof nested === 'object') {
-                  nextValues.push((nested as Record<string, unknown>)[part]);
+                  nextValues.push(getOwn(nested, part));
                 }
               }
             }
           }
         }
       } else if (typeof current === 'object') {
-        nextValues.push((current as Record<string, unknown>)[part]);
+        nextValues.push(getOwn(current, part));
       } else {
         nextValues.push(undefined);
       }
@@ -318,7 +371,9 @@ export function getValueByPath(doc: unknown, path: string): unknown {
  * Set a value at a given path using dot notation.
  * @description Sets a value at the specified path, creating intermediate objects or arrays
  * as needed. If a numeric segment follows, creates an array; otherwise creates an object.
- * Mutates the document in place.
+ * Mutates the document in place. Walks and writes own properties only: a segment that exists
+ * only as an inherited name (`constructor`, `__proto__`) counts as absent and is replaced by
+ * an own field (MAN-60).
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
  * @param value - The value to set at the path
@@ -339,22 +394,25 @@ export function setValueByPath(doc: Record<string, unknown>, path: string, value
     const nextPart = parts[i + 1];
     const isNextNumeric = /^\d+$/.test(nextPart);
 
-    if (current[part] === undefined || current[part] === null) {
-      current[part] = isNextNumeric ? [] : {};
+    // A segment that exists only as an inherited name counts as absent.
+    let next = getOwn(current, part);
+    if (next === undefined || next === null) {
+      next = isNextNumeric ? [] : {};
+      setOwn(current, part, next);
     }
 
-    current = current[part] as Record<string, unknown>;
+    current = next as Record<string, unknown>;
   }
 
-  const lastPart = parts[parts.length - 1];
-  current[lastPart] = value;
+  setOwn(current, parts[parts.length - 1], value);
 }
 
 /**
  * Delete a value at a given path using dot notation.
  * @description Removes the property at the specified path from the document. If any intermediate
- * path segment doesn't exist or isn't an object, the operation does nothing. Mutates the document
- * in place.
+ * path segment isn't an own property or isn't an object, or the last segment isn't an own
+ * property, the operation does nothing. Mutates the document in place. An inherited name is
+ * never deleted (MAN-60).
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
  * @example
@@ -370,19 +428,18 @@ export function deleteValueByPath(doc: Record<string, unknown>, path: string): v
   let current: Record<string, unknown> = doc;
 
   for (let i = 0; i < parts.length - 1; i++) {
-    const part = parts[i];
-    if (
-      current[part] === undefined ||
-      current[part] === null ||
-      typeof current[part] !== 'object'
-    ) {
+    const next = getOwn(current, parts[i]);
+    if (next === undefined || next === null || typeof next !== 'object') {
       return;
     }
-    current = current[part] as Record<string, unknown>;
+    current = next as Record<string, unknown>;
   }
 
+  // Only an own field is deleted: `__proto__.hasOwnProperty` must not reach the built-in.
   const lastPart = parts[parts.length - 1];
-  delete current[lastPart];
+  if (hasOwn(current, lastPart)) {
+    delete current[lastPart];
+  }
 }
 
 /**
@@ -415,7 +472,7 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
         return undefined;
       }
     } else if (typeof current === 'object') {
-      current = (current as Record<string, unknown>)[part];
+      current = getOwn(current, part);
     } else {
       return undefined;
     }
@@ -668,7 +725,7 @@ export function cloneValue(value: unknown): unknown {
 export function cloneDocument<T extends Document>(doc: T): T {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(doc)) {
-    result[key] = cloneValue(value);
+    setOwn(result, key, cloneValue(value));
   }
   return result as T;
 }

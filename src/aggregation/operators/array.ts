@@ -3,7 +3,7 @@
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
-import { compareValues } from '../../document-utils.ts';
+import { compareValues, getOwn, setOwn } from '../../document-utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 
@@ -668,7 +668,7 @@ export function evalArrayToObject(
       if (k.includes('\0')) {
         throw new MongoServerError('Key field cannot contain an embedded null byte', 4940400);
       }
-      result[k] = v;
+      setOwn(result, k, v);
     } else {
       // Format: [{k: "key1", v: "value1"}, {k: "key2", v: "value2"}]
       const obj = item as Record<string, unknown>;
@@ -696,7 +696,7 @@ export function evalArrayToObject(
       if (obj.k.includes('\0')) {
         throw new MongoServerError('Key field cannot contain an embedded null byte', 4940401);
       }
-      result[obj.k] = obj.v;
+      setOwn(result, obj.k, obj.v);
     }
   }
 
@@ -827,16 +827,9 @@ export function evalSortArray(
       for (const [field, dir] of sortFields) {
         const aObj = a as Record<string, unknown>;
         const bObj = b as Record<string, unknown>;
-        const aVal = field.includes('.')
-          ? field
-              .split('.')
-              .reduce((obj: unknown, key) => (obj as Record<string, unknown>)?.[key], aObj)
-          : aObj[field];
-        const bVal = field.includes('.')
-          ? field
-              .split('.')
-              .reduce((obj: unknown, key) => (obj as Record<string, unknown>)?.[key], bObj)
-          : bObj[field];
+        // Own fields only, as everywhere a caller's field name is read (MAN-60).
+        const aVal = field.split('.').reduce((obj: unknown, key) => getOwn(obj, key), aObj);
+        const bVal = field.split('.').reduce((obj: unknown, key) => getOwn(obj, key), bObj);
         const cmp = compareValues(aVal, bVal);
         if (cmp !== 0) {
           return dir === 1 ? cmp : -cmp;

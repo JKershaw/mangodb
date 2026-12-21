@@ -1,8 +1,9 @@
 /**
  * Helpers for building the server's aggregation stage error messages.
  */
-import { MongoServerError } from '../errors.ts';
+import { MongoServerError, UnsafeRegexError } from '../errors.ts';
 import { getBSONTypeName } from './helpers.ts';
+import { setOwn } from '../document-utils.ts';
 
 function isObjectId(value: unknown): value is { toHexString(): string } {
   return (
@@ -201,6 +202,8 @@ export function wrapStageError(
   namespace: string | undefined,
   stageSpec?: unknown
 ): unknown {
+  // MangoDB's own refusal is not a server error to reword: wrapping it would also lose its class.
+  if (err instanceof UnsafeRegexError) return err;
   if (!(err instanceof MongoServerError) || isFinal(err)) return err;
   if (stage === '$match' && !containsKey(stageSpec, '$expr')) return finalError(err);
   if (isParseTime(err)) {
@@ -243,12 +246,16 @@ function projectPaths(doc: Record<string, unknown>, paths: string[][]): Record<s
     const matching = paths.filter((p) => p[0] === key);
     if (matching.length === 0) continue;
     if (matching.some((p) => p.length === 1) || !isPlainObject(value)) {
-      if (matching.some((p) => p.length === 1)) result[key] = value;
+      if (matching.some((p) => p.length === 1)) setOwn(result, key, value);
       continue;
     }
-    result[key] = projectPaths(
-      value,
-      matching.map((p) => p.slice(1))
+    setOwn(
+      result,
+      key,
+      projectPaths(
+        value,
+        matching.map((p) => p.slice(1))
+      )
     );
   }
   return result;
