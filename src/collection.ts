@@ -294,6 +294,15 @@ export class MangoCollection<T extends Document = Document> {
 
   // ==================== Private Helpers ====================
 
+  /** A copy of `doc` with an `_id`: its own, or a new ObjectId. */
+  private withGeneratedId(doc: T): T {
+    const copy = { ...doc };
+    if (!('_id' in copy)) {
+      (copy as Record<string, unknown>)._id = new ObjectId();
+    }
+    return copy;
+  }
+
   /** Whether the collection exists (has a data or index file). */
   private async exists(): Promise<boolean> {
     for (const path of [this.filePath, this.indexFilePath]) {
@@ -956,10 +965,7 @@ export class MangoCollection<T extends Document = Document> {
   private async insertOneLocked(doc: T, documents?: T[]): Promise<InsertOneResult> {
     documents ??= await this.readDocuments();
 
-    const docWithId = { ...doc };
-    if (!('_id' in docWithId)) {
-      (docWithId as Record<string, unknown>)._id = new ObjectId();
-    }
+    const docWithId = this.withGeneratedId(doc);
 
     await this.indexManager.checkUniqueConstraints([docWithId], documents);
 
@@ -1005,10 +1011,7 @@ export class MangoCollection<T extends Document = Document> {
       const docsWithIds: T[] = [];
 
       for (let i = 0; i < docs.length; i++) {
-        const docWithId = { ...docs[i] };
-        if (!('_id' in docWithId)) {
-          (docWithId as Record<string, unknown>)._id = new ObjectId();
-        }
+        const docWithId = this.withGeneratedId(docs[i]);
         docsWithIds.push(docWithId);
       }
 
@@ -1987,13 +1990,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async _replaceAll(docs: T[]): Promise<void> {
     return withLocks([this.lockKey], async () => {
-      const docsWithIds = docs.map((doc) => {
-        const withId = { ...doc };
-        if (!('_id' in withId)) {
-          (withId as Record<string, unknown>)._id = new ObjectId();
-        }
-        return withId;
-      });
+      const docsWithIds = docs.map((doc) => this.withGeneratedId(doc));
       const errors = await this.indexManager.collectWriteErrors(docsWithIds, [], new Set(), true);
       if (errors.length > 0) {
         throw errors[0].error;

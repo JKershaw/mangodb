@@ -120,11 +120,8 @@ export class MangoDb {
     // are not locked here.
     const keys = new Set(activeFileLockKeysUnder(this.dir));
     try {
-      for (const entry of await readdir(this.dir, { withFileTypes: true })) {
-        const parsed = entry.isFile() ? nameFor(entry.name) : null;
-        if (parsed?.kind === 'data') {
-          keys.add(fileLockKey(fileFor(this.dir, parsed.name, 'data')));
-        }
+      for (const name of await this.collectionNames()) {
+        keys.add(fileLockKey(fileFor(this.dir, name, 'data')));
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -164,14 +161,7 @@ export class MangoDb {
     return new ListCollectionsCursor(
       async () => {
         try {
-          // Only regular files a collection could have written: not a GridFS
-          // bucket folder called `x.json`, `.DS_Store`, or a temp file.
-          const entries = await readdir(this.dir, { withFileTypes: true });
-          const collectionNames: string[] = [];
-          for (const entry of entries) {
-            const parsed = entry.isFile() ? nameFor(entry.name) : null;
-            if (parsed?.kind === 'data') collectionNames.push(parsed.name);
-          }
+          const collectionNames = await this.collectionNames();
 
           return collectionNames.map((name) => ({
             name,
@@ -189,6 +179,21 @@ export class MangoDb {
       filter,
       options
     );
+  }
+
+  /**
+   * Names of the collections that have a data file, as `nameFor` reads them:
+   * only regular files a collection could have written, not a GridFS bucket
+   * folder called `x.json`, `.DS_Store`, or a temp file. Throws ENOENT when
+   * the database folder does not exist.
+   */
+  private async collectionNames(): Promise<string[]> {
+    const names: string[] = [];
+    for (const entry of await readdir(this.dir, { withFileTypes: true })) {
+      const parsed = entry.isFile() ? nameFor(entry.name) : null;
+      if (parsed?.kind === 'data') names.push(parsed.name);
+    }
+    return names;
   }
 
   /**
