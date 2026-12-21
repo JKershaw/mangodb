@@ -21,7 +21,7 @@ The rest is mostly "a reader trusts the doc and hits a loud failure": the headli
 | 3 | **High**, breaks | unmapped (`docs/API.md`, `docs/COMPATIBILITY.md`); code storage (`src/collection.ts`) | No doc says which options are honoured; `collation`, `countDocuments` `skip`/`limit` and update `hint` are silently ignored |
 | 4 | Medium, breaks | unmapped (`README.md`, MIGRATION, EXAMPLES, TESTING) | The front-door `MongoClient \| MangoClient` pattern does not compile (TS2349) |
 | 5 | Medium, breaks | unmapped (`docs/COMPATIBILITY.md`, `README.md`, TROUBLESHOOTING) | Supported/unsupported tables are wrong in both directions (`$lookup` pipeline form, `$literal`); the headline counts cannot be reproduced |
-| 6 | Medium, breaks | unmapped (`docs/API.md`, EXAMPLES, COMPATIBILITY, EDGE-CASES) | `.project()` examples fail; "indexes don't optimize queries" is stale. Revises `finding-f9e126be` |
+| 6 | Medium, breaks | unmapped (`docs/API.md`, EXAMPLES, COMPATIBILITY, EDGE-CASES) | `.project()` and `$regexMatch`/`$regexFind` with a regex literal throw; "indexes don't optimize queries" is stale. Revises `finding-f9e126be` |
 | 7 | Medium, breaks | errors (docs) | Quoted error messages and codes are from before MAN-13 |
 | 8 | Medium, breaks | storage (`src/document-utils.ts`), unmapped (`docs/EDGE-CASES.md`) | "JSON Storage Differences" is wrong and incomplete; `Decimal128`, `Long`, `RegExp` and others lose their type; the sort-order list is wrong |
 | 9 | Medium, breaks | unmapped (`docs/EDGE-CASES.md`, COMPATIBILITY, README) | Concurrency: the failure is lost updates, not corruption, and two clients in one process are enough |
@@ -38,7 +38,7 @@ The rest is mostly "a reader trusts the doc and hits a loud failure": the headli
 
 The numbers are stable identifiers (the project records cite them); the table is in rank order.
 
-Records: findings 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 filed `to: project`; finding 6 revises `finding-f9e126be`; finding 15 revises `finding-5afed00c`; finding 14 (larger tidy), 18 and 19 (human decisions) filed as `project` findings. `finding-01e4b1b2` is ended: the review found it settled at HEAD. Findings 12, 13, 16 and 17 break nothing and stay in this report.
+Records: findings 1, 2, 3, 4, 5, 7, 8, 9, 10, 11 filed `to: project`, plus one code record for the wrong `$week`/`$toDate`/expression-accumulator results found while running API.md; finding 6 revises `finding-f9e126be`; finding 15 revises `finding-5afed00c`; finding 14 (larger tidy), 18 and 19 (human decisions) filed as `project` findings. `finding-01e4b1b2` is ended: the review found it settled at HEAD. Findings 12, 13, 16 and 17 break nothing and stay in this report.
 
 ## Measured commit and commands
 
@@ -169,13 +169,15 @@ The denominators (what MongoDB offers) are the manual's and cannot be derived fr
 
 **Direction.** Delete the counts and the README copy of the table (Finding 14); fix the four rows; keep the two tables.
 
-### 6. `.project()` examples fail, and "indexes don't optimize queries" is stale — Medium, breaks (area: unmapped docs; revises `finding-f9e126be`)
+### 6. `.project()` and `$regexMatch`/`$regexFind` examples fail, and "indexes don't optimize queries" is stale — Medium, breaks (area: unmapped docs; revises `finding-f9e126be`)
 
 **The docs.** `docs/API.md:46` and `docs/EXAMPLES.md:39` chain `.project({ password: 0 })` onto `find()`. `docs/COMPATIBILITY.md:260` ("Indexes enforce constraints but don't optimize queries. MangoDB performs full collection scans"), `:297` ("Query execution | Index-optimized | Full collection scan") and `docs/EDGE-CASES.md:263-265` ("Indexes Don't Optimize Queries … All queries perform full collection scans").
 
 **The source.** `src/cursor.ts:449` declares `private project(doc: T): T`: TypeScript reports `TS2341: Property 'project' is private`, JavaScript calls it with the spec as a document and fails with `c.find(...).project(...).toArray is not a function`. The driver has a public `FindCursor.project`, so the example works on real MongoDB and fails on MangoDB, which is the opposite of the doc's promise. The supported route is `find(filter, {projection})`, which works. For indexes, MAN-51/54 added index lookups (`docs/areas/indexes.md`, `src/query-analyzer.ts`), and `docs/EDGE-CASES.md:354-356`, 90 lines further down the same file, already says "any filter an index can serve".
 
-**Cost.** An example that throws in the most-read doc, and a performance limitation that has not existed since MAN-51, which makes a reader skip creating indexes.
+**A third failing example (added by the second-read).** `docs/API.md:401-402` shows `{ $regexMatch: { input: '$text', regex: /pattern/ } }` and the same for `$regexFind`. On MangoDB both throw 51105 "needs 'regex' to be of type string or regex"; on `mongod` 8.2.4 they return `true` and `{match:'pat', idx:2, captures:[]}`. A string `regex` works on both. `checkRegexArgs` (`src/aggregation/operators/string.ts:346-349`) does accept a `RegExp`, so the literal is lost before it gets there, consistent with the `RegExp → {}` round trip in Finding 8. Every `$regexMatch`/`$regexFind` test uses a string. The `RegExp` value type is the common cause; the doc shows the form every driver user writes.
+
+**Cost.** Examples that throw in the most-read doc, and a performance limitation that has not existed since MAN-51, which makes a reader skip creating indexes.
 
 **Direction.** `finding-f9e126be` named these three claims; all three are still present at HEAD. It is revised with the extra locations and the cause rather than re-filed.
 
@@ -273,6 +275,7 @@ Seed hypothesis 1 asked which command runs which target. All of these are true: 
 - `MIGRATION.md:271-292` ("Import to MangoDB"): says only "ensure ObjectIds are `{ "$oid" }`", the default of `mongoexport`. The same export also writes `{"$numberDecimal"}`, `{"$numberLong"}`, `{"$numberDouble":"NaN"}` and pre-1970 `{"$date":{"$numberLong"}}`, which MangoDB reads back as plain objects (probe with a hand-written export: only `$oid`, `$date` and `$binary` are revived).
 - `MIGRATION.md:203,231` pin `mongo:7`; the project's CI pins `mongo:8.2` and says why (`ci.yml`, `docs/areas/test-harness.md`). `MIGRATION.md:220,241` use the obsolete compose `version:` key.
 - `TESTING.md:202` `import fixtures from './fixtures/users.json'` needs `resolveJsonModule` or an import attribute; not said.
+- Code bugs found while running the API.md expression examples on both targets (filed as one code record, not doc findings): `{$week:'$date'}` for 2023-06-15 returns 23 on MangoDB and 24 on `mongod`; `{$toDate:'12'}` returns 2001-12-01 where the server errors (code 241); `$sum`/`$avg`/`$min`/`$max`/`$stdDevPop`/`$stdDevSamp` are listed in API.md under "Accumulators (in $group)" and are rejected as expressions in `$project` ("Unknown expression $sum") where the server accepts the array forms.
 - API.md `// Returns: Document[]`-style comments are right; the return shapes of `insertOne`, `insertMany`, `updateOne`, `deleteOne`, `findOneAndUpdate` match the driver's keys on both targets (clean).
 
 ### 14. The same fact is kept in several files; size of move — Low, larger tidy (area: unmapped, `docs/`)
@@ -343,10 +346,11 @@ Filed as `finding`, `to: project`:
 | 14 doc set, size of move | `finding-07695880` | larger tidy |
 | 18 `CHANGELOG.md` in `files` | `finding-ee6525b6` | human decision |
 | 19 `INITIAL-PROMPT.md` | `finding-8e024159` | human decision |
+| 13 wrong `$week`/`$toDate`, expression accumulators (code) | `finding-fb24f257` | breaks |
 
 Revised (backlog-first; not re-filed):
 
-- `finding-f9e126be` (three wrong claims): re-verified, all three still present; Finding 6 is its new text, with the two extra locations and the cause of the `.project()` failure. A record for Finding 6 was filed by mistake as `finding-46aea04a` and ended `declined` as a duplicate straight away.
+- `finding-f9e126be` (three wrong claims): re-verified, all three still present; Finding 6 (including the regex-literal example the second-read added) is its new text, with the two extra locations and the cause of the `.project()` failure. A record for Finding 6 was filed by mistake as `finding-46aea04a` and ended `declined` as a duplicate straight away.
 - `finding-5afed00c` (nothing points to `docs/reports/`): now three reports, and `docs/areas/` is also unlinked (Finding 15).
 
 Ended: `finding-01e4b1b2` (multikey index misses element equality): settled by MAN-54. Re-run at `cf22633`: `createIndex({tags:1})`, `insertOne({tags:['x','y']})`, `find({tags:'x'})` returns 1 row on MangoDB and on `mongod` 8.2.4; `docs/areas/indexes.md` says MAN-54 closes it.
@@ -361,7 +365,27 @@ Nothing is addressed to a person: no live secret, nothing about the person's own
 
 ## Adversarial Second-Read
 
-*(Filled in below once the second reader has answered.)*
+**Tier used: Tier 2.** A fresh-context sub-agent (no `fork`) with no memory of the report-writing turn. It was given the repo path, the report path, the surfaces in scope, a real `mongod` 8.2.4 on a scratch port to compare against, and the question below; it was not given this run's notes or any hypothesis, and was told to work in a scratch copy. It was read at head `b4c03aa4f7d25c0fb9ba38a9d8b899ba4e31bac7`.
+
+**Question:** "What is the largest item in this window that this report missed or misfiled?"
+
+**Reader's full answer (condensed only where it quoted a probe table):**
+
+*Top answer: the API.md `$regexMatch`/`$regexFind` example throws on MangoDB, and the report misses it.* `docs/API.md:401-402` shows `{ $regexMatch: { input: '$text', regex: /pattern/ } }` and the same shape for `$regexFind`. Probed against `mongod` 8.2.4: with a regex literal MangoDB throws 51105 "needs 'regex' to be of type string or regex" (also with `options:'i'` and inside `$expr`) where the server returns `true` / `{match, idx, captures}`; a string `regex` works on both. `checkRegexArgs` (`string.ts:343-357`) accepts `instanceof RegExp`, so the literal is most likely already `{}` when it arrives (the report's own `RegExp → {}`). Every `$regexMatch`/`$regexFind` test uses a string. It is the only API.md example the reader found that throws on MangoDB and works on MongoDB, and the report's claim to have run the API.md calls should have caught it; it is arguably worse than `.project()` because no workaround is stated.
+
+*Runners-up:* (1) `{ $week: '$date' }` is wrong and silent: 23 on MangoDB, 24 on `mongod` for 2023-06-15 (found in a 112-example sweep). (2) Finding 1 is over-ranked: it is an illustrative helper that touches the default scratch database name, whereas TTL (2) and the ignored options (3) are silent wrong answers in normal use; the reader would put 2 and 3 on par with 1 or above it. (3) Smaller drifts not in the report: `$toDate:'12'` returns 2001-12-01 where the server errors; `$sum`/`$avg`/`$min`/`$max`/`$stdDevPop`/`$stdDevSamp` fail as expressions in `$project`; `$bucketAuto` null handling differs.
+
+*Verdict on the report's own top item:* "only partly": the High/Medium ordering is defensible; the main failure is coverage, since the "ran API.md calls on both targets" check skipped the aggregation-expression section.
+
+**Outcome: disagree. Differed: yes** (the reader's top item is not the report's top item, Finding 1). **Disposition: fixed in place.**
+
+What I did with it:
+
+- Re-ran the probes myself on both targets: the regex literal throws on MangoDB and works on `mongod` (`$regexMatch`, `$regexFind`); `$week` 23 vs 24; `$toDate:'12'` 2001-12-01 vs error 241; `$sum` as an expression "Unknown expression" vs 3. All confirmed.
+- The regex-literal example is added to Finding 6 (`finding-f9e126be` revised again), with its likely common cause in Finding 8. The `$week`, `$toDate` and expression-accumulator results are code bugs: listed in Finding 13 and filed as one code record (`finding-fb24f257`). `$bucketAuto` null handling I did not probe.
+- Not adopted: the re-ranking of Finding 1. It stays High because it is the only finding where the doc's own instruction destroys data (the example's `cleanup` drops a database by a name the reader's server may already use), where 2 and 3 are wrong answers and a missing feature. I state the disagreement here rather than reorder: the severity scheme was fixed before the review ("data loss with no signal" is High), and TTL and options are also High, so the ranking among Highs is a tie, not an inversion. The report's own check should have covered the aggregation section; it did not, and Appendix A now says which probes ran.
+- The report's head differs from the one the reader read only by this section, the Finding 6 and 13 additions, and the summary lines that cite them.
+
 
 ## Appendix A: probes and counting scripts
 
@@ -388,6 +412,7 @@ The probes quoted by finding, each a one-liner over `both`:
 - Finding 7: `find({loc:{$near:…}})` with no index, `aggregate([{$match:{a:true}},{$geoNear:…}])`, `dropIndex('nope_1')`, `dropIndex('_id_')`, `find({$text:…})` with no text index.
 - Finding 8: `insertOne` of `Decimal128`, `Long`, `Int32`, `Double`, `Timestamp`, a `RegExp`, `BSONRegExp`, `MinKey`, `MaxKey`, `NaN`, `undefined`, then `findOne`; `sort({k:1})` over null, missing, `[]`, `[1]`, 5, `'str'`, `{a:1}`, BinData, ObjectId, boolean, Date.
 - Finding 9: two `MangoClient`s on one directory, `Promise.all` of 200 `updateOne({_id:1},{$inc:{n:1}})` split by parity; read `n`.
+- Finding 6 (second-read): `aggregate([{$project:{m:{$regexMatch:{input:'$text',regex:/pattern/}}}}])`, and `$week`, `$toDate:'12'`, `$sum:[1,2]` as expressions.
 - Finding 10: `dropIndexes(['a_1'])` after `createIndex` a and b; `typeof collection.stats`; `find({$where:'this.v > 1'})`, `find({$sampleRate:1})`, `find({$alwaysTrue:1})`; `updateOne(f,[{$set:{z:1}}])`; `Object.getOwnPropertyNames(X.prototype)` for each of `Db`, `Collection`, `MongoClient`, `FindCursor` against the Mango class, listing what is missing.
 
 Counts from `src/`:
