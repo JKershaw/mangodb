@@ -61,6 +61,9 @@ export {
   geometriesIntersect,
 } from './calculations.ts';
 
+// Distance from a query point to a stored geometry
+export { sphericalPointToSegmentDistance, distanceToGeometry } from './distance.ts';
+
 // Shape specifiers
 export {
   type BoxShape,
