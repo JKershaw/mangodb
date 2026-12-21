@@ -1,11 +1,10 @@
-import { isBinaryValue, isObjectIdLike } from './bson-types.ts';
+import { compare, isObjectIdLike, typeRank } from './bson-types.ts';
 import {
   getValueByPath,
   setValueByPath,
   deleteValueByPath,
   setOwn,
   cloneValue,
-  compareBinary,
 } from './document-utils.ts';
 import {
   type ProjectionSpec,
@@ -66,151 +65,18 @@ export { cloneValue };
 export const EMPTY_ARRAY_MARKER = Symbol('emptyArray');
 
 /**
- * Get the MongoDB BSON type ordering number for a value.
- *
- * @description
- * Returns a numeric value representing the sort order of different BSON types
- * according to MongoDB's comparison rules. Lower numbers sort before higher numbers
- * in ascending order. This implements MongoDB's type precedence for comparisons.
- *
- * Type order (ascending):
- * - MinKey (1)
- * - Empty Array (1.5)
- * - Null/Undefined (2)
- * - Numbers (3)
- * - String (4)
- * - Object (5)
- * - Array (6)
- * - BinData (7)
- * - ObjectId (8)
- * - Boolean (9)
- * - Date (10)
- * - Timestamp (11)
- * - RegExp (12)
- * - MaxKey (13)
- *
- * @param value - The value to get the type order for
- * @returns A number representing the type's position in MongoDB's sort order
- *
- * @see {@link https://www.mongodb.com/docs/manual/reference/bson-type-comparison-order/}
- *
- * @example
- * getTypeOrder(null);           // Returns 2
- * getTypeOrder(42);              // Returns 3
- * getTypeOrder("hello");         // Returns 4
- * getTypeOrder({ name: "x" });   // Returns 5
- * getTypeOrder([1, 2, 3]);       // Returns 6
- * getTypeOrder(Buffer.from([1])); // Returns 7
- * getTypeOrder(new ObjectId());  // Returns 8
- * getTypeOrder(true);            // Returns 9
- * getTypeOrder(new Date());      // Returns 10
- * getTypeOrder(EMPTY_ARRAY_MARKER); // Returns 1.5
+ * Compare two sort keys (non-array values, or the element an array stands for): the BSON
+ * order of `compare` in `src/bson-types.ts`, plus the one rule that belongs to sorting only:
+ * an empty array sorts after MinKey and before null.
  */
-export function getTypeOrder(value: unknown): number {
-  if (value === EMPTY_ARRAY_MARKER) return 1.5; // Empty array sorts before null
-  if (value === undefined || value === null) return 2; // Null (and missing)
-  if (typeof value === 'number') return 3; // Numbers
-  if (typeof value === 'string') return 4; // String
-  if (isBinaryValue(value)) return 7; // BinData
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    if (isObjectIdLike(value)) return 8; // ObjectId
-    if (value instanceof Date) return 10; // Date
-    return 5; // Plain object
+function compareSortKeys(a: unknown, b: unknown): number {
+  if (a === EMPTY_ARRAY_MARKER || b === EMPTY_ARRAY_MARKER) {
+    // 1.5 sits between MinKey (1) and null (2)
+    const ra = a === EMPTY_ARRAY_MARKER ? 1.5 : typeRank(a);
+    const rb = b === EMPTY_ARRAY_MARKER ? 1.5 : typeRank(b);
+    return ra === rb ? 0 : ra < rb ? -1 : 1;
   }
-  if (Array.isArray(value)) return 6; // Array
-  if (typeof value === 'boolean') return 9; // Boolean
-  return 13; // Other types (MaxKey equivalent)
-}
-
-/**
- * Compare two scalar (non-array) values for sorting using MongoDB's comparison rules.
- *
- * @description
- * Performs a comparison between two values following MongoDB's BSON type ordering
- * and value comparison semantics. First compares by type order, then by value
- * within the same type. Does not handle arrays (use compareValuesForSort for that).
- *
- * Comparison rules:
- * - Different types: compare by BSON type order
- * - Same type: compare by value using type-specific comparison
- * - Numbers: numeric comparison
- * - Strings: binary (byte-by-byte) comparison
- * - Booleans: false < true
- * - Dates: chronological order
- * - ObjectIds: hex string comparison
- * - Objects: JSON string comparison (fallback)
- *
- * @param a - The first value to compare
- * @param b - The second value to compare
- * @returns Negative number if a < b, positive if a > b, 0 if equal
- *
- * @example
- * compareScalarValues(1, 2);           // Returns negative (1 < 2)
- * compareScalarValues(5, 3);           // Returns positive (5 > 3)
- * compareScalarValues("apple", "banana"); // Returns negative (a < b)
- * compareScalarValues(null, 42);       // Returns negative (null < number)
- * compareScalarValues(true, false);    // Returns positive (true > false)
- *
- * @example
- * // Type ordering takes precedence
- * compareScalarValues(999, "1");       // Returns negative (number < string)
- * compareScalarValues(null, 0);        // Returns negative (null < number)
- */
-export function compareScalarValues(a: unknown, b: unknown): number {
-  const typeOrderA = getTypeOrder(a);
-  const typeOrderB = getTypeOrder(b);
-
-  // Different types: sort by type order
-  if (typeOrderA !== typeOrderB) {
-    return typeOrderA - typeOrderB;
-  }
-
-  // Same type: compare values
-  if (a === null || a === undefined) return 0;
-
-  if (typeof a === 'number' && typeof b === 'number') {
-    return a - b;
-  }
-
-  if (typeof a === 'string' && typeof b === 'string') {
-    // MongoDB uses binary comparison by default (not locale-aware)
-    if (a < b) return -1;
-    if (a > b) return 1;
-    return 0;
-  }
-
-  if (typeof a === 'boolean' && typeof b === 'boolean') {
-    // false < true
-    if (a === b) return 0;
-    return a ? 1 : -1;
-  }
-
-  if (a instanceof Date && b instanceof Date) {
-    return a.getTime() - b.getTime();
-  }
-
-  if (isObjectIdLike(a) && isObjectIdLike(b)) {
-    const aHex = a.toHexString();
-    const bHex = b.toHexString();
-    if (aHex < bHex) return -1;
-    if (aHex > bHex) return 1;
-    return 0;
-  }
-
-  if (isBinaryValue(a) && isBinaryValue(b)) {
-    return compareBinary(a, b);
-  }
-
-  // For objects, use JSON string comparison as fallback
-  if (typeof a === 'object' && typeof b === 'object') {
-    const aStr = JSON.stringify(a);
-    const bStr = JSON.stringify(b);
-    if (aStr < bStr) return -1;
-    if (aStr > bStr) return 1;
-    return 0;
-  }
-
-  return 0;
+  return compare(a, b);
 }
 
 /**
@@ -254,7 +120,7 @@ export function getArraySortKey(arr: unknown[], direction: 1 | -1): unknown {
   // Find min (ascending) or max (descending) element
   let result = arr[0];
   for (let i = 1; i < arr.length; i++) {
-    const cmp = compareScalarValues(arr[i], result);
+    const cmp = compareSortKeys(arr[i], result);
     if (direction === 1 && cmp < 0) {
       result = arr[i]; // Found smaller element for ascending
     } else if (direction === -1 && cmp > 0) {
@@ -305,7 +171,7 @@ export function compareValuesForSort(a: unknown, b: unknown, direction: 1 | -1):
   const aKey = Array.isArray(a) ? getArraySortKey(a, direction) : a;
   const bKey = Array.isArray(b) ? getArraySortKey(b, direction) : b;
 
-  return compareScalarValues(aKey, bKey);
+  return compareSortKeys(aKey, bKey);
 }
 
 /**

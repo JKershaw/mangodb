@@ -5,8 +5,7 @@
  * JavaScript numbers are rendered as the driver would encode them: an integer
  * in the int32 range is an `int`, anything else (including -0) a `double`.
  */
-import { binaryParts } from './document-utils.ts';
-import { bsonTag, isBinaryValue, isObjectIdLike } from './bson-types.ts';
+import { binaryParts, bsonTag, isBinaryValue, isObjectIdLike } from './bson-types.ts';
 
 function isInt32(value: number): boolean {
   return (

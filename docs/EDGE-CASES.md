@@ -165,23 +165,20 @@ await collection.updateOne(
 
 ### BSON Type Ordering
 
-MongoDB sorts by type first, then value. MangoDB follows this order:
+MongoDB orders values by type first, then by value; the order is in the
+[manual](https://www.mongodb.com/docs/manual/reference/bson-type-comparison-order/). MangoDB uses
+that order for sort, indexes, `$gt`/`$gte`/`$lt`/`$lte`, `$min`/`$max` and the aggregation
+comparison operators, through one comparison (`compare` in `src/bson-types.ts`). Its answers are
+checked against a real MongoDB 8.2 for every BSON type. The differences that remain:
 
-1. Empty arrays
-2. Null / Undefined / Missing fields
-3. Numbers
-4. Strings
-5. Objects
-6. Non-empty arrays
-7. ObjectId
-8. Boolean
-9. Date
-
-```javascript
-// Documents with mixed types in 'value' field
-await collection.find({}).sort({ value: 1 }).toArray();
-// Order: null/missing, numbers, strings, objects, arrays, booleans, dates
-```
+- Numbers of every class (JS number, `Int32`, `Double`, `Long`, `Decimal128`) are one bracket and
+  compare by exact value, as on the server. `NaN` sorts before every number.
+- Strings compare by UTF-16 code unit, MongoDB by UTF-8 byte: they differ only for text mixing
+  characters above U+FFFF with characters from U+E000 to U+FFFF.
+- Range operators (`$gt` and the like) on an array field, `null` or a missing field are not yet
+  the server's: arrays are not compared, and `null` and missing fields count as below every value.
+- A `null`/missing document and an empty array sort as MongoDB does; an array sorts by its
+  smallest (ascending) or largest (descending) element.
 
 ### Array Field Sorting
 
@@ -303,7 +300,7 @@ in, so the differences that remain are:
 | `BSONRegExp` and `RegExp` | Read as a native `RegExp` (driver flag mapping: `i`, `m`, and `s` becomes `g`; a JS `s`/dotAll, `u`, `y` flag is not stored) | Same |
 | `$type: 'long'` and `$type: 'decimal'` | Match their own types | Match a stored `Long` beyond ±2^53 and a `Decimal128` |
 | Arithmetic on `Long` and `Decimal128` (`$add` and the like) | Typed arithmetic | Not supported: those operators only know JS numbers |
-| Ordering across `Long`, `Decimal128` and doubles | One numeric order | Not yet one numeric order: see "BSON Type Ordering" under Sort Behavior |
+| Ordering across `Long`, `Decimal128` and doubles | One numeric order | The same one numeric order (exact values): see [BSON Type Ordering](#bson-type-ordering) |
 
 A value made by another copy of the `bson` package (the `mongodb` driver ships its own) is
 recognised by its `_bsontype` tag, so an `ObjectId`, `Decimal128` or other bson value from the
