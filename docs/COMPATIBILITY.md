@@ -425,6 +425,8 @@ Differences from MongoDB in behaviour, each checked on both targets (mongod 8.2.
 | `ObjectId`, `Binary` and the other BSON types | Exported by `mongodb` | Not exported by `@jkershaw/mangodb`; import from `bson` |
 | A second `$geoNear` stage | Code 40603 (`$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?`) | Not refused: the pipeline runs. A `$geoNear` after any other stage but an empty `$match` is refused with 40603 on both |
 | `createIndex` on a collection that does not exist yet | Creates the collection; `listCollections()` lists it | `listCollections()` does not list it |
+| Two arrays in one key of a **non-unique** compound index, e.g. `createIndex({ a: 1, b: 1 })` then `insertOne({ a: [1, 2], b: [1] })` | Code 171, `cannot index parallel arrays [b] [a]` | Accepted. A **unique** compound index refuses it with 171 on both, because a unique key cannot be defined without the rule |
+| `createIndexes` with a batch in which one spec conflicts (85, 67, ...) | The whole batch fails and no index is created | The specs before the conflicting one are created, then it fails |
 
 ## Architectural Differences
 
@@ -542,10 +544,6 @@ Known differences:
 | Date-string parse errors | Include timelib diagnostics | First sentence only |
 | An option MangoDB does not implement, e.g. `collation` | Honoured | Throws `UnsupportedOptionError` (code 72, MangoDB's own text). See [Options](#options) |
 | Planner error text (`Tree:` dump) | Full canonical query | Exact for equality, comparison, `$in`, `$near`; approximate otherwise |
-| Unique index on an array field | Each element is a key; a repeat gives 11000 `dup key: { a: 1 }` | The array is compared as one value |
-| A second text index on a collection | Rejected (one text index per collection) | Allowed |
-| `$merge` with `on` fields lacking a unique index | Error 51183 | Not checked |
-| `$lookup` with `from: ''` | Error 73 (InvalidNamespace) | Not checked |
 
 ### Untrusted patterns
 
@@ -578,8 +576,8 @@ differs from a plain JavaScript object is that a document holding an own `__prot
 built with `Object.defineProperty`, so use `Object.hasOwn(doc, '__proto__')` to test for it.
 
 Follow-up work: parse-time argument checks (MAN-47), the `find`/optimize
-prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner wording
-(MAN-49), and the missing write and lookup checks (MAN-50).
+prefixes and slot-based engine codes (MAN-48), and PCRE/timelib/planner wording
+(MAN-49).
 
 ---
 

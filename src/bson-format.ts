@@ -75,9 +75,16 @@ export function formatBsonValue(value: unknown): string {
   return formatBsonDocument(value as Record<string, unknown>);
 }
 
-/** A document as the server prints it: `{ a: 1, b: "x" }`, or `{}`. */
-export function formatBsonDocument(doc: Record<string, unknown>): string {
-  const entries = Object.entries(doc).filter(([, v]) => v !== undefined);
+/**
+ * A document as the server prints it: `{ a: 1, b: "x" }`, or `{}`.
+ * An `undefined` field is left out unless `keepUndefined` is set: a duplicate
+ * key keeps it, because that is the key of an empty array, `{ a: undefined }`.
+ */
+export function formatBsonDocument(
+  doc: Record<string, unknown>,
+  options: { keepUndefined?: boolean } = {},
+): string {
+  const entries = Object.entries(doc).filter(([, v]) => options.keepUndefined || v !== undefined);
   if (entries.length === 0) return '{}';
   return `{ ${entries.map(([k, v]) => `${k}: ${formatBsonValue(v)}`).join(', ')} }`;
 }

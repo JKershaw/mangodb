@@ -10,6 +10,7 @@
  */
 
 import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
 import { createTestClient, getTestModeName, type TestClient } from '../../test-harness.ts';
 import { assertServerError, type ExpectedServerError } from './assert-server-error.ts';
 
@@ -1129,6 +1130,258 @@ describe(`Aggregation stage errors (${getTestModeName()})`, () => {
           message: executor(
             '$merge could not find a matching document in the target collection for at least one document in the source collection'
           ),
+        }),
+      },
+    ]);
+  });
+
+  describe('$merge needs a unique index on its on fields (MAN-50)', () => {
+    let n = 0;
+    const NO_INDEX = 'Cannot find index to verify that join fields will be unique';
+
+    /** Merge `c` (documents with `_id` and `a`) into a new target set up by `setup`. */
+    async function merge(
+      setup: ((target: any) => Promise<void>) | null,
+      stage: Record<string, unknown>,
+      before: Stage[] = []
+    ): Promise<{ target: any; name: string }> {
+      const db = client.db(dbName);
+      const name = `m50_${n++}`;
+      const target = db.collection(name) as any;
+      if (setup) await setup(target);
+      await db
+        .collection('c')
+        .aggregate([...before, { $merge: { into: name, ...stage } }])
+        .toArray();
+      return { target, name };
+    }
+
+    const unique =
+      (key: Record<string, unknown>, options: Record<string, unknown> = {}) =>
+      async (target: any) => {
+        await target.createIndex(key, { unique: true, ...options });
+      };
+
+    const refused: Array<[string, ((t: any) => Promise<void>) | null, Record<string, unknown>]> = [
+      ['a plain index', async (t) => void (await t.createIndex({ a: 1 })), { on: 'a' }],
+      [
+        'a target without the index',
+        async (t) => void (await t.insertOne({ _id: 9 })),
+        { on: 'a' },
+      ],
+      ['a target that does not exist', null, { on: 'a' }],
+      [
+        'a target that does not exist, whenNotMatched: fail',
+        null,
+        { on: 'a', whenNotMatched: 'fail' },
+      ],
+      ['an index with more fields than on', unique({ a: 1, s: 1 }), { on: 'a' }],
+      ['an index with fewer fields than on', unique({ a: 1 }), { on: ['a', 's'] }],
+      [
+        'a partial unique index',
+        unique({ a: 1 }, { partialFilterExpression: { s: 'x' } }),
+        { on: 'a' },
+      ],
+      ['a hashed index', async (t) => void (await t.createIndex({ a: 'hashed' })), { on: 'a' }],
+      [
+        'a unique index with a collation',
+        unique({ a: 1 }, { collation: { locale: 'en' } }),
+        { on: 'a' },
+      ],
+      ['a wildcard index', async (t) => void (await t.createIndex({ '$**': 1 })), { on: 'a' }],
+    ];
+    for (const [label, setup, stage] of refused) {
+      it(`refuses ${label}`, async () => {
+        await assertServerError(() => merge(setup, stage), {
+          code: 51183,
+          codeName: 'Location51183',
+          message: NO_INDEX,
+        });
+      });
+    }
+
+    const accepted: Array<[string, ((t: any) => Promise<void>) | null, Record<string, unknown>]> = [
+      ['the default _id', null, {}],
+      ['on _id', null, { on: '_id' }],
+      ['on [_id]', null, { on: ['_id'] }],
+      ['a unique index', unique({ a: 1 }), { on: 'a' }],
+      ['a descending unique index', unique({ a: -1 }), { on: 'a' }],
+      ['fields in another order', unique({ s: -1, a: 1 }), { on: ['a', 's'] }],
+      ['a sparse unique index', unique({ a: 1 }, { sparse: true }), { on: 'a' }],
+      ['a hidden unique index', unique({ a: 1 }, { hidden: true }), { on: 'a' }],
+      ['a TTL unique index', unique({ a: 1 }, { expireAfterSeconds: 1000 }), { on: 'a' }],
+      [
+        'a unique index with the simple collation',
+        unique({ a: 1 }, { collation: { locale: 'simple' } }),
+        { on: 'a' },
+      ],
+      ['a unique index on _id and another field', unique({ _id: 1, a: 1 }), { on: ['_id', 'a'] }],
+    ];
+    for (const [label, setup, stage] of accepted) {
+      it(`accepts ${label}`, async () => {
+        const { target } = await merge(setup, stage);
+        assert.strictEqual(await target.countDocuments({}), 2);
+      });
+    }
+
+    it('checks before any stage runs: 51183 comes before an upstream failure', async () => {
+      await assertServerError(
+        () => merge(null, { on: 'a' }, [{ $project: { x: { $divide: [1, 0] } } }]),
+        { code: 51183, codeName: 'Location51183', message: NO_INDEX }
+      );
+    });
+
+    it('writes nothing when the check fails', async () => {
+      const db = client.db(dbName);
+      const name = `m50_${n++}`;
+      await db.collection(name).insertOne({ _id: 100, a: 1 });
+      await assert.rejects(
+        db
+          .collection('c')
+          .aggregate([{ $merge: { into: name, on: 'a' } }])
+          .toArray()
+      );
+      assert.strictEqual(await db.collection(name).countDocuments({}), 1);
+    });
+
+    it('the modes are checked before the index', async () => {
+      await assertServerError(
+        () => merge(null, { on: 'a', whenMatched: 'fail', whenNotMatched: 'discard' }),
+        {
+          code: 51181,
+          codeName: 'Location51181',
+          message:
+            "Combination of $merge modes 'whenMatched: fail' and 'whenNotMatched: discard' is not supported",
+        }
+      );
+    });
+
+    const badOn: Array<[string, unknown, number, string]> = [
+      [
+        'a number',
+        5,
+        51186,
+        "$merge 'on' field  must be either a string or an array of strings, but found int",
+      ],
+      [
+        'an object',
+        {},
+        51186,
+        "$merge 'on' field  must be either a string or an array of strings, but found object",
+      ],
+      [
+        'null',
+        null,
+        51186,
+        "$merge 'on' field  must be either a string or an array of strings, but found null",
+      ],
+      [
+        'an empty array',
+        [],
+        51187,
+        "If explicitly specifying $merge 'on', must include at least one field",
+      ],
+      [
+        'an array holding a number',
+        [5],
+        51134,
+        "$merge 'on' array elements must be strings, but found int",
+      ],
+      ['an empty string', '', 40352, 'FieldPath cannot be constructed with empty string'],
+      [
+        'an empty string in an array',
+        [''],
+        40352,
+        'FieldPath cannot be constructed with empty string',
+      ],
+      ['a field twice', ['a', 'a'], 31465, "Found a duplicate field 'a'"],
+      ['a path ending in a dot', 'a.', 40353, "FieldPath must not end with a '.'."],
+    ];
+    for (const [label, on, code, message] of badOn) {
+      it(`on as ${label}`, async () => {
+        await assertServerError(() => merge(unique({ a: 1 }), { on }), {
+          code,
+          codeName: `Location${code}`,
+          message,
+        });
+      });
+    }
+  });
+
+  describe('a collection named by an empty string (MAN-50)', () => {
+    const empty = (text: string): (() => ExpectedServerError) => {
+      return () => ({
+        code: 73,
+        codeName: 'InvalidNamespace',
+        message: text.replace('<db>', dbName),
+      });
+    };
+    run([
+      {
+        name: '$lookup from an empty name',
+        pipeline: [{ $lookup: { from: '', localField: 'a', foreignField: 'a', as: 'x' } }],
+        expected: empty('invalid $lookup namespace: <db>'),
+      },
+      {
+        name: '$lookup from an empty name, pipeline form',
+        pipeline: [{ $lookup: { from: '', pipeline: [], as: 'x' } }],
+        expected: empty('invalid $lookup namespace: <db>'),
+      },
+      {
+        name: '$lookup from an empty name, no fields: the namespace first',
+        pipeline: [{ $lookup: { from: '', as: 'x' } }],
+        expected: empty('invalid $lookup namespace: <db>'),
+      },
+      {
+        name: '$lookup from an empty name, one field only: the namespace first',
+        pipeline: [{ $lookup: { from: '', localField: 'a', as: 'x' } }],
+        expected: empty('invalid $lookup namespace: <db>'),
+      },
+      {
+        name: '$graphLookup from an empty name',
+        pipeline: [
+          {
+            $graphLookup: {
+              from: '',
+              startWith: '$a',
+              connectFromField: 'a',
+              connectToField: 'a',
+              as: 'x',
+            },
+          },
+        ],
+        expected: empty('invalid $graphLookup namespace: <db>'),
+      },
+      {
+        name: '$unionWith an empty name',
+        pipeline: [{ $unionWith: '' }],
+        expected: () => ({
+          code: 73,
+          codeName: 'InvalidNamespace',
+          message: executor(`Namespace ${dbName}is not a valid collection name`),
+        }),
+      },
+      {
+        name: '$unionWith { coll: empty }',
+        pipeline: [{ $unionWith: { coll: '' } }],
+        expected: () => ({
+          code: 73,
+          codeName: 'InvalidNamespace',
+          message: executor(`Namespace ${dbName}is not a valid collection name`),
+        }),
+      },
+      {
+        name: '$out an empty name',
+        pipeline: [{ $out: '' }],
+        expected: empty('Invalid $out target namespace, <db>'),
+      },
+      {
+        name: '$merge into an empty name',
+        pipeline: [{ $merge: { into: '' } }],
+        expected: () => ({
+          code: 5786800,
+          codeName: 'Location5786800',
+          message: "$merge 'into' field cannot be an empty string",
         }),
       },
     ]);
