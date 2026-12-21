@@ -469,10 +469,11 @@ export class IndexManager {
    * fields, and optionally a range on the next field.
    *
    * The result is a superset of the documents that satisfy those conditions:
-   * every one is returned, and some others may be (for example a range
-   * returns values of other types when only one bound is given and the types
-   * sort together). The caller applies the full filter. The order is the
-   * index's, not the collection's.
+   * every one is returned, and some others may be (for example a range with
+   * two bounds of different types returns the plain key range between them,
+   * and an upper bound alone also returns null keys, as the matcher does).
+   * A single bound returns only keys of its own type. The caller applies the
+   * full filter. The order is the index's, not the collection's.
    *
    * @param indexName - Name of the index to use
    * @param equalityValues - Values for the first N index fields
