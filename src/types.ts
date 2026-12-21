@@ -198,10 +198,12 @@ export type ArrayFilter = Record<string, unknown>;
  * Options for update operations (updateOne and updateMany).
  * @property upsert - When true, creates a new document if no document matches the filter
  * @property arrayFilters - Array of filter documents for positional update operators ($[identifier])
+ * @property hint - Index name or key pattern the filter should use (accepted; not yet checked, see docs/COMPATIBILITY.md)
  */
 export interface UpdateOptions {
   upsert?: boolean;
   arrayFilters?: ArrayFilter[];
+  hint?: string | Record<string, unknown>;
 }
 
 /**
@@ -323,12 +325,16 @@ export interface FindOneAndReplaceOptions {
  * @property sort - Determines which document to update when multiple documents match (1 for ascending, -1 for descending)
  * @property upsert - When true, creates a new document if no document matches the filter
  * @property returnDocument - Specifies whether to return the document before ("before") or after ("after") the update
+ * @property arrayFilters - Array of filter documents for positional update operators ($[identifier])
+ * @property hint - Index name or key pattern the filter should use (accepted; not yet checked, see docs/COMPATIBILITY.md)
  */
 export interface FindOneAndUpdateOptions {
   projection?: ProjectionSpec;
   sort?: Record<string, 1 | -1>;
   upsert?: boolean;
   returnDocument?: 'before' | 'after';
+  arrayFilters?: ArrayFilter[];
+  hint?: string | Record<string, unknown>;
 }
 
 /**
@@ -344,8 +350,20 @@ export interface FindOneAndUpdateOptions {
  */
 export interface BulkWriteOperation<T> {
   insertOne?: { document: T };
-  updateOne?: { filter: Filter<T>; update: UpdateOperators; upsert?: boolean };
-  updateMany?: { filter: Filter<T>; update: UpdateOperators; upsert?: boolean };
+  updateOne?: {
+    filter: Filter<T>;
+    update: UpdateOperators;
+    upsert?: boolean;
+    arrayFilters?: ArrayFilter[];
+    hint?: string | Record<string, unknown>;
+  };
+  updateMany?: {
+    filter: Filter<T>;
+    update: UpdateOperators;
+    upsert?: boolean;
+    arrayFilters?: ArrayFilter[];
+    hint?: string | Record<string, unknown>;
+  };
   deleteOne?: { filter: Filter<T> };
   deleteMany?: { filter: Filter<T> };
   replaceOne?: { filter: Filter<T>; replacement: T; upsert?: boolean };
