@@ -31,7 +31,7 @@ import {
   type TestClient,
   type TestCollection,
 } from '../../test-harness.ts';
-import { ScanBaseline, scanOnTwin } from './scan-baseline.ts';
+import { ScanBaseline, indexLookups, scanOnTwin } from './scan-baseline.ts';
 
 type Doc = { _id: unknown; [field: string]: unknown };
 type Filter = Record<string, unknown>;
@@ -56,17 +56,6 @@ async function run(
   return docs.map((d) => idKey(d._id));
 }
 
-/**
- * Index lookups this client has made on a collection. MangoDB only (the hook
- * is a counter on the collection's IndexManager, not public API); null on
- * MongoDB, where the assertions on it are skipped.
- */
-function lookupCount(collection: TestCollection<Doc>): number | null {
-  if (isMongoDBMode()) return null;
-  return (collection as unknown as { indexManager: { indexLookupCount: number } }).indexManager
-    .indexLookupCount;
-}
-
 /** Set in `before`: the twin factory for this run's database. */
 let baseline: ScanBaseline;
 
@@ -84,9 +73,9 @@ async function assertSameAsScan(
   expect: Expect = 'either',
   label = JSON.stringify(filter)
 ): Promise<string[]> {
-  const before = lookupCount(collection);
+  const before = indexLookups(collection);
   const indexed = await run(collection, filter, options);
-  const after = lookupCount(collection);
+  const after = indexLookups(collection);
   const twin = await baseline.scanOf(collection);
   const scanned = await scanOnTwin(twin, filter, label, () => run(twin, filter, options));
   if (isMongoDBMode()) {
@@ -611,9 +600,9 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
             picked.map((s) => [s.key, s.options])
           )}) query ${q}: ${JSON.stringify(filter, (_k, v) => (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v))}\ndocuments: ${docsLabel}`;
 
-          const lookups = lookupCount(c);
+          const lookups = indexLookups(c);
           await assertSameAsScan(c, filter, {}, 'either', label);
-          if (lookups !== null && lookupCount(c)! > lookups) planned++;
+          if (lookups !== null && indexLookups(c)! > lookups) planned++;
           total++;
 
           await assertSameAsScan(

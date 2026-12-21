@@ -5,7 +5,9 @@
  * - Without MONGODB_URI: Tests run against MangoDB
  * - With MONGODB_URI: Tests run against MongoDB
  *
- * Additionally supports dual-target comparison mode for finding behavioral differences.
+ * Additionally supports dual-target comparison mode for finding behavioral differences. That mode
+ * needs MONGODB_URI: without it the dual-target tests are skipped, and under CI=true they fail
+ * (see dualTargetPolicy in config.ts).
  */
 
 import * as fc from 'fast-check';
@@ -59,13 +61,6 @@ const MONGODB_URI = process.env.MONGODB_URI;
 
 // Re-export for convenience
 export { isMongoDBMode, getTestModeName };
-
-/**
- * Check if MongoDB is available for dual-target comparison.
- */
-export function isMongoDBAvailable(): boolean {
-  return !!MONGODB_URI;
-}
 
 /**
  * Create a fuzz context using the standard test harness.
@@ -191,19 +186,16 @@ export function compareResults(
 
   // Nothing is stripped or reordered: `_id` is output (a `$group` key, a document's id) and
   // key order is part of a document. Inserts share their ids (insertIntoBoth), so ids agree.
-  const normalizedMango = mangoResult;
-  const normalizedMongo = mongoResult;
-
-  const equal = deepBsonEqual(normalizedMango, normalizedMongo);
+  const equal = deepBsonEqual(mangoResult, mongoResult);
 
   if (!equal) {
     differences.push(`Results differ at ${context}`);
 
     // Add more specific difference info for debugging
-    if (Array.isArray(normalizedMango) && Array.isArray(normalizedMongo)) {
-      if (normalizedMango.length !== normalizedMongo.length) {
+    if (Array.isArray(mangoResult) && Array.isArray(mongoResult)) {
+      if (mangoResult.length !== mongoResult.length) {
         differences.push(
-          `Array length: MangoDB=${normalizedMango.length}, MongoDB=${normalizedMongo.length}`
+          `Array length: MangoDB=${mangoResult.length}, MongoDB=${mongoResult.length}`
         );
       }
     }
@@ -212,8 +204,8 @@ export function compareResults(
   return {
     equal,
     differences,
-    mangoResult: normalizedMango,
-    mongoResult: normalizedMongo,
+    mangoResult,
+    mongoResult,
   };
 }
 
