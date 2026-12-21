@@ -30,6 +30,7 @@ import {
   MongoRuntimeError,
 } from './errors.ts';
 import { Mutex } from './mutex.ts';
+import { assertDirectChild } from './storage-paths.ts';
 import type { Document, Filter, FindOptions } from './types.ts';
 
 /** Default chunk size, same as the driver (255 KiB). */
@@ -157,6 +158,9 @@ export class GridFSBucket {
       );
     }
     const dir = join(db._storagePath(), bucketName);
+    // The check above is the bucket-name rule; this one is the containment
+    // guarantee every other name gets from storage-paths.ts.
+    assertDirectChild(db._storagePath(), dir);
     this.s = {
       db,
       options: {
