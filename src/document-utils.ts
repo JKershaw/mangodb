@@ -370,9 +370,10 @@ export function getValueByPath(doc: unknown, path: string): unknown {
 /**
  * Set a value at a given path using dot notation.
  * @description Sets a value at the specified path, creating intermediate objects or arrays
- * as needed. Walks and writes own properties only: a segment that exists only as an inherited
- * name (`constructor`, `__proto__`) counts as absent and is replaced by an own field (MAN-60). If a numeric segment follows, creates an array; otherwise creates an object.
- * Mutates the document in place.
+ * as needed. If a numeric segment follows, creates an array; otherwise creates an object.
+ * Mutates the document in place. Walks and writes own properties only: a segment that exists
+ * only as an inherited name (`constructor`, `__proto__`) counts as absent and is replaced by
+ * an own field (MAN-60).
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
  * @param value - The value to set at the path
@@ -410,8 +411,8 @@ export function setValueByPath(doc: Record<string, unknown>, path: string, value
  * Delete a value at a given path using dot notation.
  * @description Removes the property at the specified path from the document. If any intermediate
  * path segment isn't an own property or isn't an object, or the last segment isn't an own
- * property, the operation does nothing: an inherited name is never deleted (MAN-60). Mutates the document
- * in place.
+ * property, the operation does nothing. Mutates the document in place. An inherited name is
+ * never deleted (MAN-60).
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
  * @example
