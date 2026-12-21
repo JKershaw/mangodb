@@ -2,6 +2,7 @@
  * Type conversion expression operators.
  */
 import { ObjectId } from 'bson';
+import { isObjectIdLike } from '../../bson-types.ts';
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getValueByPath } from '../../utils.ts';
@@ -124,9 +125,6 @@ function numberToInteger(value: number, bits: 32 | 64): number {
   return truncated;
 }
 
-const isObjectId = (value: unknown): boolean =>
-  !!value && typeof (value as { toHexString?: unknown }).toHexString === 'function';
-
 function convertToInt(value: unknown): number {
   if (typeof value === 'number') return numberToInteger(value, 32);
   if (typeof value === 'boolean') return value ? 1 : 0;
@@ -175,12 +173,12 @@ function convertToDate(value: unknown): Date {
     }
     return parsed;
   }
-  if (isObjectId(value)) return (value as ObjectId).getTimestamp();
+  if (isObjectIdLike(value)) return value.getTimestamp();
   throw unsupported(value, 'date');
 }
 
 function convertToObjectId(value: unknown): ObjectId {
-  if (isObjectId(value)) return value as ObjectId;
+  if (isObjectIdLike(value)) return value as ObjectId;
   if (typeof value === 'string') {
     const fail = (reason: string) =>
       new MongoServerError(`Failed to parse objectId '${value}'${NO_ON_ERROR}: ${reason}`, 241);
@@ -200,7 +198,7 @@ function convertToString(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof Date) return value.toISOString();
-  if (isObjectId(value)) return (value as ObjectId).toHexString();
+  if (isObjectIdLike(value)) return value.toHexString();
   throw unsupported(value, 'string');
 }
 
@@ -300,9 +298,7 @@ export function evalType(
     return 'array';
   }
 
-  if (value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-    return 'objectId';
-  }
+  if (isObjectIdLike(value)) return 'objectId';
 
   if (typeof value === 'object') {
     return 'object';

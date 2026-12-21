@@ -11,7 +11,7 @@ import {
   getBSONTypeCode,
   matchesBSONType,
 } from '../query-matcher.ts';
-import { getOwn, hasOwn, valuesEqual } from '../document-utils.ts';
+import { getOwn, hasOwn, isPlainObject, valuesEqual } from '../document-utils.ts';
 import { MongoServerError } from '../errors.ts';
 import { assertSafeRegex } from '../regex-guard.ts';
 import { serverTypeName } from '../utils.ts';
@@ -176,19 +176,6 @@ function checkSchemaKeywords(schema: MongoJSONSchema): void {
       throw new MongoServerError("$jsonSchema keyword 'required' cannot be an empty array", 9);
     }
   }
-}
-
-/**
- * Check if value is a plain object (not array, not null, not special type).
- */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    !(value instanceof Date) &&
-    !(value instanceof RegExp)
-  );
 }
 
 /**
