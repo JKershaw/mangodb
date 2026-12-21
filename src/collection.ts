@@ -27,6 +27,7 @@ import type {
   DeleteResult,
   UpdateResult,
   UpdateOptions,
+  ArrayFilter,
   FindOptions,
   UpdateOperators,
   FindOneAndDeleteOptions,
@@ -65,7 +66,6 @@ import {
   createDocumentFromFilter,
   validateReplacement,
   validateUpdateDocument,
-  type PositionalContext,
 } from './update-operators.ts';
 
 import { IndexManager } from './index-manager.ts';
@@ -88,6 +88,28 @@ import { extractNearQuery, evaluateNear, GeoIndexRequiredError } from './geo/ind
 
 // Re-export types for backward compatibility
 export type { IndexKeySpec, CreateIndexOptions, IndexInfo };
+
+/** What every update verb passes to the one update core (`MangoCollection.runUpdate`). */
+interface UpdateCoreOptions {
+  arrayFilters?: ArrayFilter[];
+  upsert?: boolean;
+  /** Which document `limitOne` takes: the first in this order (findOneAndUpdate). */
+  sort?: Record<string, 1 | -1>;
+  /** Update the first match only (updateOne, findOneAndUpdate), not every match. */
+  limitOne: boolean;
+  /** The command a failure is reported under: `Plan executor error during <command>`. */
+  command: 'update' | 'findAndModify';
+}
+
+/** What the update core did, for each verb to shape into its own result. */
+interface UpdateRun<T> {
+  matchedCount: number;
+  modifiedCount: number;
+  /** The document an upsert inserted. */
+  upserted: T | null;
+  /** The first document updated, as it was and as it is now. */
+  first: { before: T; after: T } | null;
+}
 
 /**
  * Prefix an error raised while applying a write to a matched document the
@@ -1097,59 +1119,15 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async findOne(filter: Filter<T> = {}, options: FindOptions = {}): Promise<T | null> {
-    // Unsorted plain scan: read only as far as the first match after `skip`.
-    // A sort needs every match to know which is first, so it materializes.
-    if (!options.sort) {
-      const stream = await this.streamIfScan(filter);
-      if (stream) {
-        let toSkip = options.skip && options.skip > 0 ? options.skip : 0;
-        for await (const doc of stream) {
-          if (toSkip > 0) {
-            toSkip--;
-            continue;
-          }
-          return options.projection ? applyProjection(doc, options.projection) : doc;
-        }
-        return null;
-      }
+    // The find cursor, limited to one: sort, skip, projection and their errors are
+    // find's own. A plain scan still stops at the first match (see `streamIfScan`);
+    // a limit met closes the cursor and with it the file.
+    const cursor = this.find(filter, { ...options, limit: undefined }).limit(1);
+    try {
+      return await cursor.next();
+    } finally {
+      await cursor.close();
     }
-
-    const { documents, stamp } = await this.readDocumentsWithStamp();
-
-    // Check if this is a text search query - always use filterWithTextSupport for $text
-    const hasTextQuery = hasTextSearch(filter);
-
-    // Try to use index lookup for better performance (skip for $text queries)
-    let filtered = hasTextQuery ? null : await this.tryIndexLookup(filter, documents, stamp);
-
-    // Fallback to full scan if index couldn't be used
-    if (filtered === null) {
-      filtered = await this.filterWithTextSupport(documents, filter);
-    }
-
-    if (filtered.length === 0) {
-      return null;
-    }
-
-    // Apply sort if specified
-    if (options.sort) {
-      filtered = this.sortDocuments(filtered, options.sort);
-    }
-
-    // Apply skip if specified
-    if (options.skip && options.skip > 0) {
-      filtered = filtered.slice(options.skip);
-    }
-
-    if (filtered.length === 0) {
-      return null;
-    }
-
-    const doc = filtered[0];
-    if (options.projection) {
-      return applyProjection(doc, options.projection);
-    }
-    return doc;
   }
 
   /**
@@ -1604,101 +1582,137 @@ export class MangoCollection<T extends Document = Document> {
     return false;
   }
 
+  /**
+   * The one update entry point: updateOne, updateMany and findOneAndUpdate (and so
+   * bulk writes, which call the verbs) all run it, so an option or an operator form
+   * is honoured by all of them or by none. The verb keeps only what is its own: how
+   * the result is shaped and how its errors are reported.
+   */
+  private async runUpdate(
+    filter: Filter<T>,
+    update: UpdateOperators,
+    options: UpdateCoreOptions
+  ): Promise<UpdateRun<T>> {
+    // Errors in the update document itself are raised even if nothing matches.
+    validateUpdateDocument(update, options.arrayFilters);
+    return withLocks([this.lockKey], () => this.updateLocked(filter, update, options));
+  }
+
+  /**
+   * Match, apply and write, under the file lock. Picks the documents (all matches,
+   * or the first one in `sort` order for `limitOne`), applies the update to each with
+   * its `arrayFilters` and its matched array index, checks `_id` and unique
+   * constraints, and writes once. Throws the bare error; the caller names the command.
+   */
+  private async updateLocked(
+    filter: Filter<T>,
+    update: UpdateOperators,
+    options: UpdateCoreOptions
+  ): Promise<UpdateRun<T>> {
+    const documents = await this.readDocuments();
+
+    // A filter the server rejects is rejected with its own message, not the plan
+    // executor's, so matching is outside the try below.
+    let targets: T[] = [];
+    for (const doc of documents) {
+      if (!matchesFilter(doc, filter)) continue;
+      targets.push(doc);
+      if (options.limitOne && !options.sort) break;
+    }
+    if (options.sort) targets = this.sortDocuments(targets, options.sort);
+    if (options.limitOne) targets = targets.slice(0, 1);
+
+    const run: UpdateRun<T> = {
+      matchedCount: targets.length,
+      modifiedCount: 0,
+      upserted: null,
+      first: null,
+    };
+    if (targets.length === 0 && !options.upsert) return run;
+
+    const replacements = new Map<T, T>();
+    const modifiedDocs: T[] = [];
+    let upserted: T | null = null;
+    try {
+      for (const doc of targets) {
+        const updatedDoc = applyUpdateOperators(doc, update, {
+          arrayFilters: options.arrayFilters,
+          matchedArrayIndex: this.findMatchedArrayIndices(doc, filter),
+        });
+        assertIdUnchangedByUpdate(doc, updatedDoc);
+
+        const changed = !documentsEqual(doc, updatedDoc);
+        if (changed) {
+          replacements.set(doc, updatedDoc);
+          modifiedDocs.push(updatedDoc);
+        }
+        run.first ??= { before: doc, after: changed ? updatedDoc : doc };
+      }
+
+      if (targets.length === 0) {
+        upserted = this.buildUpsertDocument(filter, update, options.arrayFilters);
+        modifiedDocs.push(upserted);
+      }
+
+      if (modifiedDocs.length > 0) {
+        await this.indexManager.checkUniqueConstraints(
+          modifiedDocs,
+          documents.filter((doc) => !replacements.has(doc))
+        );
+      }
+    } catch (error) {
+      throw planExecutorError(error, options.command);
+    }
+
+    const next = documents.map((doc) => replacements.get(doc) ?? doc);
+    if (upserted) next.push(upserted);
+    await this.writeDocuments(next);
+
+    run.modifiedCount = replacements.size;
+    run.upserted = upserted;
+    return run;
+  }
+
+  /**
+   * The document an upsert inserts: the filter's equality fields, then `$setOnInsert`,
+   * then the update's operators, with an `_id` of its own if none of those gave one.
+   */
+  private buildUpsertDocument(
+    filter: Filter<T>,
+    update: UpdateOperators,
+    arrayFilters: ArrayFilter[] | undefined
+  ): T {
+    const baseDoc = createDocumentFromFilter(filter);
+
+    // Apply $setOnInsert fields - only during upsert insert
+    if (update.$setOnInsert) {
+      for (const [path, value] of Object.entries(update.$setOnInsert)) {
+        setValueByPath(baseDoc as Record<string, unknown>, path, value);
+      }
+    }
+
+    return this.withGeneratedId(applyUpdateOperators(baseDoc, update, { arrayFilters }));
+  }
+
   private async performUpdate(
     filter: Filter<T>,
     update: UpdateOperators,
     options: UpdateOptions,
     limitOne: boolean
   ): Promise<UpdateResult> {
-    // Errors in the update document itself are raised even if nothing matches.
-    validateUpdateDocument(update, options.arrayFilters);
-
-    return withLocks([this.lockKey], async () => {
-      const documents = await this.readDocuments();
-      let matchedCount = 0;
-      let modifiedCount = 0;
-      let upsertedId: ObjectId | null = null;
-      let upsertedCount = 0;
-
-      const updatedDocuments: T[] = [];
-      const modifiedDocs: T[] = [];
-      const unchangedDocs: T[] = [];
-
-      // Create context for positional update operators
-      const baseContext: PositionalContext = {
-        arrayFilters: options.arrayFilters,
-      };
-
-      try {
-        for (const doc of documents) {
-          const shouldMatch = limitOne ? matchedCount === 0 : true;
-
-          if (shouldMatch && matchesFilter(doc, filter)) {
-            matchedCount++;
-
-            // Track matched array indices for $ positional operator
-            const matchedArrayIndex = this.findMatchedArrayIndices(doc, filter);
-            const context: PositionalContext = {
-              ...baseContext,
-              matchedArrayIndex,
-            };
-
-            const updatedDoc = applyUpdateOperators(doc, update, context);
-            assertIdUnchangedByUpdate(doc, updatedDoc);
-
-            if (!documentsEqual(doc, updatedDoc)) {
-              modifiedCount++;
-              modifiedDocs.push(updatedDoc);
-              updatedDocuments.push(updatedDoc);
-            } else {
-              unchangedDocs.push(doc);
-              updatedDocuments.push(doc);
-            }
-          } else {
-            unchangedDocs.push(doc);
-            updatedDocuments.push(doc);
-          }
-        }
-
-        if (matchedCount === 0 && options.upsert) {
-          const baseDoc = createDocumentFromFilter(filter);
-
-          // Apply $setOnInsert fields - only during upsert insert
-          if (update.$setOnInsert) {
-            for (const [path, value] of Object.entries(update.$setOnInsert)) {
-              setValueByPath(baseDoc as Record<string, unknown>, path, value);
-            }
-          }
-
-          const newDoc = applyUpdateOperators(baseDoc, update, baseContext);
-
-          if (!('_id' in newDoc)) {
-            (newDoc as Record<string, unknown>)._id = new ObjectId();
-          }
-
-          upsertedId = (newDoc as unknown as { _id: ObjectId })._id;
-          upsertedCount = 1;
-          modifiedDocs.push(newDoc);
-          updatedDocuments.push(newDoc);
-        }
-
-        if (modifiedDocs.length > 0) {
-          await this.indexManager.checkUniqueConstraints(modifiedDocs, unchangedDocs);
-        }
-      } catch (error) {
-        throw planExecutorError(error, 'update');
-      }
-
-      await this.writeDocuments(updatedDocuments);
-
-      return {
-        acknowledged: true,
-        matchedCount,
-        modifiedCount,
-        upsertedCount,
-        upsertedId,
-      };
+    const run = await this.runUpdate(filter, update, {
+      arrayFilters: options.arrayFilters,
+      upsert: options.upsert,
+      limitOne,
+      command: 'update',
     });
+    return {
+      acknowledged: true,
+      matchedCount: run.matchedCount,
+      modifiedCount: run.modifiedCount,
+      upsertedCount: run.upserted ? 1 : 0,
+      upsertedId: run.upserted ? (run.upserted as unknown as { _id: ObjectId })._id : null,
+    };
   }
 
   /**
@@ -1854,10 +1868,7 @@ export class MangoCollection<T extends Document = Document> {
 
     if (matches.length === 0) {
       if (options.upsert) {
-        const newDoc = { ...replacement } as T;
-        if (!('_id' in newDoc)) {
-          (newDoc as Record<string, unknown>)._id = new ObjectId();
-        }
+        const newDoc = this.withGeneratedId(replacement);
         try {
           await this.indexManager.checkUniqueConstraints([newDoc], documents);
         } catch (error) {
@@ -2111,10 +2122,7 @@ export class MangoCollection<T extends Document = Document> {
 
       if (matches.length === 0) {
         if (options.upsert) {
-          const newDoc = { ...replacement } as T;
-          if (!('_id' in newDoc)) {
-            (newDoc as Record<string, unknown>)._id = new ObjectId();
-          }
+          const newDoc = this.withGeneratedId(replacement);
 
           try {
             await this.indexManager.checkUniqueConstraints([newDoc], documents);
@@ -2234,95 +2242,29 @@ export class MangoCollection<T extends Document = Document> {
     update: UpdateOperators,
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
-    validateUpdateDocument(update);
-
-    return withLocks([this.lockKey], async () => {
-      const documents = await this.readDocuments();
-      const returnAfter = options.returnDocument === 'after';
-
-      let matches = documents.filter((doc) => matchesFilter(doc, filter));
-
-      if (matches.length === 0) {
-        if (options.upsert) {
-          const baseDoc = createDocumentFromFilter(filter);
-
-          // Apply $setOnInsert fields - only during upsert insert
-          if (update.$setOnInsert) {
-            for (const [path, value] of Object.entries(update.$setOnInsert)) {
-              setValueByPath(baseDoc as Record<string, unknown>, path, value);
-            }
-          }
-
-          let newDoc: T;
-          try {
-            newDoc = applyUpdateOperators(baseDoc, update);
-            if (!('_id' in newDoc)) {
-              (newDoc as Record<string, unknown>)._id = new ObjectId();
-            }
-            await this.indexManager.checkUniqueConstraints([newDoc], documents);
-          } catch (error) {
-            throw planExecutorError(error, 'findAndModify');
-          }
-
-          documents.push(newDoc);
-          await this.writeDocuments(documents);
-
-          if (returnAfter) {
-            // Clone so the result is driver-shaped (Buffer -> Binary) and
-            // does not alias the caller's input or the stored document.
-            const out = cloneDocument(newDoc);
-            return options.projection ? applyProjection(out, options.projection) : out;
-          }
-          return null;
-        }
-        return null;
-      }
-
-      if (options.sort) {
-        matches = this.sortDocuments(matches, options.sort);
-      }
-
-      const docToUpdate = matches[0];
-      const originalId = (docToUpdate as { _id?: ObjectId })._id;
-
-      let updatedDoc: T;
-      try {
-        updatedDoc = applyUpdateOperators(docToUpdate, update);
-        assertIdUnchangedByUpdate(docToUpdate, updatedDoc);
-      } catch (error) {
-        throw planExecutorError(error, 'findAndModify');
-      }
-
-      const updatedDocuments: T[] = [];
-      const unchangedDocs: T[] = [];
-      let updated = false;
-
-      for (const doc of documents) {
-        const id = (doc as { _id?: unknown })._id;
-        if (!updated && idsEqual(id, originalId)) {
-          updatedDocuments.push(updatedDoc);
-          updated = true;
-        } else {
-          updatedDocuments.push(doc);
-          unchangedDocs.push(doc);
-        }
-      }
-
-      try {
-        await this.indexManager.checkUniqueConstraints([updatedDoc], unchangedDocs);
-      } catch (error) {
-        throw planExecutorError(error, 'findAndModify');
-      }
-
-      await this.writeDocuments(updatedDocuments);
-
-      const resultDoc = cloneDocument(returnAfter ? updatedDoc : docToUpdate);
-      if (options.projection) {
-        return applyProjection(resultDoc, options.projection);
-      }
-
-      return resultDoc;
+    const run = await this.runUpdate(filter, update, {
+      arrayFilters: options.arrayFilters,
+      upsert: options.upsert,
+      sort: options.sort,
+      limitOne: true,
+      command: 'findAndModify',
     });
+
+    // A document found is returned before or after the update; an upsert has no
+    // "before", and the document it inserted is returned only for 'after'.
+    const found = run.first
+      ? options.returnDocument === 'after'
+        ? run.first.after
+        : run.first.before
+      : options.returnDocument === 'after'
+        ? run.upserted
+        : null;
+    if (!found) return null;
+
+    // Clone so the result is driver-shaped (Buffer -> Binary) and does not alias
+    // the caller's input or the stored document.
+    const out = cloneDocument(found);
+    return options.projection ? applyProjection(out, options.projection) : out;
   }
 
   // ==================== Bulk Write ====================
@@ -2412,6 +2354,8 @@ export class MangoCollection<T extends Document = Document> {
         } else if (op.updateOne) {
           const updateResult = await this.updateOne(op.updateOne.filter, op.updateOne.update, {
             upsert: op.updateOne.upsert,
+            arrayFilters: op.updateOne.arrayFilters,
+            hint: op.updateOne.hint,
           });
           result.matchedCount += updateResult.matchedCount;
           result.modifiedCount += updateResult.modifiedCount;
@@ -2422,6 +2366,8 @@ export class MangoCollection<T extends Document = Document> {
         } else if (op.updateMany) {
           const updateResult = await this.updateMany(op.updateMany.filter, op.updateMany.update, {
             upsert: op.updateMany.upsert,
+            arrayFilters: op.updateMany.arrayFilters,
+            hint: op.updateMany.hint,
           });
           result.matchedCount += updateResult.matchedCount;
           result.modifiedCount += updateResult.modifiedCount;
