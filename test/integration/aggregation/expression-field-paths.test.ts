@@ -199,6 +199,91 @@ describe(`Expression field paths (${getTestModeName()})`, () => {
   });
 
   // ---------------------------------------------------------------------------------------
+  // Characterization: '$field' in $project had its own branch before MAN-76 (it skipped
+  // evaluateExpression). These rows pass on the old code, on mongod and on the new code: the
+  // plain cases did not change.
+  // ---------------------------------------------------------------------------------------
+
+  describe("$project of a plain '$field' is unchanged", () => {
+    const WHEN = new Date('2024-03-05T06:07:08.009Z');
+    const PLAIN = {
+      _id: 1,
+      s: 'str',
+      n: null,
+      d: WHEN,
+      z: 0,
+      f: false,
+      e: '',
+      arr: [1, 2],
+      obj: { k: 1 },
+      nested: { x: { y: 1, w: null } },
+    };
+
+    it('scalars, null, a Date, an array, a subdocument and dotted non-array paths', async () => {
+      const plain = client.db(dbName).collection('plain_fields');
+      await plain.insertOne(PLAIN);
+      const [row] = (await plain
+        .aggregate([
+          {
+            $project: {
+              s: '$s',
+              n: '$n',
+              d: '$d',
+              z: '$z',
+              f: '$f',
+              e: '$e',
+              arr: '$arr',
+              obj: '$obj',
+              deep: '$nested.x.y',
+              deepNull: '$nested.x.w',
+              sub: '$nested.x',
+              root: '$$ROOT.nested.x.y',
+              rootDoc: '$$ROOT.obj',
+              current: '$$CURRENT.s',
+            },
+          },
+        ])
+        .toArray()) as Doc[];
+      assert.deepStrictEqual(row, {
+        _id: 1,
+        s: 'str',
+        n: null,
+        d: WHEN,
+        z: 0,
+        f: false,
+        e: '',
+        arr: [1, 2],
+        obj: { k: 1 },
+        deep: 1,
+        deepNull: null,
+        sub: { y: 1, w: null },
+        root: 1,
+        rootDoc: { k: 1 },
+        current: 'str',
+      });
+    });
+
+    it('a missing field, a path below null, a scalar or a Date leaves the field out', async () => {
+      const plain = client.db(dbName).collection('plain_fields');
+      const [row] = (await plain
+        .aggregate([
+          {
+            $project: {
+              a: '$nope',
+              b: '$n.b',
+              c: '$s.length',
+              d: '$d.year',
+              e: '$nested.nope.y',
+              f: '$$ROOT.nope',
+            },
+          },
+        ])
+        .toArray()) as Doc[];
+      assert.deepStrictEqual(row, { _id: 1 });
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------
   // The answer is a real array downstream
   // ---------------------------------------------------------------------------------------
 
