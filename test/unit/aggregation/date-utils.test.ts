@@ -9,6 +9,7 @@ import {
   dateDiff,
   generateDateSequence,
   isValidTimeUnit,
+  parseDayOfWeek,
 } from '../../../src/aggregation/date-utils.ts';
 
 describe('Date Utilities', () => {
@@ -108,6 +109,43 @@ describe('Date Utilities', () => {
       const end = new Date('2024-01-15T00:00:00Z');
 
       assert.strictEqual(dateDiff(start, end, 'day'), -5);
+    });
+  });
+
+  describe('dateDiff counts boundaries', () => {
+    it('counts the day boundary, not elapsed time', () => {
+      const late = new Date('2024-01-01T23:00:00Z');
+      const early = new Date('2024-01-02T01:00:00Z');
+      assert.strictEqual(dateDiff(late, early, 'day'), 1);
+      assert.strictEqual(dateDiff(early, late, 'day'), -1);
+      assert.strictEqual(dateDiff(late, early, 'hour'), 2);
+    });
+
+    it('floors before 1970 (a boundary between two negative times)', () => {
+      const a = new Date('1969-12-31T23:59:59.999Z');
+      const b = new Date('1970-01-01T00:00:00.001Z');
+      assert.strictEqual(dateDiff(a, b, 'second'), 1);
+      assert.strictEqual(dateDiff(a, b, 'day'), 1);
+      assert.strictEqual(dateDiff(a, b, 'week'), 0); // 1970-01-04 is the first Sunday
+    });
+
+    it('weeks start on startOfWeek (Sunday = 0 by default)', () => {
+      const sat = new Date('2024-01-06T12:00:00Z');
+      const sun = new Date('2024-01-07T12:00:00Z');
+      assert.strictEqual(dateDiff(sat, sun, 'week'), 1);
+      assert.strictEqual(dateDiff(sat, sun, 'week', 1), 0);
+      assert.strictEqual(dateDiff(sat, new Date('2024-01-08T12:00:00Z'), 'week', 1), 1);
+    });
+  });
+
+  describe('parseDayOfWeek', () => {
+    it('takes the full or three-letter name in any case, nothing else', () => {
+      assert.strictEqual(parseDayOfWeek('sunday'), 0);
+      assert.strictEqual(parseDayOfWeek('Mon'), 1);
+      assert.strictEqual(parseDayOfWeek('SATURDAY'), 6);
+      for (const bad of ['tues', 'thur', 'weds', '', 'someday', 'mo']) {
+        assert.strictEqual(parseDayOfWeek(bad), undefined, bad);
+      }
     });
   });
 

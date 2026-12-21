@@ -6,7 +6,17 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
-import { isValidTimeUnit } from '../date-utils.ts';
+import {
+  addDateStep,
+  dateDiff,
+  isoWeekOfYear,
+  isoWeekYearOf,
+  isValidTimeUnit,
+  parseDayOfWeek,
+  weekOfYear,
+  type TimeUnit,
+} from '../date-utils.ts';
+import { parseDateString } from '../date-string.ts';
 import { renderValue } from './string.ts';
 
 /**
@@ -139,21 +149,6 @@ function formatDate(date: Date, format: string): string {
   const startOfYear = Date.UTC(date.getUTCFullYear(), 0, 1);
   const dayOfYear = Math.floor((date.getTime() - startOfYear) / (24 * 60 * 60 * 1000)) + 1;
 
-  const startOfYearDate = new Date(startOfYear);
-  const startDayOfWeek = startOfYearDate.getUTCDay();
-  const daysSinceStart = dayOfYear - 1;
-  const weekOfYear = Math.floor((daysSinceStart + startDayOfWeek) / 7);
-
-  const jan4 = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-  const daysSinceISOWeek1 = Math.floor(
-    (date.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-  );
-  let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-  if (isoWeek < 1) isoWeek = 52;
-  if (isoWeek > 52) isoWeek = 1;
-
   const isoDayOfWeek = date.getUTCDay() === 0 ? 7 : date.getUTCDay();
 
   return format
@@ -167,8 +162,8 @@ function formatDate(date: Date, format: string): string {
     .replace(/%j/g, pad3(dayOfYear))
     .replace(/%w/g, (date.getUTCDay() + 1).toString())
     .replace(/%u/g, isoDayOfWeek.toString())
-    .replace(/%U/g, pad2(weekOfYear))
-    .replace(/%V/g, pad2(isoWeek));
+    .replace(/%U/g, pad2(weekOfYear(date)))
+    .replace(/%V/g, pad2(isoWeekOfYear(date)));
 }
 
 /** Format specifiers $dateToString accepts. */
@@ -272,11 +267,7 @@ export function evalWeek(
   const value = extractDateValue(args, doc, vars, '$week', evaluate);
   if (value === null) return null;
 
-  const startOfYear = new Date(Date.UTC(value.getUTCFullYear(), 0, 1));
-  const startDayOfWeek = startOfYear.getUTCDay();
-  const dayOfYear =
-    Math.floor((value.getTime() - startOfYear.getTime()) / (24 * 60 * 60 * 1000)) + 1;
-  return Math.floor((dayOfYear - 1 + startDayOfWeek) / 7);
+  return weekOfYear(value);
 }
 
 /**
@@ -291,18 +282,7 @@ export function evalIsoWeek(
   const value = extractDateValue(args, doc, vars, '$isoWeek', evaluate);
   if (value === null) return null;
 
-  const jan4 = new Date(Date.UTC(value.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-  const daysSinceISOWeek1 = Math.floor(
-    (value.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-  );
-  let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-
-  if (isoWeek < 1) isoWeek = 52;
-  if (isoWeek > 53) isoWeek = 1;
-
-  return isoWeek;
+  return isoWeekOfYear(value);
 }
 
 /**
@@ -317,26 +297,7 @@ export function evalIsoWeekYear(
   const value = extractDateValue(args, doc, vars, '$isoWeekYear', evaluate);
   if (value === null) return null;
 
-  const jan4 = new Date(Date.UTC(value.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-
-  if (value.getTime() < startOfISOWeek1.getTime()) {
-    return value.getUTCFullYear() - 1;
-  }
-
-  // Check if we're in the last week of the year
-  const nextJan4 = new Date(Date.UTC(value.getUTCFullYear() + 1, 0, 4));
-  const nextJan4DayOfWeek = nextJan4.getUTCDay() || 7;
-  const startOfNextISOWeek1 = new Date(
-    nextJan4.getTime() - (nextJan4DayOfWeek - 1) * 24 * 60 * 60 * 1000
-  );
-
-  if (value.getTime() >= startOfNextISOWeek1.getTime()) {
-    return value.getUTCFullYear() + 1;
-  }
-
-  return value.getUTCFullYear();
+  return isoWeekYearOf(value);
 }
 
 /**
@@ -369,7 +330,7 @@ export function evalDateAdd(
 /**
  * Validate the time unit argument of $dateAdd/$dateSubtract/$dateDiff.
  */
-function checkTimeUnit(op: string, unit: unknown): string {
+function checkTimeUnit(op: string, unit: unknown): TimeUnit {
   if (typeof unit !== 'string') {
     throw new MongoServerError(
       `${op} requires 'unit' to be a string, but got ${getBSONTypeName(unit)}`,
@@ -421,40 +382,9 @@ function dateArithmetic(
   if (typeof amountValue !== 'number' || !Number.isInteger(amountValue)) {
     throw new MongoServerError(`${op} expects integer amount of time units`, 5166405);
   }
-  const amount = amountValue * sign;
-  const date = new Date(startDate.getTime());
-
-  switch (unit) {
-    case 'year':
-      date.setUTCFullYear(date.getUTCFullYear() + amount);
-      break;
-    case 'quarter':
-      date.setUTCMonth(date.getUTCMonth() + amount * 3);
-      break;
-    case 'month':
-      date.setUTCMonth(date.getUTCMonth() + amount);
-      break;
-    case 'week':
-      date.setUTCDate(date.getUTCDate() + amount * 7);
-      break;
-    case 'day':
-      date.setUTCDate(date.getUTCDate() + amount);
-      break;
-    case 'hour':
-      date.setUTCHours(date.getUTCHours() + amount);
-      break;
-    case 'minute':
-      date.setUTCMinutes(date.getUTCMinutes() + amount);
-      break;
-    case 'second':
-      date.setUTCSeconds(date.getUTCSeconds() + amount);
-      break;
-    case 'millisecond':
-      date.setUTCMilliseconds(date.getUTCMilliseconds() + amount);
-      break;
-  }
-
-  return date;
+  // The one date-step rule (shared with $densify): months, quarters and years clamp the day of
+  // the month to the length of the month they land in, the other units are fixed lengths in UTC.
+  return addDateStep(startDate, amountValue * sign, unit);
 }
 
 /**
@@ -478,7 +408,12 @@ export function evalDateDiff(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const spec = args as { startDate: unknown; endDate: unknown; unit: unknown };
+  const spec = args as {
+    startDate: unknown;
+    endDate: unknown;
+    unit: unknown;
+    startOfWeek?: unknown;
+  };
   const startValue = evaluate(spec.startDate, doc, vars);
   const endValue = evaluate(spec.endDate, doc, vars);
   const unitValue = evaluate(spec.unit, doc, vars);
@@ -508,34 +443,31 @@ export function evalDateDiff(
   const startDate = toDiffDate('startDate', startValue);
   const endDate = toDiffDate('endDate', endValue);
 
-  const diffMs = endDate.getTime() - startDate.getTime();
-
-  switch (unit) {
-    case 'year':
-      return endDate.getUTCFullYear() - startDate.getUTCFullYear();
-    case 'quarter': {
-      const startQ = startDate.getUTCFullYear() * 4 + Math.floor(startDate.getUTCMonth() / 3);
-      const endQ = endDate.getUTCFullYear() * 4 + Math.floor(endDate.getUTCMonth() / 3);
-      return endQ - startQ;
+  // `startOfWeek` is read only for the week unit: any other unit ignores it, a bad value
+  // included, and a null one makes only a week difference null.
+  let startOfWeek = 0;
+  if (unit === 'week' && spec.startOfWeek !== undefined) {
+    const sowValue = evaluate(spec.startOfWeek, doc, vars);
+    if (sowValue === null || sowValue === undefined) {
+      return null;
     }
-    case 'month':
-      return (
-        (endDate.getUTCFullYear() - startDate.getUTCFullYear()) * 12 +
-        (endDate.getUTCMonth() - startDate.getUTCMonth())
+    if (typeof sowValue !== 'string') {
+      throw new MongoServerError(
+        `$dateDiff requires 'startOfWeek' to be a string, but got ${getBSONTypeName(sowValue)}`,
+        5439015
       );
-    case 'week':
-      return Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000));
-    case 'day':
-      return Math.floor(diffMs / (24 * 60 * 60 * 1000));
-    case 'hour':
-      return Math.floor(diffMs / (60 * 60 * 1000));
-    case 'minute':
-      return Math.floor(diffMs / (60 * 1000));
-    case 'second':
-      return Math.floor(diffMs / 1000);
-    default:
-      return diffMs;
+    }
+    const day = parseDayOfWeek(sowValue);
+    if (day === undefined) {
+      throw new MongoServerError(
+        `$dateDiff parameter 'startOfWeek' value cannot be recognized as a day of a week: ${sowValue}`,
+        5439016
+      );
+    }
+    startOfWeek = day;
   }
+
+  return dateDiff(startDate, endDate, unit as TimeUnit, startOfWeek);
 }
 
 /**
@@ -657,24 +589,8 @@ export function evalDateToParts(
     const day = dateValue.getUTCDay();
     const isoDayOfWeek = day === 0 ? 7 : day;
 
-    // Calculate ISO week
-    const jan4 = new Date(Date.UTC(dateValue.getUTCFullYear(), 0, 4));
-    const jan4DayOfWeek = jan4.getUTCDay() || 7;
-    const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-    const daysSinceISOWeek1 = Math.floor(
-      (dateValue.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-    );
-    let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-    let isoWeekYear = dateValue.getUTCFullYear();
-
-    if (isoWeek < 1) {
-      isoWeek = 52;
-      isoWeekYear -= 1;
-    }
-    if (isoWeek > 52) {
-      isoWeek = 1;
-      isoWeekYear += 1;
-    }
+    const isoWeek = isoWeekOfYear(dateValue);
+    const isoWeekYear = isoWeekYearOf(dateValue);
 
     return {
       isoWeekYear,
@@ -732,16 +648,13 @@ export function evalDateFromString(
     );
   }
 
-  // Try to parse ISO format by default
-  const date = new Date(dateString);
-
-  if (isNaN(date.getTime())) {
-    if (spec.onError !== undefined) {
+  try {
+    return parseDateString(dateString);
+  } catch (err) {
+    // onError catches the parse failure (241) only, not the '@' overflow (159)
+    if (spec.onError !== undefined && err instanceof MongoServerError && err.code === 241) {
       return evaluate(spec.onError, doc, vars) as Date | null;
     }
-    // The server appends timelib's parse diagnostics, which are not reproduced.
-    throw new MongoServerError(`Error parsing date string '${dateString}'`, 241);
+    throw err;
   }
-
-  return date;
 }

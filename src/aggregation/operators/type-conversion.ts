@@ -7,6 +7,7 @@ import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
+import { parseDateString } from '../date-string.ts';
 
 const NO_ON_ERROR = ' in $convert with no onError value';
 
@@ -165,12 +166,7 @@ function convertToDate(value: unknown): Date {
     return new Date(numberToInteger(value, 64));
   }
   if (typeof value === 'string') {
-    const parsed = new Date(value);
-    if (isNaN(parsed.getTime())) {
-      // The server appends timelib's parse diagnostics, which are not reproduced.
-      throw new MongoServerError(`Error parsing date string '${value}'`, 241);
-    }
-    return parsed;
+    return parseDateString(value);
   }
   if (isObjectIdLike(value)) return value.getTimestamp();
   throw unsupported(value, 'date');
