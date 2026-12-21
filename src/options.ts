@@ -18,7 +18,7 @@ export const HONOURED_OPTIONS = {
   insertOne: [],
   insertMany: ['ordered'],
   find: ['projection', 'sort', 'skip', 'limit', 'hint'],
-  findOne: ['projection', 'sort', 'skip', 'limit', 'hint'],
+  findOne: ['projection', 'sort', 'skip', 'hint'],
   aggregate: ['hint'],
   countDocuments: ['skip', 'limit', 'hint'],
   estimatedDocumentCount: [],
@@ -51,6 +51,15 @@ export const BULK_OPERATION_FIELDS = {
   'bulkWrite.deleteOne': ['filter'],
   'bulkWrite.deleteMany': ['filter'],
 } as const;
+
+/**
+ * Options one method accepts without effect, because the server does too. `findOne` always
+ * returns one document: mongod ignores any `limit` it is given (0, 5, -3, NaN, a string; probed
+ * on 8.2.4), where `find` and `countDocuments` honour it, so it cannot be a global option.
+ */
+export const METHOD_NO_EFFECT_OPTIONS = {
+  findOne: ['limit'],
+} as const satisfies Partial<Record<OptionedMethod, readonly string[]>>;
 
 /**
  * Accepted by every method and without effect: none can change what a single-process file
@@ -102,6 +111,13 @@ export function validateOptions(
   for (const [name, value] of Object.entries(options)) {
     if (value === undefined) continue;
     if (honoured.includes(name) || payload.includes(name)) continue;
+    if (
+      (
+        (METHOD_NO_EFFECT_OPTIONS as Partial<Record<string, readonly string[]>>)[method] ?? []
+      ).includes(name)
+    ) {
+      continue;
+    }
     if (name === 'readConcern' && readConcernHasNoEffect(value)) continue;
     if (NO_EFFECT.has(name) && name !== 'readConcern') continue;
     throw new UnsupportedOptionError(label, name);

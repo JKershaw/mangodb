@@ -251,6 +251,21 @@ describe(
         }
       }
 
+      it('limit is accepted by findOne alone, where the server ignores it', async () => {
+        const { c } = await fresh();
+        // Honoured by find and countDocuments, ignored by findOne, refused everywhere else.
+        const acceptsLimit = new Set(['find', 'countDocuments', 'findOne']);
+        for (const [method, call] of Object.entries(METHODS)) {
+          const err = await threw(() => call(c, { limit: 2 }));
+          if (acceptsLimit.has(method)) {
+            assert.strictEqual(err, undefined, `${method} refused limit: ${String(err?.message)}`);
+          } else {
+            assert.ok(err, `${method} accepted limit and ignored it`);
+            assert.strictEqual(err.name, 'UnsupportedOptionError');
+          }
+        }
+      });
+
       it('a session that is not undefined is refused (only undefined passes)', async () => {
         const { c } = await fresh();
         const err = await threw(() => c.find({}, { session: {} }));

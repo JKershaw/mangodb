@@ -302,7 +302,7 @@ A bulk operation is listed as `bulkWrite.<operation>`; its `filter`, `update`, `
 | `insertOne` | none |
 | `insertMany` | `ordered` |
 | `find` | `projection`, `sort`, `skip`, `limit`, `hint` |
-| `findOne` | `projection`, `sort`, `skip`, `limit`, `hint` |
+| `findOne` | `projection`, `sort`, `skip`, `hint` |
 | `aggregate` | `hint` |
 | `countDocuments` | `skip`, `limit`, `hint` |
 | `estimatedDocumentCount` | none |
@@ -343,6 +343,14 @@ Every method accepts these and does nothing with them, because none can change w
 | `wtimeout` | Write concern field |
 
 `session` is accepted only as `undefined`; MangoDB has no sessions or transactions, so a session object throws.
+
+### Accepted, no effect, one method only
+
+Accepted without effect by one method, because the server ignores them there too; every other method refuses them (or honours them, as `find` does `limit`):
+
+| Method | Option | Note |
+|--------|--------|------|
+| `findOne` | `limit` | `findOne` always returns one document; mongod ignores any `limit` (0, 5, -3 and NaN all return the first match), while `find` and `countDocuments` honour it |
 
 ### Contract change: options that used to be ignored now throw
 

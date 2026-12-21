@@ -9,7 +9,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
-import { HONOURED_OPTIONS, NO_EFFECT_OPTIONS } from '../../src/options.ts';
+import {
+  HONOURED_OPTIONS,
+  METHOD_NO_EFFECT_OPTIONS,
+  NO_EFFECT_OPTIONS,
+} from '../../src/options.ts';
 
 const DOC = new URL('../../docs/COMPATIBILITY.md', import.meta.url);
 
@@ -98,10 +102,37 @@ describe('docs/COMPATIBILITY.md matches the options in src/options.ts', () => {
     );
   });
 
+  it('lists the options one method accepts without effect exactly', () => {
+    const documented = tableUnder(markdown, '### Accepted, no effect, one method only').map(
+      ([method, cell]) => `${method}.${optionNames(cell)[0]}`
+    );
+    const inCode = Object.entries(METHOD_NO_EFFECT_OPTIONS).flatMap(([method, options]) =>
+      (options as readonly string[]).map((option) => `${method}.${option}`)
+    );
+    assert.deepStrictEqual(
+      difference(inCode, documented),
+      [],
+      'per-method accepted options in the code but not on the page'
+    );
+    assert.deepStrictEqual(
+      difference(documented, inCode),
+      [],
+      'per-method accepted options on the page but not in the code'
+    );
+  });
+
   it('keeps an option off both lists for the same method', () => {
     const accepted = new Set<string>(NO_EFFECT_OPTIONS);
     const both = Object.entries(HONOURED_OPTIONS).flatMap(([method, options]) =>
-      (options as readonly string[]).filter((o) => accepted.has(o)).map((o) => `${method}.${o}`)
+      (options as readonly string[])
+        .filter(
+          (o) =>
+            accepted.has(o) ||
+            (
+              (METHOD_NO_EFFECT_OPTIONS as Partial<Record<string, readonly string[]>>)[method] ?? []
+            ).includes(o)
+        )
+        .map((o) => `${method}.${o}`)
     );
     assert.deepStrictEqual(both, [], 'an option is either honoured or accepted without effect');
   });
