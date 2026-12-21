@@ -265,6 +265,7 @@ When using MangoDB, data is stored as JSON files:
 ```
 
 Each collection file contains an array of documents. Index files contain index definitions.
+Collection names that cannot be plain file names are escaped (`/` as `%2F`, `\` as `%5C`, the `.` of a trailing `.indexes` as `%2E`); see [Database and collection names](./COMPATIBILITY.md#database-and-collection-names). Use `listCollections()` rather than listing the folder to find names.
 GridFS keeps file rows in an ordinary `<bucket>.files` collection and the bytes in a
 `<bucket>/` folder beside it; there is no `<bucket>.chunks` collection.
 

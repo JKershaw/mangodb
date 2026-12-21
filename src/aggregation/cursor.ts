@@ -27,6 +27,7 @@ import {
   GeoNearIndexRequiredError,
 } from '../geo/index.ts';
 import { MongoServerError } from '../errors.ts';
+import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
 import { operators } from './operators/index.ts';
 import {
   dependencyDocument,
@@ -140,6 +141,16 @@ interface GeoNearSpec {
   key?: string;
 }
 
+/** The server's own text for a database name it refuses outright (NUL, too long). */
+function databaseNameMessage(db: string): string {
+  try {
+    validateDatabaseName(db);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return `Invalid database name: '${db}'`;
+}
+
 /**
  * AggregationCursor represents a cursor over aggregation pipeline results.
  */
@@ -171,6 +182,55 @@ export class AggregationCursor<T extends Document = Document> {
   /** A run-time failure, with the server's executor prefix. */
   private executorError(message: string, code: number, codeName?: string): MongoServerError {
     return executorError(this.namespace, message, code, codeName);
+  }
+
+  /**
+   * Open a collection by name for a stage that reads or writes it. A name the
+   * server refuses (a leading `.`, a NUL) raises the server's own message,
+   * not one wrapped in the executor prefix, as it does on the server.
+   */
+  private openCollection(name: string, db?: string) {
+    try {
+      return this.dbContext!.getCollection(name, db);
+    } catch (err) {
+      throw err instanceof MongoServerError ? finalError(err) : err;
+    }
+  }
+
+  /**
+   * Open the target of `$out` / `$merge`. `db` is the stage's `db` field (the
+   * aggregate's own database when absent). A database name the server refuses
+   * is reported the way that stage reports it, before anything is written.
+   */
+  private openTarget(stage: '$out' | '$merge', db: string | undefined, coll: string) {
+    if (db !== undefined) {
+      const named = `${db}.${coll}`;
+      switch (databaseNameProblem(db)) {
+        case null:
+          break;
+        case 'nul':
+        case 'length':
+          throw stageError(databaseNameMessage(db), 73);
+        case 'dot':
+          throw stageError(
+            stage === '$out'
+              ? `Invalid $out target namespace, ${named}`
+              : `'.' is an invalid character in a db name: ${db}`,
+            73
+          );
+        case 'dollar':
+          // `$` is only refused when the server creates the collection.
+          throw this.executorError(`Invalid namespace: ${named}`, 73);
+        default:
+          throw stageError(
+            stage === '$out'
+              ? `Invalid $out target namespace, ${named}`
+              : `Invalid $merge target namespace: '${named}'`,
+            73
+          );
+      }
+    }
+    return this.openCollection(coll, db);
   }
 
   /** A cursor for a sub-pipeline ($lookup, $unionWith, $facet). */
@@ -1017,7 +1077,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
 
     if (!isPipelineForm) {
-      const foreignCollection = this.dbContext.getCollection(lookupSpec.from);
+      const foreignCollection = this.openCollection(lookupSpec.from);
       const foreignDocs = await foreignCollection.find({}).toArray();
 
       return docs.map((doc) => {
@@ -1044,7 +1104,7 @@ export class AggregationCursor<T extends Document = Document> {
     const foreignDocs =
       lookupSpec.from === undefined
         ? []
-        : await this.dbContext.getCollection(lookupSpec.from).find({}).toArray();
+        : await this.openCollection(lookupSpec.from).find({}).toArray();
 
     for (const doc of docs) {
       // Evaluate let variables in the context of the current document
@@ -1206,7 +1266,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
 
     // Get all documents from the target collection
-    const foreignCollection = this.dbContext.getCollection(spec.from);
+    const foreignCollection = this.openCollection(spec.from);
     let foreignDocs = await foreignCollection.find({}).toArray();
 
     // Apply restrictSearchWithMatch filter if specified
@@ -2435,13 +2495,38 @@ export class AggregationCursor<T extends Document = Document> {
         'IDLFailedToParse'
       );
     }
+    if (isPlainObject(spec)) {
+      for (const field of ['coll', 'db'] as const) {
+        if (spec[field] !== undefined && typeof spec[field] !== 'string') {
+          throw stageError(
+            `BSON field '$out.${field}' is the wrong type '${typeName(spec[field])}', expected type 'string'`,
+            14,
+            'TypeMismatch'
+          );
+        }
+      }
+      if (spec.db === undefined) {
+        throw stageError(
+          "BSON field '$out.db' is missing but a required field",
+          40414,
+          'IDLFailedToParse'
+        );
+      }
+    }
     const collectionName = typeof spec === 'string' ? spec : (spec.coll as string);
+    const targetDb = typeof spec === 'string' ? undefined : (spec.db as string);
 
     if (!this.dbContext) {
       throw new Error('$out requires database context');
     }
 
-    const targetCollection = this.dbContext.getCollection(collectionName);
+    if (collectionName === '') {
+      throw stageError(
+        `Invalid $out target namespace, ${targetDb ?? this.namespace?.split('.')[0] ?? ''}`,
+        73
+      );
+    }
+    const targetCollection = this.openTarget('$out', targetDb, collectionName);
 
     await targetCollection.deleteMany({});
 
@@ -2488,18 +2573,37 @@ export class AggregationCursor<T extends Document = Document> {
       throw new Error('$merge requires database context');
     }
 
-    // Get target collection name - cross-database merge not supported
+    // The target: `into` is a collection name, or { db?, coll } for another database.
     let collectionName: string;
+    let targetDb: string | undefined;
     if (typeof spec.into === 'string') {
+      if (spec.into === '') {
+        throw stageError("$merge 'into' field cannot be an empty string", 5786800);
+      }
       collectionName = spec.into;
     } else {
-      if (spec.into.db) {
-        throw new Error('$merge into a different database is not supported');
+      const into = spec.into as { db?: unknown; coll?: unknown };
+      for (const field of ['db', 'coll'] as const) {
+        if (into[field] !== undefined && into[field] !== null && typeof into[field] !== 'string') {
+          throw stageError(
+            `BSON field 'into.${field}' is the wrong type '${typeName(into[field])}', expected type 'string'`,
+            14,
+            'TypeMismatch'
+          );
+        }
       }
-      collectionName = spec.into.coll;
+      if (typeof into.coll !== 'string' || into.coll === '') {
+        throw stageError(
+          "$merge 'into' field must specify a 'coll' that is not empty, null or undefined",
+          5786801
+        );
+      }
+      collectionName = into.coll;
+      // An empty `db` means the aggregate's own database, as on the server.
+      targetDb = typeof into.db === 'string' && into.db !== '' ? into.db : undefined;
     }
 
-    const targetCollection = this.dbContext.getCollection(collectionName);
+    const targetCollection = this.openTarget('$merge', targetDb, collectionName);
 
     // Get match field(s) - default to _id
     const matchFields = spec.on ? (Array.isArray(spec.on) ? spec.on : [spec.on]) : ['_id'];
@@ -2535,7 +2639,7 @@ export class AggregationCursor<T extends Document = Document> {
             break;
           }
           case 'fail': {
-            const dbName = this.namespace?.split('.')[0];
+            const dbName = targetDb ?? this.namespace?.split('.')[0];
             const target = dbName === undefined ? collectionName : `${dbName}.${collectionName}`;
             const index =
               matchFields.length === 1 && matchFields[0] === '_id'
@@ -3060,7 +3164,7 @@ export class AggregationCursor<T extends Document = Document> {
 
     // Without a collection the sub-pipeline starts with $documents
     let foreignDocs =
-      collName === undefined ? [] : await this.dbContext.getCollection(collName).find({}).toArray();
+      collName === undefined ? [] : await this.openCollection(collName).find({}).toArray();
 
     // Apply pipeline to foreign docs if specified
     if (pipeline && pipeline.length > 0) {
