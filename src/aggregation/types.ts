@@ -17,6 +17,12 @@ export interface GeoIndexInfo {
   indexName: string;
 }
 
+/** What `$merge` does with one source document (see `MangoCollection._mergeOne`). */
+export type MergeDecision<T> =
+  | { action: 'replace'; doc: T }
+  | { action: 'insert'; doc: T }
+  | { action: 'skip' };
+
 /**
  * Interface for database context needed by $lookup, $out, and $merge stages.
  */
@@ -31,11 +37,15 @@ export interface AggregationDbContext {
   ): {
     find(filter: Document): { toArray(): Promise<Document[]> };
     findOne(filter: Document): Promise<Document | null>;
-    deleteMany(filter: Document): Promise<unknown>;
-    insertOne(doc: Document): Promise<unknown>;
-    insertMany(docs: Document[]): Promise<unknown>;
-    replaceOne(filter: Document, replacement: Document): Promise<unknown>;
-    updateOne(filter: Document, update: Document): Promise<unknown>;
+    /** `$merge`: check and write one document under one hold of the target's lock. */
+    _mergeOne(
+      filter: Document,
+      decide: (
+        existing: Document | null
+      ) => MergeDecision<Document> | Promise<MergeDecision<Document>>
+    ): Promise<void>;
+    /** `$out`: make `docs` the whole target in one step. */
+    _replaceAll(docs: Document[]): Promise<void>;
   };
   /**
    * The aggregate command's namespace (`db.coll`, or `db.$cmd.aggregate` for a

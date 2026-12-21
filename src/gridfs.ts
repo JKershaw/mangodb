@@ -29,7 +29,7 @@ import {
   MongoInvalidArgumentError,
   MongoRuntimeError,
 } from './errors.ts';
-import { Mutex } from './mutex.ts';
+import { withLocks, bucketLockKey } from './lock-registry.ts';
 import { assertDirectChild } from './storage-paths.ts';
 import type { Document, Filter, FindOptions } from './types.ts';
 
@@ -78,22 +78,6 @@ export interface GridFSBucketReadStreamOptionsWithRevision extends GridFSBucketR
 }
 
 /**
- * One mutex per bucket folder, shared by every GridFSBucket instance in this
- * process that points at it. It serialises commit / delete / drop so the
- * bytes on disk and the row in `<bucket>.files` change together.
- */
-const bucketLocks = new Map<string, Mutex>();
-
-function lockFor(dir: string): Mutex {
-  let lock = bucketLocks.get(dir);
-  if (!lock) {
-    lock = new Mutex();
-    bucketLocks.set(dir, lock);
-  }
-  return lock;
-}
-
-/**
  * File name for a file id's bytes. An ObjectId (the usual case) is its hex
  * string, so the path reads `<dataDir>/<db>/<bucket>/<hex>`. Any other id
  * (string, number, object — the driver accepts any `_id`) is hashed from its
@@ -139,7 +123,14 @@ export class GridFSBucket {
     options: { bucketName: string; chunkSizeBytes: number };
     _filesCollection: MangoCollection<GridFSFile>;
     dir: string;
-    lock: Mutex;
+    /**
+     * Key of this bucket's lock in the shared registry. It serialises commit /
+     * delete / drop so the bytes on disk and the row in `<bucket>.files`
+     * change together, for every bucket and client on this folder. The
+     * files collection's own lock is taken inside it (bucket, then
+     * collection: the registry's key order).
+     */
+    lockKey: string;
     checkedIndexes: boolean;
   };
 
@@ -169,7 +160,7 @@ export class GridFSBucket {
       },
       _filesCollection: db.collection<GridFSFile>(`${bucketName}.files`),
       dir,
-      lock: lockFor(dir),
+      lockKey: bucketLockKey(dir),
       checkedIndexes: false,
     };
   }
@@ -235,7 +226,7 @@ export class GridFSBucket {
    * the driver removes orphaned chunks).
    */
   async delete(id: unknown): Promise<void> {
-    await this.s.lock.runExclusive(async () => {
+    await withLocks([this.s.lockKey], async () => {
       const { deletedCount } = await this.s._filesCollection.deleteOne({
         _id: id,
       } as Filter<GridFSFile>);
@@ -259,7 +250,7 @@ export class GridFSBucket {
 
   /** Remove every file: the `<bucket>.files` collection and the bytes folder. */
   async drop(): Promise<void> {
-    await this.s.lock.runExclusive(async () => {
+    await withLocks([this.s.lockKey], async () => {
       await this.s._filesCollection.drop();
       await rm(this.s.dir, { recursive: true, force: true });
       this.s.checkedIndexes = false;
@@ -291,7 +282,7 @@ export class GridFSBucket {
    * bytes are never touched.
    */
   async _commit(tempPath: string, file: GridFSFile): Promise<void> {
-    await this.s.lock.runExclusive(async () => {
+    await withLocks([this.s.lockKey], async () => {
       const files = this.s._filesCollection;
       const existing = await files.findOne({ _id: file._id } as Filter<GridFSFile>, {
         projection: { _id: 1 },

@@ -2,7 +2,8 @@ import { MangoCollection } from './collection.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
 import { rm, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { databaseDir, nameFor } from './storage-paths.ts';
+import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
+import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { matchesFilter } from './query-matcher.ts';
 import { countJsonArray } from './stream-json.ts';
 import type {
@@ -111,7 +112,26 @@ export class MangoDb {
    * ```
    */
   async dropDatabase(): Promise<void> {
-    await rm(this.dir, { recursive: true, force: true });
+    // Queue behind every write in flight to a collection of this database:
+    // the data files on disk, and any file a write is already waiting on
+    // (sorted, so two callers cannot deadlock). A collection first created
+    // during the drop is a write ordered after it and recreates the folder,
+    // as on the server. GridFS byte folders are removed by the same `rm` but
+    // are not locked here.
+    const keys = new Set(activeFileLockKeysUnder(this.dir));
+    try {
+      for (const entry of await readdir(this.dir, { withFileTypes: true })) {
+        const parsed = entry.isFile() ? nameFor(entry.name) : null;
+        if (parsed?.kind === 'data') {
+          keys.add(fileLockKey(fileFor(this.dir, parsed.name, 'data')));
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    await withLocks([...keys], async () => {
+      await rm(this.dir, { recursive: true, force: true });
+    });
     this.collections.clear();
   }
 
