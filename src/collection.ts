@@ -988,6 +988,7 @@ export class MangoCollection<T extends Document = Document> {
    * const names = await collection.createIndexes([
    *   { key: { email: 1 }, unique: true },
    *   { key: { lastName: 1, firstName: 1 } },
+   *   // expireAfterSeconds is stored but never enforced (docs/COMPATIBILITY.md, Deviations)
    *   { key: { createdAt: 1 }, expireAfterSeconds: 3600 }
    * ]);
    * ```

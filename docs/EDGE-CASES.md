@@ -264,11 +264,11 @@ Default variable names:
 
 ### Indexes Narrow Some Queries
 
-Indexes enforce constraints. `find`, `findOne` and `countDocuments` also use one to narrow the documents they check, for equality, ranges and the leading fields of a compound index, never a multikey index (an array along the key path); the query matcher still decides every row. There is no cost-based planner and no covered query, and every other query is a collection scan. See [Index Types](./COMPATIBILITY.md#index-types).
+Indexes enforce constraints, and `find`, `findOne` and `countDocuments` use one to narrow some lookups; there is no cost-based planner. The rules are in [Index Types](./COMPATIBILITY.md#index-types).
 
 ### TTL Indexes Do Not Delete Anything
 
-`createIndex({ at: 1 }, { expireAfterSeconds: 3600 })` is accepted and stored, and `indexes()` lists the option, but MangoDB never reads it: an expired document stays. MongoDB deletes expired documents about once a minute. Delete them yourself, for example `deleteMany({ at: { $lt: new Date(Date.now() - 3600 * 1000) } })`. See [Deviations](./COMPATIBILITY.md#deviations).
+`expireAfterSeconds` is stored and never enforced, so an expired document stays; delete it yourself with `deleteMany`. See [Deviations](./COMPATIBILITY.md#deviations).
 
 ### Unique Index Allows One Null
 

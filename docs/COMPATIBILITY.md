@@ -284,7 +284,7 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 - `bulkWrite` (ordered and unordered)
 - `aggregate`
 - `countDocuments`, `estimatedDocumentCount`, `distinct`
-- `createIndex`, `createIndexes`, `dropIndex`, `dropIndexes`
+- `createIndex`, `createIndexes`, `dropIndex`, `dropIndexes` (`dropIndexes` differs from the driver, see [Deviations](#deviations); `expireAfterSeconds` is stored, not enforced)
 - `indexes`, `listIndexes`
 - `drop`, `rename`
 
