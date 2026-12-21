@@ -1,7 +1,7 @@
 /**
  * Shared types for aggregation pipeline.
  */
-import type { Document } from '../types.ts';
+import type { Document, IndexInfo } from '../types.ts';
 
 /**
  * Variable context for $filter, $map, $reduce expressions.
@@ -44,6 +44,8 @@ export interface AggregationDbContext {
         existing: Document | null
       ) => MergeDecision<Document> | Promise<MergeDecision<Document>>
     ): Promise<void>;
+    /** `$merge`: the target's indexes (`on` needs a unique one). Takes no lock across the call. */
+    indexes(): Promise<IndexInfo[]>;
     /** `$out`: make `docs` the whole target in one step. */
     _replaceAll(docs: Document[]): Promise<void>;
   };
