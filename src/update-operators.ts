@@ -17,7 +17,7 @@ import {
   matchesPullCondition,
   matchesFilter,
 } from './query-matcher.ts';
-import { compare } from './bson-types.ts';
+import { compare, isBSONRegExpLike } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
 import { bsonTypeName, formatBsonValue } from './bson-format.ts';
 
@@ -26,8 +26,11 @@ import { bsonTypeName, formatBsonValue } from './bson-format.ts';
  * Provides information about which array indices matched during query filtering.
  */
 export interface PositionalContext {
-  /** Map of array field path to the first matched index for $ operator */
-  matchedArrayIndex?: Map<string, number>;
+  /**
+   * The index the `$` operator stands for (the server's elemMatchKey: one per query, whatever
+   * the path), asked for only when an update path has a `$`.
+   */
+  matchedArrayIndex?: () => number | undefined;
   /** Array filters for $[identifier] operators */
   arrayFilters?: ArrayFilter[];
 }
@@ -172,12 +175,10 @@ function resolveSegments(
 
   if (parsed.type === '$') {
     // $ operator - replace with matched index
-    const arrayPath = currentPath || segments.slice(0, index).join('.');
-    const matchedIndex = context?.matchedArrayIndex?.get(arrayPath);
+    const matchedIndex = context?.matchedArrayIndex?.();
 
     if (matchedIndex === undefined) {
-      // No matched index found - try to use 0 as default or skip
-      // In MongoDB, using $ without a matching query is an error
+      // The server refuses a `$` the query did not position
       throw new MongoServerError(
         'The positional operator did not find the match needed from the query.',
         2
@@ -969,6 +970,64 @@ export function createDocumentFromFilter<T extends Document>(filter: Filter<T>):
   }
 
   return doc as T;
+}
+
+/**
+ * The `_id` a replacement upsert takes from its filter, as the server infers
+ * it: an equality on `_id` (a plain value, `$eq`, or a one-element `$in`) at
+ * the top level, under `$and`, or in a one-element `$or`. A range, a regular
+ * expression, a longer `$in` or `$or`, and `$nor` give nothing.
+ *
+ * Only `_id`: a replacement does not take the filter's other fields.
+ * `createDocumentFromFilter` is the update upsert's version of this for every
+ * field; it does not know `$and`, `$in` or `$or` and is MAN-71's to unify.
+ *
+ * @throws MongoServerError 111 for a dotted `_id.x` path, 54 for an array
+ *   `_id` or an `_id` matched twice
+ */
+export function idFromFilter(filter: Filter<Document>): { found: boolean; value?: unknown } {
+  const equalities: unknown[] = [];
+
+  const collect = (clause: Record<string, unknown>): void => {
+    for (const [key, value] of Object.entries(clause)) {
+      if (key === '$and' && Array.isArray(value)) {
+        for (const sub of value) collect(sub as Record<string, unknown>);
+      } else if (key === '$or' && Array.isArray(value) && value.length === 1) {
+        collect(value[0] as Record<string, unknown>);
+      } else if (key.startsWith('_id.')) {
+        throw new MongoServerError(
+          `field at '_id' must be exactly specified, field at sub-path '${key}'found`,
+          111
+        );
+      } else if (key === '_id') {
+        let eq: unknown[] = [];
+        if (!isOperatorObject(value)) {
+          eq = [value];
+        } else if ('$eq' in value) {
+          eq = [(value as { $eq: unknown }).$eq];
+        } else if (Array.isArray(value.$in) && value.$in.length === 1) {
+          eq = value.$in;
+        }
+        for (const candidate of eq) {
+          if (candidate instanceof RegExp || isBSONRegExpLike(candidate)) continue;
+          equalities.push(candidate);
+        }
+      }
+    }
+  };
+  collect(filter as Record<string, unknown>);
+
+  if (equalities.length > 1) {
+    throw new MongoServerError("cannot infer query fields to set, path '_id' is matched twice", 54);
+  }
+  if (equalities.length === 0) return { found: false };
+  if (Array.isArray(equalities[0])) {
+    throw new MongoServerError(
+      "After applying the update to the document, the (immutable) field '_id' was found to be an array or array descendant.",
+      54
+    );
+  }
+  return { found: true, value: equalities[0] };
 }
 
 /**
