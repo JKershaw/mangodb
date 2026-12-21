@@ -108,6 +108,16 @@ describe(`$split, $replaceOne and $replaceAll with a regex, and object to string
       });
     }
 
+    it('a plain string find gets the same literal replacement', async () => {
+      for (const op of ['$replaceOne', '$replaceAll'] as const) {
+        const { value, error } = await evaluate({
+          [op]: { input: 'a-b-', find: '-', replacement: '<$&$1>' },
+        });
+        assert.strictEqual(error, undefined, error?.message);
+        assert.strictEqual(value, op === '$replaceOne' ? 'a<$&$1>b-' : 'a<$&$1>b<$&$1>');
+      }
+    });
+
     it('a null input is null', async () => {
       const { value } = await evaluate({
         $replaceOne: { input: null, find: lit(/a/), replacement: '-' },

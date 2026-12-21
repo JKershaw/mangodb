@@ -540,7 +540,8 @@ export function evalReplaceOne(
   if (typeof input !== 'string' || find === null || find === undefined) return null;
   if (typeof replacement !== 'string') return null;
 
-  if (typeof find === 'string') return input.replace(find, replacement);
+  // A function, so `$&`, `$1` and `$$` in the replacement stay literal as they do on the server.
+  if (typeof find === 'string') return input.replace(find, () => replacement);
   const re = asRegex('$replaceOne', find) as RegExp;
   const match = new RegExp(re.source, re.flags.replace('g', '')).exec(input);
   if (match === null) return input;

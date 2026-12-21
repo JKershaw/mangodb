@@ -139,6 +139,8 @@ named when it is cut.
 - `$out` and `$merge` honour `db` (MAN-59).
 - `$split`, `$replaceOne` and `$replaceAll` take a regular expression, and `$toString` and
   `$convert` to `string` write an object or an array as JSON, as MongoDB 8.3 does (MAN-70).
+- `$replaceOne` with a string `find` takes the replacement literally: `$&`, `$1` and `$$` were
+  expanded as JavaScript `replace` patterns (MAN-70).
 - `UnsupportedOptionError` (MAN-74), `UnsafeRegexError` (MAN-60) and `MongoBulkWriteError` as an
   export of `errors.ts` (MAN-13).
 
