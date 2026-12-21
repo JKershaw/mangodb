@@ -46,6 +46,7 @@ import type {
 import {
   serializeDocument,
   deserializeDocument,
+  getOwn,
   getValueByPath,
   setValueByPath,
   documentsEqual,
@@ -1518,7 +1519,7 @@ export class MangoCollection<T extends Document = Document> {
             break;
           } else if (typeof current === 'object') {
             arrayPath = arrayPath ? `${arrayPath}.${part}` : part;
-            current = (current as Record<string, unknown>)[part];
+            current = getOwn(current, part);
           } else {
             break;
           }

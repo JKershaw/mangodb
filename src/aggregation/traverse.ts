@@ -5,6 +5,7 @@
  * applying access control logic at each level.
  */
 import type { Document } from '../types.ts';
+import { setOwn } from '../document-utils.ts';
 
 /**
  * Actions that can be taken during document traversal.
@@ -40,7 +41,7 @@ export function traverseDocument(
 
   for (const [key, value] of Object.entries(doc)) {
     if (value === null || value === undefined) {
-      result[key] = value;
+      setOwn(result, key, value);
     } else if (Array.isArray(value)) {
       // Process arrays: apply traversal to document elements, keep scalars
       const processedArray: unknown[] = [];
@@ -62,17 +63,17 @@ export function traverseDocument(
           processedArray.push(item);
         }
       }
-      result[key] = processedArray;
+      setOwn(result, key, processedArray);
     } else if (typeof value === 'object' && !(value instanceof Date)) {
       // Recurse into embedded documents
       const processed = traverseDocument(value as Document, callback);
       if (processed !== null) {
-        result[key] = processed;
+        setOwn(result, key, processed);
       }
       // If null, the field is omitted
     } else {
       // Scalars (numbers, strings, booleans, dates) are kept
-      result[key] = value;
+      setOwn(result, key, value);
     }
   }
 

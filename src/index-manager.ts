@@ -5,7 +5,14 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getValueByPath, isObjectIdLike, transformValue, valuesEqual } from './document-utils.ts';
+import {
+  getOwn,
+  getValueByPath,
+  isObjectIdLike,
+  setOwn,
+  transformValue,
+  valuesEqual,
+} from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -258,7 +265,7 @@ function arrayAlongPath(doc: unknown, path: string): string | null {
   let current: unknown = doc;
   for (let i = 0; i < segments.length; i++) {
     if (current === null || typeof current !== 'object') return null;
-    current = (current as Record<string, unknown>)[segments[i]];
+    current = getOwn(current, segments[i]);
     if (Array.isArray(current)) return segments.slice(0, i + 1).join('.');
   }
   return null;
@@ -1064,9 +1071,9 @@ export class IndexManager {
 
       if (direction === 'hashed') {
         // For hashed indexes, hash the value (arrays will throw)
-        result[field] = this.hashValue(normalizedValue, field);
+        setOwn(result, field, this.hashValue(normalizedValue, field));
       } else {
-        result[field] = normalizedValue;
+        setOwn(result, field, normalizedValue);
       }
     }
     return result;

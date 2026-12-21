@@ -4,6 +4,7 @@
 import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
 import { getValueByPath } from '../utils.ts';
+import { setOwn } from '../document-utils.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
 
@@ -74,7 +75,7 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
   // Object literal - evaluate each field
   const result: Document = {};
   for (const [key, value] of Object.entries(exprObj)) {
-    result[key] = evaluateExpression(value, doc, vars);
+    setOwn(result, key, evaluateExpression(value, doc, vars));
   }
   return result;
 }
