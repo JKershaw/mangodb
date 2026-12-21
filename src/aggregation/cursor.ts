@@ -124,6 +124,14 @@ const GRAPH_LOOKUP_FIELDS = new Set([
   'restrictSearchWithMatch',
 ]);
 
+/** The specification of a `$merge` stage, as far as MangoDB reads it. */
+interface MergeSpec {
+  into: string | { db?: string; coll: string };
+  on?: string | string[];
+  whenMatched?: 'replace' | 'keepExisting' | 'merge' | 'fail' | PipelineStage[];
+  whenNotMatched?: 'insert' | 'discard' | 'fail';
+}
+
 const MERGE_WHEN_MATCHED = ['replace', 'keepExisting', 'merge', 'fail'];
 const MERGE_WHEN_NOT_MATCHED = ['insert', 'discard', 'fail'];
 
@@ -275,6 +283,12 @@ export class AggregationCursor<T extends Document = Document> {
     return this.openCollection(coll, db);
   }
 
+  /** The database the aggregate runs in, for the text of namespace errors. */
+  private databaseName(): string {
+    const namespace = this.namespace ?? '';
+    return namespace.slice(0, namespace.indexOf('.') === -1 ? undefined : namespace.indexOf('.'));
+  }
+
   /** A cursor for a sub-pipeline ($lookup, $unionWith, $facet). */
   private subCursor(source: () => Promise<Document[]>, pipeline: PipelineStage[]) {
     return new AggregationCursor(source, pipeline, this.dbContext, { subPipeline: true });
@@ -339,6 +353,13 @@ export class AggregationCursor<T extends Document = Document> {
     this.pipelineNow = new Date();
 
     this.validatePipeline();
+
+    // $merge can only be the last stage. The server checks its target before any
+    // stage runs, so an upstream failure comes after a missing unique index.
+    const lastStage = this.pipeline[this.pipeline.length - 1] as unknown;
+    if (!this.subPipeline && isPlainObject(lastStage) && isPlainObject(lastStage.$merge)) {
+      await this.resolveMerge(lastStage.$merge as unknown as MergeSpec);
+    }
 
     let documents: Document[];
     let start = 0;
@@ -475,15 +496,7 @@ export class AggregationCursor<T extends Document = Document> {
       case '$out':
         return this.execOut(stageValue, docs);
       case '$merge':
-        return this.execMerge(
-          stageValue as {
-            into: string | { db?: string; coll: string };
-            on?: string | string[];
-            whenMatched?: 'replace' | 'keepExisting' | 'merge' | 'fail' | PipelineStage[];
-            whenNotMatched?: 'insert' | 'discard' | 'fail';
-          },
-          docs
-        );
+        return this.execMerge(stageValue as MergeSpec, docs);
       case '$sortByCount':
         return this.execSortByCount(stageValue, docs);
       case '$sample':
@@ -1032,6 +1045,10 @@ export class AggregationCursor<T extends Document = Document> {
         9
       );
     }
+    // The server reads `from` first: an empty name is refused before anything else.
+    if (lookupSpec.from === '') {
+      throw stageError(`invalid $lookup namespace: ${this.databaseName()}`, 73);
+    }
     for (const key of Object.keys(lookupSpec)) {
       if (!LOOKUP_FIELDS.has(key)) {
         throw stageError(
@@ -1222,6 +1239,9 @@ export class AggregationCursor<T extends Document = Document> {
     },
     docs: Document[]
   ): Promise<Document[]> {
+    if (spec.from === '') {
+      throw stageError(`invalid $graphLookup namespace: ${this.databaseName()}`, 73);
+    }
     for (const [key, value] of Object.entries(spec)) {
       if (!GRAPH_LOOKUP_FIELDS.has(key)) {
         throw stageError(`Unknown argument to $graphLookup: ${key}`, 40104);
@@ -2241,10 +2261,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
 
     if (collectionName === '') {
-      throw stageError(
-        `Invalid $out target namespace, ${targetDb ?? this.namespace?.split('.')[0] ?? ''}`,
-        73
-      );
+      throw stageError(`Invalid $out target namespace, ${targetDb ?? this.databaseName()}`, 73);
     }
     const targetCollection = this.openTarget('$out', targetDb, collectionName);
 
@@ -2259,77 +2276,9 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $merge - Writes documents to a collection, with options for handling matches.
    */
-  private async execMerge(
-    spec: {
-      into: string | { db?: string; coll: string };
-      on?: string | string[];
-      whenMatched?: 'replace' | 'keepExisting' | 'merge' | 'fail' | PipelineStage[];
-      whenNotMatched?: 'insert' | 'discard' | 'fail';
-    },
-    docs: Document[]
-  ): Promise<Document[]> {
-    const { whenMatched: matchedMode = 'merge', whenNotMatched: notMatchedMode = 'insert' } = spec;
-    if (typeof matchedMode === 'string' && !MERGE_WHEN_MATCHED.includes(matchedMode)) {
-      throw stageError(
-        `Enumeration value '${matchedMode}' for field 'whenMatched' is not a valid value.`,
-        2
-      );
-    }
-    if (!MERGE_WHEN_NOT_MATCHED.includes(notMatchedMode)) {
-      throw stageError(
-        `Enumeration value '${notMatchedMode}' for field '$merge.whenNotMatched' is not a valid value.`,
-        2
-      );
-    }
-    if ((matchedMode === 'keepExisting' || matchedMode === 'fail') && notMatchedMode !== 'insert') {
-      throw stageError(
-        `Combination of $merge modes 'whenMatched: ${matchedMode}' and 'whenNotMatched: ${notMatchedMode}' is not supported`,
-        51181
-      );
-    }
-
-    if (!this.dbContext) {
-      throw new Error('$merge requires database context');
-    }
-
-    // The target: `into` is a collection name, or { db?, coll } for another database.
-    let collectionName: string;
-    let targetDb: string | undefined;
-    if (typeof spec.into === 'string') {
-      if (spec.into === '') {
-        throw stageError("$merge 'into' field cannot be an empty string", 5786800);
-      }
-      collectionName = spec.into;
-    } else {
-      const into = spec.into as { db?: unknown; coll?: unknown };
-      for (const field of ['db', 'coll'] as const) {
-        if (into[field] !== undefined && into[field] !== null && typeof into[field] !== 'string') {
-          throw stageError(
-            `BSON field 'into.${field}' is the wrong type '${typeName(into[field])}', expected type 'string'`,
-            14,
-            'TypeMismatch'
-          );
-        }
-      }
-      if (typeof into.coll !== 'string' || into.coll === '') {
-        throw stageError(
-          "$merge 'into' field must specify a 'coll' that is not empty, null or undefined",
-          5786801
-        );
-      }
-      collectionName = into.coll;
-      // An empty `db` means the aggregate's own database, as on the server.
-      targetDb = typeof into.db === 'string' && into.db !== '' ? into.db : undefined;
-    }
-
-    const targetCollection = this.openTarget('$merge', targetDb, collectionName);
-
-    // Get match field(s) - default to _id
-    const matchFields = spec.on ? (Array.isArray(spec.on) ? spec.on : [spec.on]) : ['_id'];
-
-    // Get behaviors - defaults
-    const whenMatched = spec.whenMatched || 'merge';
-    const whenNotMatched = spec.whenNotMatched || 'insert';
+  private async execMerge(spec: MergeSpec, docs: Document[]): Promise<Document[]> {
+    const { collectionName, targetDb, targetCollection, matchFields, whenMatched, whenNotMatched } =
+      await this.resolveMerge(spec);
 
     // Process each document from the pipeline
     for (const doc of docs) {
@@ -2407,6 +2356,154 @@ export class AggregationCursor<T extends Document = Document> {
 
     // $merge returns empty array like $out
     return [];
+  }
+
+  /**
+   * Everything about a $merge that is known before a document is read, checked
+   * in the server's order: the modes, the target, the `on` fields, and last that a
+   * unique index covers them (51183). `toArray` runs it before any stage, as the
+   * server does, and `execMerge` runs it again for what it returns, so the order is
+   * written once. It takes no lock: the index read is the collection's own call.
+   */
+  private async resolveMerge(spec: MergeSpec): Promise<{
+    collectionName: string;
+    targetDb: string | undefined;
+    targetCollection: ReturnType<AggregationCursor['openTarget']>;
+    matchFields: string[];
+    whenMatched: NonNullable<MergeSpec['whenMatched']>;
+    whenNotMatched: NonNullable<MergeSpec['whenNotMatched']>;
+  }> {
+    const { whenMatched: matchedMode = 'merge', whenNotMatched: notMatchedMode = 'insert' } = spec;
+    if (typeof matchedMode === 'string' && !MERGE_WHEN_MATCHED.includes(matchedMode)) {
+      throw stageError(
+        `Enumeration value '${matchedMode}' for field 'whenMatched' is not a valid value.`,
+        2
+      );
+    }
+    if (!MERGE_WHEN_NOT_MATCHED.includes(notMatchedMode)) {
+      throw stageError(
+        `Enumeration value '${notMatchedMode}' for field '$merge.whenNotMatched' is not a valid value.`,
+        2
+      );
+    }
+    if ((matchedMode === 'keepExisting' || matchedMode === 'fail') && notMatchedMode !== 'insert') {
+      throw stageError(
+        `Combination of $merge modes 'whenMatched: ${matchedMode}' and 'whenNotMatched: ${notMatchedMode}' is not supported`,
+        51181
+      );
+    }
+
+    if (!this.dbContext) {
+      throw new Error('$merge requires database context');
+    }
+
+    // The target: `into` is a collection name, or { db?, coll } for another database.
+    let collectionName: string;
+    let targetDb: string | undefined;
+    if (typeof spec.into === 'string') {
+      if (spec.into === '') {
+        throw stageError("$merge 'into' field cannot be an empty string", 5786800);
+      }
+      collectionName = spec.into;
+    } else {
+      const into = spec.into as { db?: unknown; coll?: unknown };
+      for (const field of ['db', 'coll'] as const) {
+        if (into[field] !== undefined && into[field] !== null && typeof into[field] !== 'string') {
+          throw stageError(
+            `BSON field 'into.${field}' is the wrong type '${typeName(into[field])}', expected type 'string'`,
+            14,
+            'TypeMismatch'
+          );
+        }
+      }
+      if (typeof into.coll !== 'string' || into.coll === '') {
+        throw stageError(
+          "$merge 'into' field must specify a 'coll' that is not empty, null or undefined",
+          5786801
+        );
+      }
+      collectionName = into.coll;
+      // An empty `db` means the aggregate's own database, as on the server.
+      targetDb = typeof into.db === 'string' && into.db !== '' ? into.db : undefined;
+    }
+
+    const targetCollection = this.openTarget('$merge', targetDb, collectionName);
+
+    const matchFields = this.mergeOnFields(spec.on);
+    await this.checkMergeIndex(targetCollection, matchFields);
+
+    return {
+      collectionName,
+      targetDb,
+      targetCollection,
+      matchFields,
+      whenMatched: matchedMode,
+      whenNotMatched: notMatchedMode,
+    };
+  }
+
+  /** The `on` fields of a $merge, validated as the server does (default `_id`). */
+  private mergeOnFields(on: unknown): string[] {
+    if (on === undefined) return ['_id'];
+    if (Array.isArray(on)) {
+      if (on.length === 0) {
+        throw stageError(
+          "If explicitly specifying $merge 'on', must include at least one field",
+          51187
+        );
+      }
+      for (const field of on) {
+        if (typeof field !== 'string') {
+          throw stageError(
+            `$merge 'on' array elements must be strings, but found ${typeName(field)}`,
+            51134
+          );
+        }
+      }
+    } else if (typeof on !== 'string') {
+      throw stageError(
+        `$merge 'on' field  must be either a string or an array of strings, but found ${typeName(on)}`,
+        51186
+      );
+    }
+    const fields = Array.isArray(on) ? (on as string[]) : [on as string];
+    const seen = new Set<string>();
+    for (const field of fields) {
+      if (field === '')
+        throw stageError('FieldPath cannot be constructed with empty string', 40352);
+      if (field.endsWith('.')) throw stageError("FieldPath must not end with a '.'.", 40353);
+      if (seen.has(field)) throw stageError(`Found a duplicate field '${field}'`, 31465);
+      seen.add(field);
+    }
+    return fields;
+  }
+
+  /**
+   * The `on` fields must be exactly the fields of a unique index of the target
+   * (51183): any order and direction, sparse, hidden and TTL included; not
+   * partial, hashed, wildcard or with a collation other than simple. `_id` alone
+   * needs none. A target that does not exist has no index.
+   */
+  private async checkMergeIndex(
+    target: ReturnType<AggregationCursor['openTarget']>,
+    fields: string[]
+  ): Promise<void> {
+    if (fields.length === 1 && fields[0] === '_id') return;
+    const covered = (await target.indexes()).some((idx) => {
+      if (!idx.unique || idx.partialFilterExpression) return false;
+      const collation = idx.collation as { locale?: string } | undefined;
+      if (collation && collation.locale !== 'simple') return false;
+      const key = Object.entries(idx.key);
+      return (
+        key.length === fields.length &&
+        key.every(
+          ([field, direction]) => (direction === 1 || direction === -1) && fields.includes(field)
+        )
+      );
+    });
+    if (!covered) {
+      throw stageError('Cannot find index to verify that join fields will be unique', 51183);
+    }
   }
 
   /**
@@ -2882,6 +2979,15 @@ export class AggregationCursor<T extends Document = Document> {
 
     if (!this.dbContext) {
       throw new Error('$unionWith requires database context');
+    }
+
+    // The server refuses an empty name only when it runs the stage, as an executor error,
+    // and with the database name run into the text.
+    if (collName === '') {
+      throw this.executorError(
+        `Namespace ${this.databaseName()}is not a valid collection name`,
+        73
+      );
     }
 
     // Without a collection the sub-pipeline starts with $documents

@@ -706,6 +706,464 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
     });
   });
 
+  describe('unique index keys: each array element is a key (MAN-50)', () => {
+    function dupMessage(coll: string, index: string, key: string): string {
+      return `E11000 duplicate key error collection: ${dbName}.${coll} index: ${index} dup key: { ${key} }`;
+    }
+
+    /**
+     * Insert the documents one by one into a collection with a unique index; each
+     * answer is 'ok' or the dup key printed in the error.
+     */
+    async function inserts(
+      index: Record<string, number>,
+      options: Record<string, unknown>,
+      docs: unknown[]
+    ): Promise<string[]> {
+      const { coll, name } = fresh();
+      await coll.createIndex(index, { unique: true, ...options });
+      const out: string[] = [];
+      for (const doc of docs) {
+        try {
+          await coll.insertOne(structuredClone(doc));
+          out.push('ok');
+        } catch (err) {
+          const e = err as { code: number; message: string };
+          const dup = / dup key: (.*)$/.exec(e.message);
+          out.push(
+            e.code === 11000 && dup
+              ? `dup ${dup[1]}`
+              : `${e.code} ${e.message.replace(name, '<coll>')}`
+          );
+        }
+      }
+      return out;
+    }
+
+    // Every row was taken from mongod 8.2.4.
+    const cases: Array<
+      [string, Record<string, number>, Record<string, unknown>, unknown[], string[]]
+    > = [
+      [
+        'an element shared with another document',
+        { a: 1 },
+        {},
+        [{ a: [1, 2] }, { a: [2, 3] }],
+        ['ok', 'dup { a: 2 }'],
+      ],
+      [
+        'the first duplicate in key order is reported',
+        { a: 1 },
+        {},
+        [{ a: [1, 2, 3] }, { a: [3, 2] }],
+        ['ok', 'dup { a: 2 }'],
+      ],
+      [
+        'descending index: the first in its order',
+        { a: -1 },
+        {},
+        [{ a: [1, 2, 3] }, { a: [3, 2] }],
+        ['ok', 'dup { a: 3 }'],
+      ],
+      [
+        'a repeat inside one document is no conflict',
+        { a: 1 },
+        {},
+        [{ a: [5, 5] }, { a: [6] }],
+        ['ok', 'ok'],
+      ],
+      ['disjoint arrays are accepted', { a: 1 }, {}, [{ a: [1, 2] }, { a: [3, 4] }], ['ok', 'ok']],
+      [
+        'a scalar against an array',
+        { a: 1 },
+        {},
+        [{ a: 1 }, { a: [1, 2] }],
+        ['ok', 'dup { a: 1 }'],
+      ],
+      [
+        'an empty array is the key undefined',
+        { a: 1 },
+        {},
+        [{ a: [] }, { a: [] }],
+        ['ok', 'dup { a: undefined }'],
+      ],
+      [
+        'an empty array is not null',
+        { a: 1 },
+        {},
+        [{ a: [] }, { a: null }, { b: 1 }],
+        ['ok', 'ok', 'dup { a: null }'],
+      ],
+      [
+        'an array element that is an array is one key',
+        { a: 1 },
+        {},
+        [{ a: [[7, 8]] }, { a: [7] }, { a: [[7, 8]] }],
+        ['ok', 'ok', 'dup { a: [ 7, 8 ] }'],
+      ],
+      [
+        'an array element that is a document is one key',
+        { a: 1 },
+        {},
+        [{ a: [{ x: 1 }] }, { a: [{ x: 1 }] }],
+        ['ok', 'dup { a: { x: 1 } }'],
+      ],
+      [
+        'a dotted path over an array of documents',
+        { 'a.b': 1 },
+        {},
+        [{ a: [{ b: 1 }, { b: 2 }] }, { a: [{ b: 2 }] }],
+        ['ok', 'dup { a.b: 2 }'],
+      ],
+      [
+        'a dotted path: an element without the field is null',
+        { 'a.b': 1 },
+        {},
+        [{ a: [{ b: 1 }, { c: 2 }] }, { a: [{ c: 3 }] }],
+        ['ok', 'dup { a.b: null }'],
+      ],
+      [
+        'a dotted path does not enter a nested array',
+        { 'a.b': 1 },
+        {},
+        [{ a: [[{ b: 9 }]] }, {}],
+        ['ok', 'dup { a.b: null }'],
+      ],
+      [
+        'a dotted path ending in an array expands it',
+        { 'a.b': 1 },
+        {},
+        [{ a: [{ b: [3, 4] }] }, { a: { b: 4 } }],
+        ['ok', 'dup { a.b: 4 }'],
+      ],
+      [
+        'a dotted path: an empty array at the end is undefined',
+        { 'a.b': 1 },
+        {},
+        [{ a: [{ b: [] }] }, { a: [{ b: [] }] }],
+        ['ok', 'dup { a.b: undefined }'],
+      ],
+      [
+        'a dotted path through two arrays of documents',
+        { 'a.b.c': 1 },
+        {},
+        [{ a: [{ b: [{ c: 1 }, { c: 2 }] }] }, { a: [{ b: { c: 2 } }] }],
+        ['ok', 'dup { a.b.c: 2 }'],
+      ],
+      [
+        'a numeric path takes one position',
+        { 'a.0': 1 },
+        {},
+        [{ a: [5, 6] }, { a: [7, 5] }, { a: [5] }],
+        ['ok', 'ok', 'dup { a.0: 5 }'],
+      ],
+      [
+        'compound: the cross product of an array and a scalar',
+        { a: 1, b: 1 },
+        {},
+        [
+          { a: [1, 2], b: 1 },
+          { a: 2, b: 1 },
+        ],
+        ['ok', 'dup { a: 2, b: 1 }'],
+      ],
+      [
+        'compound: fields under one array pair per element',
+        { 'a.b': 1, 'a.c': 1 },
+        {},
+        [
+          {
+            a: [
+              { b: 1, c: 2 },
+              { b: 3, c: 4 },
+            ],
+          },
+          { a: [{ b: 1, c: 4 }] },
+          { a: [{ b: 3, c: 4 }] },
+        ],
+        ['ok', 'ok', 'dup { a.b: 3, a.c: 4 }'],
+      ],
+      [
+        'compound: an element missing one field',
+        { 'a.b': 1, 'a.c': 1 },
+        {},
+        [{ a: [{ b: 1 }, { c: 2 }] }, { a: [{ b: 1, c: 2 }] }, { a: [{ b: 1 }] }],
+        ['ok', 'ok', 'dup { a.b: 1, a.c: null }'],
+      ],
+      [
+        'compound: an array under the shared array and a scalar',
+        { 'a.b': 1, 'a.c': 1 },
+        {},
+        [{ a: [{ b: [1, 2], c: 3 }] }],
+        ['ok'],
+      ],
+      [
+        'compound: parallel arrays',
+        { a: 1, b: 1 },
+        {},
+        [
+          { a: [1, 2], b: [1, 2] },
+          { a: 2, b: 2 },
+        ],
+        ['171 cannot index parallel arrays [b] [a]', 'ok'],
+      ],
+      [
+        'compound: an empty array and an array are parallel',
+        { a: 1, b: 1 },
+        {},
+        [{ a: [1, 2], b: [] }],
+        ['171 cannot index parallel arrays [b] [a]'],
+      ],
+      [
+        'compound: arrays in different places',
+        { 'a.b': 1, c: 1 },
+        {},
+        [{ a: [{ b: [3, 4] }], c: [1, 2] }],
+        ['171 cannot index parallel arrays [c] [a]'],
+      ],
+      [
+        'compound: two arrays inside one element',
+        { 'a.b': 1, 'a.c': 1 },
+        {},
+        [{ a: [{ b: [1, 2], c: [1, 2] }] }],
+        ['171 cannot index parallel arrays [c] [b]'],
+      ],
+      [
+        'sparse: an element without the field is not keyed',
+        { 'a.b': 1 },
+        { sparse: true },
+        [{ a: [{ b: 1 }, { c: 2 }] }, { a: [{ c: 2 }, { d: 1 }] }],
+        ['ok', 'ok'],
+      ],
+      [
+        'sparse: an explicit null is keyed',
+        { 'a.b': 1 },
+        { sparse: true },
+        [{ a: [{ b: null }] }, { a: [{ b: null }] }],
+        ['ok', 'dup { a.b: null }'],
+      ],
+      [
+        'sparse: an empty array is keyed',
+        { a: 1 },
+        { sparse: true },
+        [{ a: [] }, { a: [] }],
+        ['ok', 'dup { a: undefined }'],
+      ],
+      [
+        'partial: only documents matching the filter are keyed',
+        { a: 1 },
+        { partialFilterExpression: { k: 1 } },
+        [
+          { a: [1, 2], k: 1 },
+          { a: [2], k: 0 },
+          { a: [2], k: 1 },
+        ],
+        ['ok', 'ok', 'dup { a: 2 }'],
+      ],
+    ];
+    for (const [label, index, options, docs, expected] of cases) {
+      it(`insertOne: ${label}`, async () => {
+        assert.deepStrictEqual(await inserts(index, options, docs), expected);
+      });
+    }
+
+    it('the dup key error carries keyPattern and keyValue', async () => {
+      const { coll } = fresh();
+      await coll.createIndex({ a: 1 }, { unique: true });
+      await coll.insertOne({ a: [1, 2] });
+      const err = await coll.insertOne({ a: [2, 3] }).catch((e: unknown) => e);
+      assert.strictEqual(err.code, 11000);
+      assert.deepStrictEqual(err.keyPattern, { a: 1 });
+      assert.deepStrictEqual(err.keyValue, { a: 2 });
+    });
+
+    it('a document that fails leaves none of its keys behind', async () => {
+      const { coll } = fresh();
+      await coll.createIndex({ a: 1 }, { unique: true });
+      await coll.insertOne({ a: [1] });
+      await assert.rejects(coll.insertOne({ a: [5, 1] }));
+      // 5 was not kept by the failed insert.
+      await coll.insertOne({ a: [5] });
+      assert.strictEqual(await coll.countDocuments({}), 2);
+    });
+
+    it('a unique index over an array field finds the same rows as a scan', async () => {
+      const { coll } = fresh();
+      await coll.createIndex({ a: 1 }, { unique: true });
+      await coll.insertMany([{ a: [1, 2] }, { a: [3] }, { a: 4 }]);
+      const ids = async (filter: Record<string, unknown>) =>
+        (await coll.find(filter).toArray()).map((d: { a: unknown }) => JSON.stringify(d.a)).sort();
+      assert.deepStrictEqual(await ids({ a: 2 }), ['[1,2]']);
+      assert.deepStrictEqual(await ids({ a: 4 }), ['4']);
+      assert.deepStrictEqual(await ids({ a: { $gte: 3 } }), ['4', '[3]']);
+    });
+
+    describe('every write method', () => {
+      async function seeded() {
+        const r = fresh();
+        await r.coll.createIndex({ a: 1 }, { unique: true });
+        await r.coll.insertMany([
+          { _id: 1, a: [1, 2] },
+          { _id: 2, a: [3] },
+        ]);
+        return r;
+      }
+      const dup = (name: string) => dupMessage(name, 'a_1', 'a: 2');
+
+      it('insertOne', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.insertOne({ a: [2, 9] }), {
+          code: 11000,
+          message: dup(name),
+        });
+      });
+      it('insertMany', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.insertMany([{ a: [7] }, { a: [2, 9] }]), {
+          name: 'MongoBulkWriteError',
+          code: 11000,
+          message: dup(name),
+        });
+        assert.strictEqual(await coll.countDocuments({}), 3);
+      });
+      it('insertMany: two new documents with a shared element', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.insertMany([{ a: [7, 8] }, { a: [8, 9] }]), {
+          name: 'MongoBulkWriteError',
+          code: 11000,
+          message: dupMessage(name, 'a_1', 'a: 8'),
+        });
+      });
+      it('updateOne', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.updateOne({ _id: 2 }, { $set: { a: [3, 2] } }), {
+          code: 11000,
+          message: UPDATE + dup(name),
+        });
+      });
+      it('updateOne: a document keeps its own elements', async () => {
+        const { coll } = await seeded();
+        await coll.updateOne({ _id: 1 }, { $set: { a: [1, 2, 9] } });
+        assert.deepStrictEqual((await coll.findOne({ _id: 1 })).a, [1, 2, 9]);
+      });
+      it('updateOne upsert', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(
+          () => coll.updateOne({ _id: 7 }, { $set: { a: [2, 5] } }, { upsert: true }),
+          { code: 11000, message: UPDATE + dup(name) }
+        );
+      });
+      it('updateMany', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.updateMany({ _id: 2 }, { $push: { a: 2 } }), {
+          code: 11000,
+          message: UPDATE + dup(name),
+        });
+      });
+      it('replaceOne', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.replaceOne({ _id: 2 }, { a: [3, 2] }), {
+          code: 11000,
+          message: UPDATE + dup(name),
+        });
+      });
+      it('replaceOne upsert', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.replaceOne({ _id: 7 }, { a: [2] }, { upsert: true }), {
+          code: 11000,
+          message: UPDATE + dup(name),
+        });
+      });
+      it('findOneAndUpdate', async () => {
+        const { coll, name } = await seeded();
+        await assertServerError(() => coll.findOneAndUpdate({ _id: 2 }, { $set: { a: [3, 2] } }), {
+          code: 11000,
+          codeName: 'DuplicateKey',
+          message: FAM + dup(name),
+        });
+      });
+      it('findOneAndReplace', async () => {
+        const { coll, name } = await seeded();
+        await assertServerError(() => coll.findOneAndReplace({ _id: 2 }, { a: [3, 2] }), {
+          code: 11000,
+          codeName: 'DuplicateKey',
+          message: FAM + dup(name),
+        });
+      });
+      it('findOneAndReplace upsert', async () => {
+        const { coll, name } = await seeded();
+        await assertServerError(
+          () => coll.findOneAndReplace({ _id: 7 }, { a: [2] }, { upsert: true }),
+          { code: 11000, codeName: 'DuplicateKey', message: FAM + dup(name) }
+        );
+      });
+      it('bulkWrite', async () => {
+        const { coll, name } = await seeded();
+        await assertWriteError(() => coll.bulkWrite([{ insertOne: { document: { a: [0, 2] } } }]), {
+          name: 'MongoBulkWriteError',
+          code: 11000,
+          message: dup(name),
+        });
+      });
+      it('$merge into the collection', async () => {
+        const { name } = await seeded();
+        const src = fresh().coll;
+        await src.insertOne({ _id: 5, a: [2, 8] });
+        const err = await src
+          .aggregate([{ $merge: { into: name, on: '_id', whenMatched: 'fail' } }])
+          .toArray()
+          .catch((e: unknown) => e);
+        assert.strictEqual(err.code, 11000);
+        assert.match(err.message, new RegExp(escapeRegExp('dup key: { a: 2 }')));
+      });
+    });
+
+    describe('createIndex over existing documents', () => {
+      it('unique over elements shared by two documents', async () => {
+        const { coll, name } = fresh();
+        await coll.insertMany([{ a: [1, 2] }, { a: [2, 3] }]);
+        await assertServerError(() => coll.createIndex({ a: 1 }, { unique: true }), {
+          code: 11000,
+          codeName: 'DuplicateKey',
+          message: new RegExp(
+            `^Index build failed: ${UUID}: Collection ${escapeRegExp(`${dbName}.${name}`)} \\( ${UUID} \\) :: caused by :: ` +
+              escapeRegExp(dupMessage(name, 'a_1', 'a: 2')) +
+              '$'
+          ),
+        });
+      });
+      it('unique over two empty arrays', async () => {
+        const { coll, name } = fresh();
+        await coll.insertMany([{ a: [] }, { a: [] }]);
+        await assertServerError(() => coll.createIndex({ a: 1 }, { unique: true }), {
+          code: 11000,
+          codeName: 'DuplicateKey',
+          message: new RegExp(
+            `^Index build failed: ${UUID}: Collection ${escapeRegExp(`${dbName}.${name}`)} \\( ${UUID} \\) :: caused by :: ` +
+              escapeRegExp(dupMessage(name, 'a_1', 'a: undefined')) +
+              '$'
+          ),
+        });
+      });
+      it('unique over parallel arrays', async () => {
+        const { coll, name } = fresh();
+        await coll.insertOne({ a: [1, 2], b: [1] });
+        await assertServerError(() => coll.createIndex({ a: 1, b: 1 }, { unique: true }), {
+          code: 171,
+          codeName: 'CannotIndexParallelArrays',
+          message: new RegExp(
+            `^Index build failed: ${UUID}: Collection ${escapeRegExp(`${dbName}.${name}`)} \\( ${UUID} \\) :: caused by :: collection scan stopped\\. .* :: caused by :: cannot index parallel arrays \\[b\\] \\[a\\]$`
+          ),
+        });
+      });
+      it('unique over disjoint arrays builds', async () => {
+        const { coll } = fresh();
+        await coll.insertMany([{ a: [1, 2] }, { a: [3, 4] }]);
+        await coll.createIndex({ a: 1 }, { unique: true });
+      });
+    });
+  });
+
   describe('hashed index array values', () => {
     it('insertOne', async () => {
       const { coll } = fresh();
@@ -988,6 +1446,212 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
       );
       assert.strictEqual(await coll.createIndex({ _id: 1 }, { name: 'foo' }), 'foo');
       assert.strictEqual(await coll.createIndex({ a: 1 }, { name: 'a_u', unique: true }), 'a_u');
+    });
+  });
+
+  describe('one text index per collection (MAN-50)', () => {
+    const ONE_ONLY = (name: string) =>
+      `only one text index per collection allowed, found existing text index "${name}"`;
+    const TAIL = (weights: string, lang = 'english', override = 'language') =>
+      `weights: ${weights}, default_language: "${lang}", language_override: "${override}", textIndexVersion: 3 }`;
+
+    async function second(
+      first: Record<string, unknown>,
+      firstOptions: Record<string, unknown>,
+      next: Record<string, unknown>,
+      nextOptions: Record<string, unknown> = {}
+    ) {
+      const { coll } = fresh();
+      await coll.insertOne({});
+      await coll.createIndex(first, firstOptions);
+      return () => coll.createIndex(next, nextOptions);
+    }
+
+    // Every row was taken from mongod 8.2.4: the existing index, the new one, the answer.
+    it('{a:text} then {b:text}: the same normalized index, code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "b_text", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{a:text} then {a:text,b:text}: code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text', b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text_b_text", ' +
+          TAIL('{ a: 1, b: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{a:text} then {$**:text}: code 85', async () => {
+      const run = await second({ a: 'text' }, {}, { '$**': 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "$**_text", ' +
+          TAIL('{ $**: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('{x:1,a:text} then {x:1,b:text}: code 85, with the plain field in place', async () => {
+      const run = await second({ x: 1, a: 'text' }, {}, { x: 1, b: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { x: 1, _fts: "text", _ftsx: 1 }, name: "x_1_b_text", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { x: 1, _fts: "text", _ftsx: 1 }, name: "x_1_a_text", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    const refused: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
+      ['{a:text} then {x:1,b:text}', { a: 'text' }, { x: 1, b: 'text' }, 'a_text'],
+      ['{x:1,a:text} then {y:1,b:text}', { x: 1, a: 'text' }, { y: 1, b: 'text' }, 'x_1_a_text'],
+      ['{x:1,a:text} then {b:text}', { x: 1, a: 'text' }, { b: 'text' }, 'x_1_a_text'],
+      ['{x:1,a:text} then {a:text,x:1}', { x: 1, a: 'text' }, { a: 'text', x: 1 }, 'x_1_a_text'],
+    ];
+    for (const [label, first, next, existing] of refused) {
+      it(`${label}: only one text index, code 67`, async () => {
+        const run = await second(first, {}, next);
+        await assertServerError(run, {
+          code: 67,
+          codeName: 'CannotCreateIndex',
+          message: ONE_ONLY(existing),
+        });
+      });
+    }
+
+    it('a sparse text index still allows no second one', async () => {
+      const run = await second({ a: 'text' }, { sparse: true }, { b: 'text' });
+      await assertServerError(run, {
+        code: 67,
+        codeName: 'CannotCreateIndex',
+        message: ONE_ONLY('a_text'),
+      });
+    });
+
+    it('the same text index again is accepted', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text' });
+      assert.strictEqual(await run(), 'a_text');
+    });
+
+    it('a text index with another name: already exists with a different name', async () => {
+      const run = await second({ a: 'text' }, {}, { a: 'text' }, { name: 'zz' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message: 'Index already exists with a different name: a_text',
+      });
+    });
+
+    it('the same fields in another order: already exists with a different name', async () => {
+      const run = await second({ a: 'text', b: 'text' }, {}, { b: 'text', a: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message: 'Index already exists with a different name: a_text_b_text',
+      });
+    });
+
+    it('the same name with other weights is refused', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', weights: { a: 5 } }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 5 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('the same name with another default language is refused, the given option first', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', default_language: 'spanish' }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", default_language: "spanish", weights: { a: 1 }, language_override: "language", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('the same name with another language override field is refused', async () => {
+      const run = await second(
+        { a: 'text' },
+        { name: 't' },
+        { a: 'text' },
+        { name: 't', language_override: 'lg' }
+      );
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", language_override: "lg", weights: { a: 1 }, default_language: "english", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ a: 1 }'),
+      });
+    });
+
+    it('a weight given for a field outside the key comes after the key fields', async () => {
+      const run = await second({ a: 'text' }, { weights: { zzz: 5 } }, { c: 'text' });
+      await assertServerError(run, {
+        code: 85,
+        codeName: 'IndexOptionsConflict',
+        message:
+          'An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "c_text", ' +
+          TAIL('{ c: 1 }') +
+          ', existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "a_text", ' +
+          TAIL('{ a: 1, zzz: 5 }'),
+      });
+    });
+
+    it('a plain index with the name of the text index asked for: code 86', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({});
+      await coll.createIndex({ a: 1 }, { name: 't' });
+      await assertServerError(() => coll.createIndex({ b: 'text' }, { name: 't' }), {
+        code: 86,
+        codeName: 'IndexKeySpecsConflict',
+        message:
+          'An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "t", ' +
+          TAIL('{ b: 1 }') +
+          ', existing index: { v: 2, key: { a: 1 }, name: "t" }',
+      });
+    });
+
+    it('a text index can be created after the first is dropped', async () => {
+      const { coll } = fresh();
+      await coll.insertOne({ a: 'x', b: 'y' });
+      await coll.createIndex({ a: 'text' });
+      await coll.dropIndex('a_text');
+      assert.strictEqual(await coll.createIndex({ b: 'text' }), 'b_text');
     });
   });
 

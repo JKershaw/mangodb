@@ -63,6 +63,7 @@ const CODE_NAMES: Record<number, string> = {
   121: 'DocumentValidationFailure',
   166: 'CommandNotSupportedOnView',
   168: 'InvalidPipelineOperator',
+  171: 'CannotIndexParallelArrays',
   197: 'InvalidIndexSpecificationOption',
   211: 'KeyNotFound',
   224: 'QueryFeatureNotAllowed',
@@ -273,7 +274,7 @@ export class DuplicateKeyError extends MongoServerError {
     // The key is printed the way the server prints BSON: `{ a: "x" }`,
     // `{ _id: ObjectId('...') }`, `{ d: new Date(1704164645678) }`.
     super(
-      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatBsonDocument(keyValue)}`,
+      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatBsonDocument(keyValue, { keepUndefined: true })}`,
       MONGO_ERROR_CODES.DUPLICATE_KEY
     );
     this.keyPattern = keyPattern;

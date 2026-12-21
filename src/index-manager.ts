@@ -14,6 +14,7 @@ import {
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
 import { compare, isObjectIdLike, typeRank } from './bson-types.ts';
+import { documentKeys } from './index-keys.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import type { RangeBounds } from './query-analyzer.ts';
@@ -34,6 +35,12 @@ export interface GeoIndexInfo {
 interface IndexEntry {
   key: unknown[];
   docId: string;
+}
+
+/** One key of a document in an index: a string to compare by, and the key as the server prints it. */
+interface IndexKey {
+  keyStr: string;
+  keyValue: Record<string, unknown>;
 }
 
 /**
@@ -149,27 +156,91 @@ function requestedIndex(
   return index;
 }
 
+/** The options a text index always has, in the order the server stores them. */
+const TEXT_OPTIONS = ['weights', 'default_language', 'language_override', 'textIndexVersion'];
+
+function isTextKey(key: IndexKeySpec): boolean {
+  return Object.values(key).includes('text');
+}
+
+/**
+ * A text index key as the server stores it: every text field is one
+ * `{ _fts: 'text', _ftsx: 1 }` at the place of the first, and the other fields
+ * stay where they are. Two text indexes with the same normalized key are the same
+ * index with other names or options; any other two cannot exist together (MAN-50).
+ * MangoDB keeps the key as given and normalizes only to compare and to print.
+ */
+function normalizeTextKey(key: IndexKeySpec): IndexKeySpec {
+  const normalized: IndexKeySpec = {};
+  let textSeen = false;
+  for (const [field, direction] of Object.entries(key)) {
+    if (field === '_ftsx') continue;
+    if (direction !== 'text' && field !== '_fts') {
+      setOwn(normalized, field, direction);
+    } else if (!textSeen) {
+      textSeen = true;
+      normalized['_fts'] = 'text';
+      normalized['_ftsx'] = 1;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * The text options an index has once the defaults are filled in: a weight of 1
+ * for each text field (the given weights replace them or come after), English,
+ * `language` as the override field, version 3.
+ */
+function textOptions(key: IndexKeySpec, given: Record<string, unknown>): Record<string, unknown> {
+  const weights: Record<string, unknown> = {};
+  for (const [field, direction] of Object.entries(key)) {
+    if (direction === 'text') setOwn(weights, field, 1);
+  }
+  for (const [field, weight] of Object.entries((given.weights ?? {}) as object)) {
+    setOwn(weights, field, weight);
+  }
+  return {
+    weights,
+    default_language: given.default_language ?? 'english',
+    language_override: given.language_override ?? 'language',
+    textIndexVersion: given.textIndexVersion ?? 3,
+  };
+}
+
 /**
  * An index specification in the server's normalized field order (as in
  * index conflict and index build messages): `v`, `unique`, `hidden`, `key`,
  * `name`, the other options, then the full collation.
+ *
+ * A text index prints its normalized key and all four text options; the ones
+ * the user gave come first, in their order (`given`: the option names as
+ * called), and the rest follow in the server's order.
  */
-function normalizedSpec(index: Record<string, unknown> | IndexInfo): string {
+function normalizedSpec(index: Record<string, unknown> | IndexInfo, given?: string[]): string {
   const idx = index as Record<string, unknown>;
   const key = idx.key as IndexKeySpec;
   const isWildcard = Object.keys(key).some((k) => k.endsWith('$**'));
+  const isText = isTextKey(key);
   const fields: SpecField[] = [['v', idx.v ?? 2]];
   if (idx.unique) fields.push(['unique', true]);
   if (idx.hidden) fields.push(['hidden', true]);
-  fields.push(['key', key], ['name', idx.name]);
+  fields.push(['key', isText ? normalizeTextKey(key) : key], ['name', idx.name]);
   for (const [field, value] of Object.entries(idx)) {
     if (['v', 'unique', 'hidden', 'key', 'name', 'collation', 'min', 'max'].includes(field)) {
       continue;
     }
+    if (isText && TEXT_OPTIONS.includes(field)) continue;
     if (value === undefined || value === false) continue;
     // Wildcard indexes are stored sparse by MangoDB; the server does not show it.
     if (field === 'sparse' && isWildcard) continue;
     fields.push([field, value]);
+  }
+  if (isText) {
+    const options = textOptions(key, idx);
+    const first = (given ?? []).filter((f) => TEXT_OPTIONS.includes(f));
+    for (const field of [...first, ...TEXT_OPTIONS.filter((f) => !first.includes(f))]) {
+      fields.push([field, options[field]]);
+    }
   }
   if (idx.collation) fields.push(['collation', normalizeCollation(idx.collation as object)]);
   return renderSpec(fields);
@@ -190,10 +261,32 @@ function sameIdentity(existing: IndexInfo, options: CreateIndexOptions): boolean
 }
 
 /** Options that may differ only if the index name differs too. */
-function sameNonIdentifying(existing: IndexInfo, options: CreateIndexOptions): boolean {
+function sameNonIdentifying(
+  existing: IndexInfo,
+  keySpec: IndexKeySpec,
+  options: CreateIndexOptions
+): boolean {
   return (
     existing.expireAfterSeconds === options.expireAfterSeconds &&
-    !!existing.hidden === !!options.hidden
+    !!existing.hidden === !!options.hidden &&
+    (!isTextKey(keySpec) || sameTextOptions(existing, keySpec, options))
+  );
+}
+
+/** Whether two text indexes have the same weights (in any order) and languages. */
+function sameTextOptions(
+  existing: IndexInfo,
+  keySpec: IndexKeySpec,
+  options: CreateIndexOptions
+): boolean {
+  const have = textOptions(existing.key, existing as unknown as Record<string, unknown>);
+  const want = textOptions(keySpec, options as Record<string, unknown>);
+  const sorted = (weights: unknown) =>
+    Object.entries(weights as object).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return (
+    valuesEqual(sorted(have.weights), sorted(want.weights)) &&
+    have.default_language === want.default_language &&
+    have.language_override === want.language_override
   );
 }
 
@@ -731,18 +824,26 @@ export class IndexManager {
 
     // Conflicts with an index that already exists.
     const indexes = await this.loadIndexes();
-    const requested = normalizedSpec({ ...requestedIndex(keySpec, options, indexName) });
+    const requested = normalizedSpec(
+      { ...requestedIndex(keySpec, options, indexName) },
+      Object.keys(options)
+    );
+    // Text indexes are the same index when their normalized keys are.
+    const sameKey = (existing: IndexKeySpec): boolean =>
+      isTextKey(existing) && isTextKey(keySpec)
+        ? this.keySpecsEqual(normalizeTextKey(existing), normalizeTextKey(keySpec))
+        : this.keySpecsEqual(existing, keySpec);
     const sameName = indexes.find((idx) => idx.name === indexName);
     if (sameName) {
       const existing = normalizedSpec(sameName);
-      const keysMatch = this.keySpecsEqual(sameName.key, keySpec);
+      const keysMatch = sameKey(sameName.key);
       if (!keysMatch || !sameIdentity(sameName, options)) {
         throw new MongoServerError(
           `An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: ${requested}, existing index: ${existing}`,
           86
         );
       }
-      if (!sameNonIdentifying(sameName, options)) {
+      if (!sameNonIdentifying(sameName, keySpec, options)) {
         throw new MongoServerError(
           `An equivalent index already exists with the same name but different options. Requested index: ${requested}, existing index: ${existing}`,
           85
@@ -751,8 +852,8 @@ export class IndexManager {
       return indexName;
     }
     for (const idx of indexes) {
-      if (this.keySpecsEqual(idx.key, keySpec) && sameIdentity(idx, options)) {
-        if (sameNonIdentifying(idx, options)) {
+      if (sameKey(idx.key) && sameIdentity(idx, options)) {
+        if (sameNonIdentifying(idx, keySpec, options)) {
           throw new MongoServerError(`Index already exists with a different name: ${idx.name}`, 85);
         }
         throw new MongoServerError(
@@ -760,6 +861,14 @@ export class IndexManager {
           85
         );
       }
+    }
+    // A collection has one text index.
+    const otherText = isTextKey(keySpec) ? indexes.find((idx) => isTextKey(idx.key)) : undefined;
+    if (otherText) {
+      throw new MongoServerError(
+        `only one text index per collection allowed, found existing text index "${otherText.name}"`,
+        67
+      );
     }
 
     // Failures of the index build itself.
@@ -1063,6 +1172,58 @@ export class IndexManager {
   }
 
   /**
+   * The keys a document has in an index, for uniqueness: sorted in index order,
+   * without repeats, and none when a sparse or partial index skips the document.
+   *
+   * Each element of an array along a key path is a key of its own, as on the
+   * server (MAN-50, see `index-keys.ts`). The exceptions are the `_id` index
+   * and any index with a hashed, geo, text or wildcard field, which keep one key:
+   * `_id` cannot be an array, and the others have their own key rules.
+   * `extractKeyValue`, which the planner uses, is not changed.
+   * @throws MongoServerError (171) when two fields hold arrays that cannot share a key
+   */
+  indexKeysFor<T extends Document>(doc: T, idx: IndexInfo): IndexKey[] {
+    const fields = Object.keys(idx.key);
+    if (
+      idx.partialFilterExpression &&
+      !this.matchesPartialFilter(doc, idx.partialFilterExpression)
+    ) {
+      return [];
+    }
+    const regular =
+      idx.name !== '_id_' && Object.values(idx.key).every((dir) => dir === 1 || dir === -1);
+    if (!regular) {
+      if (idx.sparse === true && !this.shouldIncludeInSparseIndex(doc, fields)) return [];
+      const keyValue = this.extractKeyValue(doc, idx.key);
+      return [{ keyStr: valueKey(keyValue), keyValue }];
+    }
+
+    const tuples = documentKeys(doc, fields).filter(
+      // A sparse index leaves out a key whose every field is absent.
+      (key) => !(idx.sparse === true && key.missing.every(Boolean))
+    );
+    const keyed = new Map<string, { key: IndexKey; values: unknown[] }>();
+    for (const { values } of tuples) {
+      // `undefined` (the key of an empty array) is not `null`: tag it for the string.
+      const keyStr = valueKey(values.map((v) => (v === undefined ? { $undefined: true } : v)));
+      if (keyed.has(keyStr)) continue;
+      const keyValue: Record<string, unknown> = {};
+      fields.forEach((field, i) => setOwn(keyValue, field, values[i]));
+      keyed.set(keyStr, { key: { keyStr, keyValue }, values });
+    }
+    const directions = fields.map((field) => (idx.key[field] === -1 ? -1 : 1));
+    return [...keyed.values()]
+      .sort((a, b) => {
+        for (let i = 0; i < fields.length; i++) {
+          const order = compare(a.values[i] ?? null, b.values[i] ?? null) * directions[i];
+          if (order !== 0) return order;
+        }
+        return 0;
+      })
+      .map((entry) => entry.key);
+  }
+
+  /**
    * Like {@link checkUniqueConstraints}, but reports which documents fail:
    * each document is checked against the existing ones and the documents
    * before it that passed (as a bulk insert would apply them).
@@ -1084,24 +1245,6 @@ export class IndexManager {
     // The _id index is always unique.
     const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
 
-    /** The index key of a document, or null if the index skips it. */
-    const keyFor = (
-      doc: T,
-      idx: IndexInfo
-    ): { keyStr: string; keyValue: Record<string, unknown> } | null => {
-      if (idx.sparse === true && !this.shouldIncludeInSparseIndex(doc, Object.keys(idx.key))) {
-        return null;
-      }
-      if (
-        idx.partialFilterExpression &&
-        !this.matchesPartialFilter(doc, idx.partialFilterExpression)
-      ) {
-        return null;
-      }
-      const keyValue = this.extractKeyValue(doc, idx.key);
-      return { keyStr: valueKey(keyValue), keyValue };
-    };
-
     const existingValues = new Map<string, Set<string>>();
     if (docs.length > 0) {
       for (const idx of uniqueIndexes) {
@@ -1114,8 +1257,16 @@ export class IndexManager {
               continue;
             }
           }
-          const key = keyFor(doc, idx);
-          if (key) keys.add(key.keyStr);
+          let docKeys: IndexKey[];
+          try {
+            docKeys = this.indexKeysFor(doc, idx);
+          } catch (error) {
+            // A document already stored with parallel arrays (an older data file)
+            // has no keys to clash with; it is not the write's failure.
+            if (error instanceof MongoServerError && error.code === 171) continue;
+            throw error;
+          }
+          for (const key of docKeys) keys.add(key.keyStr);
         }
         existingValues.set(idx.name, keys);
       }
@@ -1134,10 +1285,20 @@ export class IndexManager {
       }
       const added: Array<[Set<string>, string]> = [];
       for (const idx of uniqueIndexes) {
-        const key = keyFor(doc, idx);
-        if (!key) continue;
+        let docKeys: IndexKey[];
+        try {
+          docKeys = this.indexKeysFor(doc, idx);
+        } catch (error) {
+          if (!(error instanceof MongoServerError)) throw error;
+          errors.push({ index: i, error });
+          for (const [set, keyStr] of added) set.delete(keyStr);
+          if (stopAtFirst) break docLoop;
+          continue docLoop;
+        }
         const keys = existingValues.get(idx.name)!;
-        if (keys.has(key.keyStr)) {
+        // The first key (in index order) another document holds is the one reported.
+        const clash = docKeys.find((key) => keys.has(key.keyStr));
+        if (clash) {
           errors.push({
             index: i,
             error: new DuplicateKeyError(
@@ -1145,7 +1306,7 @@ export class IndexManager {
               this.collectionName,
               idx.name,
               idx.key,
-              key.keyValue
+              clash.keyValue
             ),
           });
           // This document is not written: take back the keys it added.
@@ -1153,8 +1314,10 @@ export class IndexManager {
           if (stopAtFirst) break docLoop;
           continue docLoop;
         }
-        keys.add(key.keyStr);
-        added.push([keys, key.keyStr]);
+        for (const key of docKeys) {
+          keys.add(key.keyStr);
+          added.push([keys, key.keyStr]);
+        }
       }
     }
     return errors;
@@ -1185,32 +1348,33 @@ export class IndexManager {
     }
     if (!index.unique) return;
     const seen = new Set<string>();
-    const indexFields = Object.keys(index.key);
     for (const doc of docs) {
-      if (index.sparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) continue;
-      if (
-        index.partialFilterExpression &&
-        !this.matchesPartialFilter(doc, index.partialFilterExpression)
-      ) {
-        continue;
+      let docKeys: IndexKey[];
+      try {
+        docKeys = this.indexKeysFor(doc, index);
+      } catch (error) {
+        if (!(error instanceof MongoServerError)) throw error;
+        // As for hashed fields: the scan that feeds the build stopped on it.
+        const message = `${this.buildFailedPrefix()}collection scan stopped. totalRecords: 0; durationMillis: 0ms; phase: collection scan; collectionScanPosition: (None); readSource: kNoTimestamp :: caused by :: ${error.message}`;
+        throw new MongoServerError(message, error.code as number);
       }
-      const keyValue = this.extractKeyValue(doc, index.key);
-      const keyStr = valueKey(keyValue);
-      if (seen.has(keyStr)) {
-        const error = new DuplicateKeyError(
-          this.dbName,
-          this.collectionName,
-          index.name,
-          index.key,
-          keyValue
-        );
-        const message = this.buildFailedPrefix() + error.message;
-        error.message = message;
-        error.errmsg = message;
-        error.errorResponse = { ...error.errorResponse, errmsg: message };
-        throw error;
+      for (const key of docKeys) {
+        if (seen.has(key.keyStr)) {
+          const error = new DuplicateKeyError(
+            this.dbName,
+            this.collectionName,
+            index.name,
+            index.key,
+            key.keyValue
+          );
+          const message = this.buildFailedPrefix() + error.message;
+          error.message = message;
+          error.errmsg = message;
+          error.errorResponse = { ...error.errorResponse, errmsg: message };
+          throw error;
+        }
+        seen.add(key.keyStr);
       }
-      seen.add(keyStr);
     }
   }
 
