@@ -543,6 +543,18 @@ export class MongoInvalidArgumentError extends MongoAPIError {
 }
 
 /**
+ * Driver-side error for changing a cursor after it has started (mirrors the
+ * driver's `MongoCursorInUseError`): `sort`, `limit`, `skip` and `hint` throw
+ * it once the first document has been requested.
+ */
+export class MongoCursorInUseError extends MongoAPIError {
+  constructor(message = 'Cursor is already initialized') {
+    super(message);
+    this.name = 'MongoCursorInUseError';
+  }
+}
+
+/**
  * Driver-side runtime error (mirrors the driver's `MongoRuntimeError`).
  * GridFS uses it for a missing file: the download stream's
  * `FileNotFound: file <id> was not found` carries `code: 'ENOENT'`, and
