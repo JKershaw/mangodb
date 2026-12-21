@@ -79,6 +79,7 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
       oid: new ObjectId('507f1f77bcf86cd799439011'),
       b: true,
       unit: 'fortnight',
+      sowBad: 'someday',
       uDay: 'Day',
       ns: '12abc',
       big: '99999999999',
@@ -457,6 +458,45 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
         project({ $dateDiff: { startDate: '$dt', endDate: '$dt', unit: '$n' } }),
         loc(5439013, exec("$dateDiff requires 'unit' to be a string, but got int"))
       );
+    });
+
+    it("$dateDiff with a non-string 'startOfWeek'", async () => {
+      await assertServerError(
+        project({
+          $dateDiff: { startDate: '$dt', endDate: '$dt', unit: 'week', startOfWeek: '$n' },
+        }),
+        loc(5439015, exec("$dateDiff requires 'startOfWeek' to be a string, but got int"))
+      );
+    });
+
+    it("$dateDiff with an unrecognised 'startOfWeek'", async () => {
+      await assertServerError(
+        project({
+          $dateDiff: { startDate: '$dt', endDate: '$dt', unit: 'week', startOfWeek: '$sowBad' },
+        }),
+        loc(
+          5439016,
+          exec(
+            "$dateDiff parameter 'startOfWeek' value cannot be recognized as a day of a week: someday"
+          )
+        )
+      );
+    });
+
+    it("$dateDiff reads 'startOfWeek' only for the week unit", async () => {
+      const out = await coll
+        .aggregate([
+          {
+            $project: {
+              _id: 0,
+              r: {
+                $dateDiff: { startDate: '$dt', endDate: '$dt', unit: 'day', startOfWeek: '$n' },
+              },
+            },
+          },
+        ])
+        .toArray();
+      if (out[0].r !== 0) throw new Error(`expected 0, got ${out[0].r}`);
     });
 
     it('$dateFromParts with a string month', async () => {

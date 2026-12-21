@@ -6,7 +6,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
-import { isValidTimeUnit } from '../date-utils.ts';
+import { dateDiff, isValidTimeUnit, parseDayOfWeek, type TimeUnit } from '../date-utils.ts';
 import { renderValue } from './string.ts';
 
 /**
@@ -478,7 +478,12 @@ export function evalDateDiff(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const spec = args as { startDate: unknown; endDate: unknown; unit: unknown };
+  const spec = args as {
+    startDate: unknown;
+    endDate: unknown;
+    unit: unknown;
+    startOfWeek?: unknown;
+  };
   const startValue = evaluate(spec.startDate, doc, vars);
   const endValue = evaluate(spec.endDate, doc, vars);
   const unitValue = evaluate(spec.unit, doc, vars);
@@ -508,34 +513,31 @@ export function evalDateDiff(
   const startDate = toDiffDate('startDate', startValue);
   const endDate = toDiffDate('endDate', endValue);
 
-  const diffMs = endDate.getTime() - startDate.getTime();
-
-  switch (unit) {
-    case 'year':
-      return endDate.getUTCFullYear() - startDate.getUTCFullYear();
-    case 'quarter': {
-      const startQ = startDate.getUTCFullYear() * 4 + Math.floor(startDate.getUTCMonth() / 3);
-      const endQ = endDate.getUTCFullYear() * 4 + Math.floor(endDate.getUTCMonth() / 3);
-      return endQ - startQ;
+  // `startOfWeek` is read only for the week unit: any other unit ignores it, a bad value
+  // included, and a null one makes only a week difference null.
+  let startOfWeek = 0;
+  if (unit === 'week' && spec.startOfWeek !== undefined) {
+    const sowValue = evaluate(spec.startOfWeek, doc, vars);
+    if (sowValue === null || sowValue === undefined) {
+      return null;
     }
-    case 'month':
-      return (
-        (endDate.getUTCFullYear() - startDate.getUTCFullYear()) * 12 +
-        (endDate.getUTCMonth() - startDate.getUTCMonth())
+    if (typeof sowValue !== 'string') {
+      throw new MongoServerError(
+        `$dateDiff requires 'startOfWeek' to be a string, but got ${getBSONTypeName(sowValue)}`,
+        5439015
       );
-    case 'week':
-      return Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000));
-    case 'day':
-      return Math.floor(diffMs / (24 * 60 * 60 * 1000));
-    case 'hour':
-      return Math.floor(diffMs / (60 * 60 * 1000));
-    case 'minute':
-      return Math.floor(diffMs / (60 * 1000));
-    case 'second':
-      return Math.floor(diffMs / 1000);
-    default:
-      return diffMs;
+    }
+    const day = parseDayOfWeek(sowValue);
+    if (day === undefined) {
+      throw new MongoServerError(
+        `$dateDiff parameter 'startOfWeek' value cannot be recognized as a day of a week: ${sowValue}`,
+        5439016
+      );
+    }
+    startOfWeek = day;
   }
+
+  return dateDiff(startDate, endDate, unit as TimeUnit, startOfWeek);
 }
 
 /**
