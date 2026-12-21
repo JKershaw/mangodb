@@ -277,6 +277,8 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 - `indexes`, `listIndexes`
 - `drop`, `rename`, `stats`
 
+Every update entry point (`updateOne`, `updateMany`, `findOneAndUpdate`, and `updateOne`/`updateMany` in `bulkWrite`) runs one shared core, so each applies `upsert`, `arrayFilters` and the positional `$` the same way. They accept `hint` in their types but do not yet check it (a hint naming no index is not rejected as the server does); the per-method list of honoured options is tracked in MAN-74.
+
 ### Not Supported
 
 | Method | Alternative |

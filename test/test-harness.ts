@@ -85,6 +85,7 @@ export interface UpdateResult {
 export interface UpdateOptions {
   upsert?: boolean;
   arrayFilters?: Record<string, unknown>[];
+  hint?: string | Record<string, unknown>;
 }
 
 export interface FindOptions {
@@ -160,12 +161,26 @@ export interface FindOneAndUpdateOptions {
   sort?: Document;
   upsert?: boolean;
   returnDocument?: 'before' | 'after';
+  arrayFilters?: Record<string, unknown>[];
+  hint?: string | Record<string, unknown>;
 }
 
 export interface BulkWriteOperation {
   insertOne?: { document: Document };
-  updateOne?: { filter: Document; update: Document; upsert?: boolean };
-  updateMany?: { filter: Document; update: Document; upsert?: boolean };
+  updateOne?: {
+    filter: Document;
+    update: Document;
+    upsert?: boolean;
+    arrayFilters?: Record<string, unknown>[];
+    hint?: string | Record<string, unknown>;
+  };
+  updateMany?: {
+    filter: Document;
+    update: Document;
+    upsert?: boolean;
+    arrayFilters?: Record<string, unknown>[];
+    hint?: string | Record<string, unknown>;
+  };
   deleteOne?: { filter: Document };
   deleteMany?: { filter: Document };
   replaceOne?: { filter: Document; replacement: Document; upsert?: boolean };
@@ -184,9 +199,7 @@ export interface BulkWriteResult {
 
 export interface TestCollection<T extends Document = Document> {
   insertOne(doc: T): Promise<{ acknowledged: boolean; insertedId: unknown }>;
-  insertMany(
-    docs: T[]
-  ): Promise<{
+  insertMany(docs: T[]): Promise<{
     acknowledged: boolean;
     insertedCount: number;
     insertedIds: Record<number, unknown>;
