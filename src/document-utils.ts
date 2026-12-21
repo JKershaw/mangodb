@@ -295,7 +295,8 @@ export function assignOwn<T extends object>(target: T, source: object): T {
  * Get all possible values from a document using dot notation.
  * @description Retrieves all values matching a dot-notation path. When traversing arrays with
  * non-numeric path segments, returns values from all matching elements. This matches MongoDB's
- * query behavior for nested arrays.
+ * query behavior for nested arrays. Only own properties are read: `constructor` or `toString`
+ * is not a field (MAN-60).
  * @param doc - The document to query
  * @param path - Dot-notation path (e.g., "user.address.city", "items.0.name")
  * @returns Array of all values found at the path (may include undefined)
@@ -369,7 +370,8 @@ export function getValueByPath(doc: unknown, path: string): unknown {
 /**
  * Set a value at a given path using dot notation.
  * @description Sets a value at the specified path, creating intermediate objects or arrays
- * as needed. If a numeric segment follows, creates an array; otherwise creates an object.
+ * as needed. Walks and writes own properties only: a segment that exists only as an inherited
+ * name (`constructor`, `__proto__`) counts as absent and is replaced by an own field (MAN-60). If a numeric segment follows, creates an array; otherwise creates an object.
  * Mutates the document in place.
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
@@ -407,7 +409,8 @@ export function setValueByPath(doc: Record<string, unknown>, path: string, value
 /**
  * Delete a value at a given path using dot notation.
  * @description Removes the property at the specified path from the document. If any intermediate
- * path segment doesn't exist or isn't an object, the operation does nothing. Mutates the document
+ * path segment isn't an own property or isn't an object, or the last segment isn't an own
+ * property, the operation does nothing: an inherited name is never deleted (MAN-60). Mutates the document
  * in place.
  * @param doc - The document to modify
  * @param path - Dot-notation path (e.g., "user.address.city")
@@ -433,7 +436,7 @@ export function deleteValueByPath(doc: Record<string, unknown>, path: string): v
 
   // Only an own field is deleted: `__proto__.hasOwnProperty` must not reach the built-in.
   const lastPart = parts[parts.length - 1];
-  if (Object.hasOwn(current, lastPart)) {
+  if (hasOwn(current, lastPart)) {
     delete current[lastPart];
   }
 }

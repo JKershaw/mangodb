@@ -904,7 +904,8 @@ function stripExtendedPattern(pattern: string): string {
 }
 
 /**
- * Compile a $regex pattern with server options into a JavaScript RegExp.
+ * Compile a $regex pattern with server options into a JavaScript RegExp. A pattern with a
+ * nested unbounded quantifier is refused first (UnsafeRegexError, see src/regex-guard.ts).
  */
 function compileRegex(pattern: string, options: string): RegExp {
   const source = options.includes('x') ? stripExtendedPattern(pattern) : pattern;
