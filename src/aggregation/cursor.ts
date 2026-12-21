@@ -3,7 +3,7 @@
  */
 import { matchesFilter } from '../query-matcher.ts';
 import { getValueByPath, setValueByPath, compareValuesForSort } from '../utils.ts';
-import { cloneDocument, valuesEqual } from '../document-utils.ts';
+import { cloneDocument, valuesEqual, setOwn, deleteValueByPath } from '../document-utils.ts';
 import type {
   Document,
   Filter,
@@ -149,6 +149,16 @@ function databaseNameMessage(db: string): string {
     return (err as Error).message;
   }
   return `Invalid database name: '${db}'`;
+}
+
+/**
+ * A copy of `doc` with `value` at the field path `path` (an `as` name). The path is walked
+ * through own fields only, so `__proto__` and `constructor` are ordinary field names (MAN-60).
+ */
+function withFieldPath(doc: Document, path: string, value: unknown): Document {
+  const out = cloneDocument(doc);
+  setValueByPath(out, path, value);
+  return out;
 }
 
 /**
@@ -507,7 +517,9 @@ export class AggregationCursor<T extends Document = Document> {
     const spec: Record<string, unknown> = {};
     for (const key of keys) {
       const value = projection[key];
-      spec[key] =
+      setOwn(
+        spec,
+        key,
         typeof value === 'boolean'
           ? value
             ? 1
@@ -516,7 +528,8 @@ export class AggregationCursor<T extends Document = Document> {
             ? value === 0
               ? 0
               : 1
-            : value;
+            : value
+      );
     }
 
     // The first field decides the projection's mode, as on the server
@@ -667,7 +680,7 @@ export class AggregationCursor<T extends Document = Document> {
     // Convert to $project exclusion format
     const projection: Record<string, 0> = {};
     for (const field of fields) {
-      projection[field] = 0;
+      setOwn(projection, field, 0);
     }
 
     // Delegate to project
@@ -691,20 +704,8 @@ export class AggregationCursor<T extends Document = Document> {
       const result = cloneDocument(doc);
       for (const key of keys) {
         if (projection[key] === 0) {
-          if (key.includes('.')) {
-            const parts = key.split('.');
-            let current: Record<string, unknown> = result;
-            for (let i = 0; i < parts.length - 1; i++) {
-              if (current[parts[i]] && typeof current[parts[i]] === 'object') {
-                current = current[parts[i]] as Record<string, unknown>;
-              } else {
-                break;
-              }
-            }
-            delete current[parts[parts.length - 1]];
-          } else {
-            delete result[key];
-          }
+          // Own fields only: `__proto__.hasOwnProperty` must not reach the built-in (MAN-60).
+          deleteValueByPath(result, key);
         }
       }
       return result;
@@ -723,30 +724,26 @@ export class AggregationCursor<T extends Document = Document> {
       if (value === 1) {
         const fieldValue = getValueByPath(doc, key);
         if (fieldValue !== undefined) {
-          if (key.includes('.')) {
-            setValueByPath(result, key, fieldValue);
-          } else {
-            result[key] = fieldValue;
-          }
+          setValueByPath(result, key, fieldValue);
         }
       } else if (typeof value === 'string' && value.startsWith('$$')) {
         // System variable reference (e.g., $$NOW, $$ROOT)
         const evaluated = evaluateExpression(value, doc, this.getSystemVars(doc));
         if (evaluated !== undefined) {
-          result[key] = evaluated;
+          setValueByPath(result, key, evaluated);
         }
       } else if (typeof value === 'string' && value.startsWith('$')) {
         // Field reference (e.g., $fieldName)
         const refPath = value.slice(1);
         const refValue = getValueByPath(doc, refPath);
         if (refValue !== undefined) {
-          result[key] = refValue;
+          setValueByPath(result, key, refValue);
         }
       } else if (this.isLiteralExpression(value)) {
-        result[key] = value.$literal;
+        setValueByPath(result, key, value.$literal);
       } else if (typeof value === 'object' && value !== null) {
         const evaluated = evaluateExpression(value, doc, this.getSystemVars(doc));
-        result[key] = evaluated;
+        setValueByPath(result, key, evaluated);
       }
     }
 
@@ -891,7 +888,7 @@ export class AggregationCursor<T extends Document = Document> {
         if (preserveNullAndEmpty) {
           const newDoc = cloneDocument(doc);
           if (includeArrayIndex) {
-            newDoc[includeArrayIndex] = null;
+            setOwn(newDoc, includeArrayIndex, null);
           }
           result.push(newDoc);
         }
@@ -901,7 +898,7 @@ export class AggregationCursor<T extends Document = Document> {
       if (!Array.isArray(value)) {
         const newDoc = cloneDocument(doc);
         if (includeArrayIndex) {
-          newDoc[includeArrayIndex] = 0;
+          setOwn(newDoc, includeArrayIndex, 0);
         }
         result.push(newDoc);
         continue;
@@ -913,10 +910,10 @@ export class AggregationCursor<T extends Document = Document> {
           if (fieldPath.includes('.')) {
             setValueByPath(newDoc, fieldPath, null);
           } else {
-            delete newDoc[fieldPath];
+            deleteValueByPath(newDoc, fieldPath);
           }
           if (includeArrayIndex) {
-            newDoc[includeArrayIndex] = null;
+            setOwn(newDoc, includeArrayIndex, null);
           }
           result.push(newDoc);
         }
@@ -925,13 +922,9 @@ export class AggregationCursor<T extends Document = Document> {
 
       for (let i = 0; i < value.length; i++) {
         const newDoc = cloneDocument(doc);
-        if (fieldPath.includes('.')) {
-          setValueByPath(newDoc, fieldPath, value[i]);
-        } else {
-          newDoc[fieldPath] = value[i];
-        }
+        setValueByPath(newDoc, fieldPath, value[i]);
         if (includeArrayIndex) {
-          newDoc[includeArrayIndex] = i;
+          setOwn(newDoc, includeArrayIndex, i);
         }
         result.push(newDoc);
       }
@@ -996,7 +989,7 @@ export class AggregationCursor<T extends Document = Document> {
     return Array.from(groups.values()).map((group) => {
       const result: Document = { _id: group._id };
       for (const [field, accumulator] of group.accumulators) {
-        result[field] = accumulator.getResult();
+        setOwn(result, field, accumulator.getResult());
       }
       return result;
     });
@@ -1088,10 +1081,7 @@ export class AggregationCursor<T extends Document = Document> {
           return valuesEqual(localValue, foreignValue);
         });
 
-        return {
-          ...doc,
-          [lookupSpec.as]: matches,
-        };
+        return withFieldPath(doc, lookupSpec.as, matches);
       });
     }
 
@@ -1110,7 +1100,7 @@ export class AggregationCursor<T extends Document = Document> {
       // Evaluate let variables in the context of the current document
       const resolvedLetVars: Record<string, unknown> = {};
       for (const [varName, varExpr] of Object.entries(letVars)) {
-        resolvedLetVars[varName] = evaluateExpression(varExpr, doc, this.getSystemVars(doc));
+        setOwn(resolvedLetVars, varName, evaluateExpression(varExpr, doc, this.getSystemVars(doc)));
       }
 
       // Substitute $$varName references in the pipeline with actual values
@@ -1127,10 +1117,7 @@ export class AggregationCursor<T extends Document = Document> {
 
       const matches = await pipelineCursor.toArray();
 
-      results.push({
-        ...doc,
-        [lookupSpec.as]: matches,
-      });
+      results.push(withFieldPath(doc, lookupSpec.as, matches));
     }
 
     return results;
@@ -1191,7 +1178,7 @@ export class AggregationCursor<T extends Document = Document> {
     if (typeof obj === 'object') {
       const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(obj)) {
-        result[key] = this.substituteLetVars(value, vars);
+        setOwn(result, key, this.substituteLetVars(value, vars));
       }
       return result;
     }
@@ -1284,7 +1271,7 @@ export class AggregationCursor<T extends Document = Document> {
 
       // Handle null/missing startWith - return empty array
       if (startValue === null || startValue === undefined) {
-        results.push({ ...doc, [spec.as]: [] });
+        results.push(withFieldPath(doc, spec.as, []));
         continue;
       }
 
@@ -1318,7 +1305,7 @@ export class AggregationCursor<T extends Document = Document> {
             // Add to found results
             const resultDoc: Document = { ...match };
             if (spec.depthField) {
-              resultDoc[spec.depthField] = depth;
+              setValueByPath(resultDoc, spec.depthField, depth);
             }
             found.push(resultDoc);
 
@@ -1338,7 +1325,7 @@ export class AggregationCursor<T extends Document = Document> {
         depth++;
       }
 
-      results.push({ ...doc, [spec.as]: found });
+      results.push(withFieldPath(doc, spec.as, found));
     }
 
     return results;
@@ -2451,11 +2438,7 @@ export class AggregationCursor<T extends Document = Document> {
 
       for (const [field, expr] of Object.entries(addFieldsSpec)) {
         const value = evaluateExpression(expr, doc, this.getSystemVars(doc));
-        if (field.includes('.')) {
-          setValueByPath(result, field, value);
-        } else {
-          result[field] = value;
-        }
+        setValueByPath(result, field, value);
       }
 
       return result;
@@ -2617,7 +2600,7 @@ export class AggregationCursor<T extends Document = Document> {
       // Build filter based on match fields
       const filter: Record<string, unknown> = {};
       for (const field of matchFields) {
-        filter[field] = getValueByPath(doc as Record<string, unknown>, field);
+        setOwn(filter, field, getValueByPath(doc as Record<string, unknown>, field));
       }
 
       // Find existing document
@@ -2798,7 +2781,7 @@ export class AggregationCursor<T extends Document = Document> {
     const result: Document = {};
     for (const [field, pipeline] of Object.entries(facetSpec)) {
       const subCursor = this.subCursor(async () => [...docs], pipeline as PipelineStage[]);
-      result[field] = await subCursor.toArray();
+      setOwn(result, field, await subCursor.toArray());
     }
 
     return [result];
@@ -2967,7 +2950,7 @@ export class AggregationCursor<T extends Document = Document> {
       if (bucket.docs.length > 0) {
         const doc: Document = { _id: bucket._id };
         for (const [field, accumulator] of bucket.accumulators) {
-          doc[field] = accumulator.getResult();
+          setOwn(doc, field, accumulator.getResult());
         }
         result.push(doc);
       }
@@ -3119,7 +3102,7 @@ export class AggregationCursor<T extends Document = Document> {
       };
 
       for (const [field, accumulator] of bucket.accumulators) {
-        doc[field] = accumulator.getResult();
+        setOwn(doc, field, accumulator.getResult());
       }
 
       result.push(doc);

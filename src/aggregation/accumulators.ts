@@ -3,7 +3,7 @@
  */
 import type { Document } from '../types.ts';
 import { compareValuesForSort } from '../utils.ts';
-import { valuesEqual } from '../document-utils.ts';
+import { valuesEqual, assignOwn } from '../document-utils.ts';
 import { evaluateExpression } from './expression.ts';
 import { MongoServerError } from '../errors.ts';
 
@@ -209,7 +209,7 @@ class MergeObjectsAccumulator implements Accumulator {
       typeof value === 'object' &&
       !Array.isArray(value)
     ) {
-      Object.assign(this.result, value);
+      assignOwn(this.result, value);
     }
   }
 

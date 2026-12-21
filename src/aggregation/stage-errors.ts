@@ -3,6 +3,7 @@
  */
 import { MongoServerError } from '../errors.ts';
 import { getBSONTypeName } from './helpers.ts';
+import { setOwn } from '../document-utils.ts';
 
 function isObjectId(value: unknown): value is { toHexString(): string } {
   return (
@@ -243,12 +244,16 @@ function projectPaths(doc: Record<string, unknown>, paths: string[][]): Record<s
     const matching = paths.filter((p) => p[0] === key);
     if (matching.length === 0) continue;
     if (matching.some((p) => p.length === 1) || !isPlainObject(value)) {
-      if (matching.some((p) => p.length === 1)) result[key] = value;
+      if (matching.some((p) => p.length === 1)) setOwn(result, key, value);
       continue;
     }
-    result[key] = projectPaths(
-      value,
-      matching.map((p) => p.slice(1))
+    setOwn(
+      result,
+      key,
+      projectPaths(
+        value,
+        matching.map((p) => p.slice(1))
+      )
     );
   }
   return result;
