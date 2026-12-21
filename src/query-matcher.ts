@@ -15,6 +15,7 @@ import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
 import type { MongoJSONSchema } from './schema/types.ts';
 import { MongoServerError } from './errors.ts';
+import { assertSafeRegex } from './regex-guard.ts';
 import { formatServerElement, formatServerNumber } from './utils.ts';
 
 // BSON type name to numeric code mapping (exported for schema validation)
@@ -903,11 +904,13 @@ function stripExtendedPattern(pattern: string): string {
 }
 
 /**
- * Compile a $regex pattern with server options into a JavaScript RegExp.
+ * Compile a $regex pattern with server options into a JavaScript RegExp. A pattern with a
+ * nested unbounded quantifier is refused first (UnsafeRegexError, see src/regex-guard.ts).
  */
 function compileRegex(pattern: string, options: string): RegExp {
   const source = options.includes('x') ? stripExtendedPattern(pattern) : pattern;
   const flags = options.replace(/[xu]/g, '');
+  assertSafeRegex(source, 51091);
   try {
     return new RegExp(source, flags);
   } catch (e) {

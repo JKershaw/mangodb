@@ -3,6 +3,7 @@
  */
 import type { Document, UpdateOperators, Filter, QueryOperators, ArrayFilter } from './types.ts';
 import {
+  setOwn,
   setValueByPath,
   deleteValueByPath,
   getValueAtPath,
@@ -117,7 +118,7 @@ function elementMatchesArrayFilter(
     } else if (key.startsWith(identifier + '.')) {
       // Strip the identifier prefix: "elem.qty" → "qty"
       const newKey = key.slice(identifier.length + 1);
-      translatedFilter[newKey] = value;
+      setOwn(translatedFilter, newKey, value);
     }
   }
 
@@ -952,11 +953,8 @@ export function createDocumentFromFilter<T extends Document>(filter: Filter<T>):
 
   for (const [key, value] of Object.entries(filter)) {
     if (!isOperatorObject(value)) {
-      if (key.includes('.')) {
-        setValueByPath(doc, key, value);
-      } else {
-        doc[key] = value;
-      }
+      // Also handles a key with no '.': an own field, even for `__proto__` (MAN-60).
+      setValueByPath(doc, key, value);
     } else if (
       value &&
       typeof value === 'object' &&
@@ -964,11 +962,7 @@ export function createDocumentFromFilter<T extends Document>(filter: Filter<T>):
       Object.keys(value).length === 1
     ) {
       const eqValue = (value as { $eq: unknown }).$eq;
-      if (key.includes('.')) {
-        setValueByPath(doc, key, eqValue);
-      } else {
-        doc[key] = eqValue;
-      }
+      setValueByPath(doc, key, eqValue);
     }
   }
 

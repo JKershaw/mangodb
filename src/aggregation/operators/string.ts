@@ -5,6 +5,7 @@ import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
+import { assertSafeRegex } from '../../regex-guard.ts';
 
 /**
  * Render a value the way the server prints BSON in error messages
@@ -374,9 +375,11 @@ function checkRegexArgs(
 /**
  * Compile a regex for $regexFind/$regexFindAll/$regexMatch. The server's
  * message carries the PCRE error text, which JavaScript cannot reproduce;
- * the code and prefix match.
+ * the code and prefix match. A pattern with a nested unbounded quantifier is refused first
+ * (UnsafeRegexError, see src/regex-guard.ts).
  */
 function compileRegex(op: string, source: string, flags: string): RegExp {
+  assertSafeRegex(source, 51111, `Invalid Regex in ${op}: `);
   try {
     return new RegExp(source, flags);
   } catch (err) {

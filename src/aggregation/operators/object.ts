@@ -4,6 +4,7 @@
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
+import { assignOwn, setOwn } from '../../document-utils.ts';
 import { MongoServerError } from '../../errors.ts';
 import { formatValueForError, isPlainDocument } from './array.ts';
 
@@ -164,7 +165,7 @@ export function evalSetField(
   if (value === vars?.['REMOVE'] || (typeof spec.value === 'string' && spec.value === '$$REMOVE')) {
     delete result[fieldName];
   } else {
-    result[fieldName] = value;
+    setOwn(result, fieldName, value);
   }
 
   return result;
@@ -208,7 +209,7 @@ export function evalMergeObjects(
     }
 
     // Merge fields from this document
-    Object.assign(result, evaluated);
+    assignOwn(result, evaluated);
   }
 
   return result;
