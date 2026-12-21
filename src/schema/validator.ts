@@ -224,10 +224,29 @@ function validateJsonSchemaType(value: unknown, type: string | string[]): boolea
 }
 
 /**
+ * Equality for `enum` and `uniqueItems`: `$jsonSchema` ignores the key order of embedded
+ * documents (checked on mongod 8.2.4: `{y: 2, x: 1}` satisfies `enum: [{x: 1, y: 2}]`), unlike
+ * query equality, which `valuesEqual` follows (MAN-64). Everything else is `valuesEqual`.
+ */
+function schemaValuesEqual(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, i) => schemaValuesEqual(item, b[i]));
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const aKeys = Object.keys(a);
+    return (
+      aKeys.length === Object.keys(b).length &&
+      aKeys.every((key) => hasOwn(b, key) && schemaValuesEqual(getOwn(a, key), getOwn(b, key)))
+    );
+  }
+  return valuesEqual(a, b);
+}
+
+/**
  * Validate enum constraint.
  */
 function validateEnum(value: unknown, enumValues: unknown[]): boolean {
-  return enumValues.some((enumVal) => valuesEqual(value, enumVal));
+  return enumValues.some((enumVal) => schemaValuesEqual(value, enumVal));
 }
 
 /**
@@ -347,7 +366,7 @@ function validateArrayConstraints(arr: unknown[], schema: MongoJSONSchema): bool
   if (schema.uniqueItems === true) {
     for (let i = 0; i < arr.length; i++) {
       for (let j = i + 1; j < arr.length; j++) {
-        if (valuesEqual(arr[i], arr[j])) {
+        if (schemaValuesEqual(arr[i], arr[j])) {
           return false;
         }
       }

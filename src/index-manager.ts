@@ -14,7 +14,7 @@ import {
   InvalidIndexOptionsError,
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
-import { compare, isObjectIdLike, NULL_RANK, typeRank } from './bson-types.ts';
+import { compare, isObjectIdLike, typeRank } from './bson-types.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import type { RangeBounds } from './query-analyzer.ts';
@@ -416,8 +416,7 @@ export class IndexManager {
    *
    * The result is a superset of the documents that satisfy those conditions:
    * every one is returned, and some others may be (for example a range with
-   * two bounds of different types returns the plain key range between them,
-   * and an upper bound alone also returns null keys, as the matcher does).
+   * two bounds of different types returns the plain key range between them).
    * A single bound returns only keys of its own type. The caller applies the
    * full filter. The order is the index's, not the collection's.
    *
@@ -473,12 +472,9 @@ export class IndexManager {
         }
         // A single bound only matches its own type: stop where the type changes.
         // With both bounds of different types, take the plain key range.
-        // The matcher also treats null and missing as below every value, so an
-        // upper bound alone matches them too (it is a scan-side quirk, and the
-        // lookup must return what the scan matches).
         const rank = typeRank(value);
         if (range.lower && !range.upper && rank !== lowerRank) break;
-        if (range.upper && !range.lower && rank !== upperRank && rank !== NULL_RANK) continue;
+        if (range.upper && !range.lower && rank !== upperRank) continue;
       }
       result.add(entry.docId);
     }
