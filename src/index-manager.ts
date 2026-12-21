@@ -14,10 +14,9 @@ import {
   InvalidIndexOptionsError,
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
-import { isObjectIdLike } from './bson-types.ts';
+import { compare, isObjectIdLike, NULL_RANK, typeRank } from './bson-types.ts';
 
 import { matchesFilter } from './query-matcher.ts';
-import { compareScalarValues, getTypeOrder } from './utils.ts';
 import type { RangeBounds } from './query-analyzer.ts';
 
 /**
@@ -44,7 +43,7 @@ interface IndexEntry {
  * an equality prefix and an optional range on the next field.
  */
 export interface IndexData {
-  /** Every indexed document, sorted by `compareKeyValues` on each key field in turn */
+  /** Every indexed document, sorted by `compare` on each key field in turn */
   entries: IndexEntry[];
 
   /**
@@ -56,57 +55,6 @@ export interface IndexData {
 
   /** Reference to the index metadata */
   indexInfo: IndexInfo;
-}
-
-/** Rank of null and missing keys. */
-const NULL_KEY_RANK = 2;
-
-/**
- * Order of BSON types as the index sorts keys (null and missing together).
- * An ObjectId is recognised by its `_bsontype` tag so one from another bson copy
- * sorts with ours.
- */
-function keyTypeRank(value: unknown): number {
-  if (value === null || value === undefined) return NULL_KEY_RANK;
-  if (typeof value === 'number') return 3;
-  if (typeof value === 'string') return 4;
-  if (isObjectIdLike(value)) return 8;
-  if (typeof value === 'boolean') return 9;
-  if (value instanceof Date) return 10;
-  return getTypeOrder(value); // Binary, embedded documents, anything else
-}
-
-/**
- * A total order over index key values: by type, then by value within a type.
- * Unlike a subtraction it is also an order for NaN (before every number), so a
- * binary search over keys holding NaN stays sound.
- */
-function compareKeyValues(a: unknown, b: unknown): number {
-  const rankA = keyTypeRank(a);
-  const rankB = keyTypeRank(b);
-  if (rankA !== rankB) return rankA < rankB ? -1 : 1;
-
-  if (typeof a === 'number' && typeof b === 'number') {
-    const nanA = Number.isNaN(a);
-    const nanB = Number.isNaN(b);
-    if (nanA || nanB) return nanA === nanB ? 0 : nanA ? -1 : 1;
-    return a < b ? -1 : a > b ? 1 : 0;
-  }
-  if (isObjectIdLike(a) && isObjectIdLike(b)) {
-    // An ObjectId from any bson copy
-    const hexA = a.toHexString();
-    const hexB = b.toHexString();
-    return hexA < hexB ? -1 : hexA > hexB ? 1 : 0;
-  }
-  if (a instanceof Date && b instanceof Date) {
-    const ta = a.getTime();
-    const tb = b.getTime();
-    if (Number.isNaN(ta) || Number.isNaN(tb))
-      return Number.isNaN(ta) === Number.isNaN(tb) ? 0 : Number.isNaN(ta) ? -1 : 1;
-    return ta < tb ? -1 : ta > tb ? 1 : 0;
-  }
-  const cmp = compareScalarValues(a, b);
-  return cmp < 0 ? -1 : cmp > 0 ? 1 : 0;
 }
 
 /**
@@ -456,7 +404,7 @@ export class IndexManager {
   /** Compare two keys field by field. */
   private compareKeys(a: unknown[], b: unknown[]): number {
     for (let i = 0; i < a.length && i < b.length; i++) {
-      const cmp = compareKeyValues(a[i], b[i]);
+      const cmp = compare(a[i], b[i]);
       if (cmp !== 0) return cmp;
     }
     return 0;
@@ -489,7 +437,7 @@ export class IndexManager {
     // Compare an entry with the equality prefix, then with the range bounds
     const comparePrefix = (entry: IndexEntry): number => {
       for (let i = 0; i < prefixLength; i++) {
-        const cmp = compareKeyValues(entry.key[i], equalityValues[i]);
+        const cmp = compare(entry.key[i], equalityValues[i]);
         if (cmp !== 0) return cmp;
       }
       return 0;
@@ -499,7 +447,7 @@ export class IndexManager {
       const cmp = comparePrefix(entry);
       if (cmp !== 0) return cmp < 0;
       if (!range?.lower) return false;
-      const bound = compareKeyValues(entry.key[prefixLength], range.lower.value);
+      const bound = compare(entry.key[prefixLength], range.lower.value);
       return range.lower.inclusive ? bound < 0 : bound <= 0;
     };
 
@@ -512,15 +460,15 @@ export class IndexManager {
     }
 
     const result = new Set<string>();
-    const lowerRank = range?.lower ? keyTypeRank(range.lower.value) : null;
-    const upperRank = range?.upper ? keyTypeRank(range.upper.value) : null;
+    const lowerRank = range?.lower ? typeRank(range.lower.value) : null;
+    const upperRank = range?.upper ? typeRank(range.upper.value) : null;
     for (let i = low; i < entries.length; i++) {
       const entry = entries[i];
       if (comparePrefix(entry) !== 0) break;
       if (range) {
         const value = entry.key[prefixLength];
         if (range.upper) {
-          const bound = compareKeyValues(value, range.upper.value);
+          const bound = compare(value, range.upper.value);
           if (range.upper.inclusive ? bound > 0 : bound >= 0) break;
         }
         // A single bound only matches its own type: stop where the type changes.
@@ -528,9 +476,9 @@ export class IndexManager {
         // The matcher also treats null and missing as below every value, so an
         // upper bound alone matches them too (it is a scan-side quirk, and the
         // lookup must return what the scan matches).
-        const rank = keyTypeRank(value);
+        const rank = typeRank(value);
         if (range.lower && !range.upper && rank !== lowerRank) break;
-        if (range.upper && !range.lower && rank !== upperRank && rank !== NULL_KEY_RANK) continue;
+        if (range.upper && !range.lower && rank !== upperRank && rank !== NULL_RANK) continue;
       }
       result.add(entry.docId);
     }
