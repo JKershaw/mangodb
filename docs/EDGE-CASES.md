@@ -173,10 +173,13 @@ checked against a real MongoDB 8.2 for every BSON type. The differences that rem
 
 - Numbers of every class (JS number, `Int32`, `Double`, `Long`, `Decimal128`) are one bracket and
   compare by exact value, as on the server. `NaN` sorts before every number.
-- Strings compare by UTF-16 code unit, MongoDB by UTF-8 byte: they differ only for text mixing
-  characters above U+FFFF with characters from U+E000 to U+FFFF.
-- Range operators (`$gt` and the like) on an array field, `null` or a missing field are not yet
-  the server's: arrays are not compared, and `null` and missing fields count as below every value.
+- Strings compare by UTF-8 byte (code point order), as on the server.
+- Range operators (`$gt` and the like) are type-bracketed and match an array field when any
+  element does, as on the server: `{ k: { $lt: 10 } }` does not match a `null` or missing `k`. The
+  aggregation comparison operators (`$lt`, `$cmp`, `$eq`, `$in`, `$sortArray`) still differ on
+  mixed types and arrays.
+- Embedded documents are equal only with the same keys in the same order, in queries as on the
+  server (`$jsonSchema` `enum` and `uniqueItems` ignore key order, as the server does).
 - A `null`/missing document and an empty array sort as MongoDB does; an array sorts by its
   smallest (ascending) or largest (descending) element.
 

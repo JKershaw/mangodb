@@ -524,10 +524,13 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
 
 /**
  * Compare two values according to MongoDB comparison rules.
- * @description The query comparator: null and undefined are below everything; values of
- * different BSON types, and arrays, are incomparable (NaN, so no range operator matches); all
- * others are ordered by `compare` in `src/bson-types.ts`, the one BSON order (numbers of every
- * class by exact value, embedded documents field by field, BinData, ObjectId, regex, ...).
+ * @description Not the matcher's comparator any more (MAN-64: `compareRange` in
+ * `src/query-matcher.ts` is type-bracketed and sees array elements). It remains for the
+ * aggregation comparison and array operators and `$push $sort`, which need the total BSON order
+ * but still get this one: null and undefined are below everything; values of different BSON
+ * types, and arrays, are incomparable (NaN). Moving them to `compare` from `src/bson-types.ts`
+ * (the one BSON order: numbers of every class by exact value, embedded documents field by
+ * field, BinData, ObjectId, regex, ...) and deleting this function is project finding-b166fb53.
  * @param a - The first value to compare
  * @param b - The second value to compare
  * @returns Negative if a < b, positive if a > b, 0 if equal, NaN if incomparable
@@ -558,19 +561,18 @@ export function compareValues(a: unknown, b: unknown): number {
 /**
  * Check if two values are equal according to MongoDB rules.
  * @description Performs deep equality comparison following MongoDB's equality rules. Handles
- * ObjectIds, Dates, arrays, nested objects, and primitives. Optionally checks key order for objects.
+ * ObjectIds, Dates, arrays, nested objects, and primitives. Embedded documents are equal only
+ * with the same keys in the same order, as on the server (MAN-64).
  * @param a - The first value to compare
  * @param b - The second value to compare
- * @param strictKeyOrder - If true, objects must have keys in the same order (default: false)
  * @returns True if values are equal, false otherwise
  * @example
  * valuesEqual({ name: "John" }, { name: "John" }) // true
  * valuesEqual([1, 2, 3], [1, 2, 3]) // true
  * valuesEqual(new ObjectId("..."), new ObjectId("...")) // true if same ID
- * valuesEqual({ a: 1, b: 2 }, { b: 2, a: 1 }) // true (key order ignored by default)
- * valuesEqual({ a: 1, b: 2 }, { b: 2, a: 1 }, true) // false (key order matters)
+ * valuesEqual({ a: 1, b: 2 }, { b: 2, a: 1 }) // false (key order matters)
  */
-export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boolean {
+export function valuesEqual(a: unknown, b: unknown): boolean {
   // Every typed value (Binary, ObjectId, Date, Decimal128, Long, Timestamp, regex, MinKey,
   // MaxKey, and the numbers of any class) equals only its own kind, decided by the one BSON
   // order. Without this early branch the embedded-document comparison below sees no own
@@ -584,7 +586,7 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
 
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
-    return a.every((val, idx) => valuesEqual(val, b[idx], strictKeyOrder));
+    return a.every((val, idx) => valuesEqual(val, b[idx]));
   }
 
   if (a === null && b === null) {
@@ -602,30 +604,18 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
     const aKeys = Object.keys(a);
     const bKeys = Object.keys(b);
     if (aKeys.length !== bKeys.length) return false;
-
-    if (strictKeyOrder) {
-      for (let i = 0; i < aKeys.length; i++) {
-        if (aKeys[i] !== bKeys[i]) return false;
-        if (
-          !valuesEqual(
-            (a as Record<string, unknown>)[aKeys[i]],
-            (b as Record<string, unknown>)[bKeys[i]],
-            strictKeyOrder
-          )
-        ) {
-          return false;
-        }
-      }
-      return true;
-    } else {
-      return aKeys.every((key) =>
-        valuesEqual(
-          (a as Record<string, unknown>)[key],
-          (b as Record<string, unknown>)[key],
-          strictKeyOrder
+    for (let i = 0; i < aKeys.length; i++) {
+      if (aKeys[i] !== bKeys[i]) return false;
+      if (
+        !valuesEqual(
+          (a as Record<string, unknown>)[aKeys[i]],
+          (b as Record<string, unknown>)[bKeys[i]]
         )
-      );
+      ) {
+        return false;
+      }
     }
+    return true;
   }
 
   return a === b;
