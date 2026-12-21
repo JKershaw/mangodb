@@ -403,6 +403,27 @@ describe(`$jsonSchema Query Operator Tests (${getTestModeName()})`, () => {
 
       assert.ok(docs.every((d: Doc) => ['active', 'pending', 'inactive'].includes(d.status)));
     });
+
+    it('enum and uniqueItems ignore the key order of embedded documents (MAN-64)', async () => {
+      // Unlike query equality, which follows key order (matcher-vs-server.test.ts)
+      const collection = client.db(dbName).collection('schema_key_order');
+      await collection.insertMany([
+        { _id: 1, o: { y: 2, x: 1 } },
+        { _id: 2, o: { x: 1, y: 2 } },
+        { _id: 3, a: [{ x: 1, y: 2 }, { y: 2, x: 1 }] },
+        { _id: 4, a: [{ x: 1, y: 2 }, { x: 1, y: 3 }] },
+      ]);
+
+      const inEnum = await collection
+        .find({ $jsonSchema: { required: ['o'], properties: { o: { enum: [{ x: 1, y: 2 }] } } } })
+        .toArray();
+      assert.deepStrictEqual(inEnum.map((d: Doc) => d._id).sort(), [1, 2]);
+
+      const unique = await collection
+        .find({ $jsonSchema: { required: ['a'], properties: { a: { uniqueItems: true } } } })
+        .toArray();
+      assert.deepStrictEqual(unique.map((d: Doc) => d._id), [4]);
+    });
   });
 
   describe('Logical Composition', () => {

@@ -323,8 +323,8 @@ function applyArrayPush(
   for (const v of valuesToAdd) {
     if (unique) {
       if (
-        !arr.some((existing) => valuesEqual(existing, v, true)) &&
-        !newValues.some((existing) => valuesEqual(existing, v, true))
+        !arr.some((existing) => valuesEqual(existing, v)) &&
+        !newValues.some((existing) => valuesEqual(existing, v))
       ) {
         newValues.push(v);
       }

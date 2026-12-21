@@ -1598,7 +1598,7 @@ export class MangoCollection<T extends Document = Document> {
       value !== null &&
       condition !== null
     ) {
-      return valuesEqual(value, condition, true);
+      return valuesEqual(value, condition);
     }
 
     return false;

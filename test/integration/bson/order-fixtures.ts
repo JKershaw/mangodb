@@ -15,8 +15,8 @@ export interface Kind {
   /** A new value of this kind; absent for a document that has no field */
   make: (() => unknown) | null;
   /**
-   * A document the range operators leave out: null, a missing field and an array in a range
-   * are the next ticket's (their matching differs from the server's on purpose until then).
+   * A document this table's range rows leave out: null, a missing field and an array. Their
+   * range matching is the server's now and is tested in `query/matcher-vs-server.test.ts`.
    */
   bystander?: boolean;
   /** A regex is not a value of a range operator or `$ne`: the server refuses it (BadValue) */

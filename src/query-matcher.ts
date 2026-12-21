@@ -19,8 +19,9 @@ import {
   MIN_KEY_RANK,
   REGEX_RANK,
 } from './bson-types.ts';
+import type { BSONRegExp } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
-import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
+import { getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
@@ -317,19 +318,42 @@ export function isOperatorObject(value: unknown): value is QueryOperators {
 }
 
 /** A RegExp filter value against one document value: a pattern for a string, equal to a regex. */
-function regexMatchesValue(value: unknown, filter: RegExp, regexIsValue: boolean): boolean {
+function regexMatchesValue(
+  value: unknown,
+  filter: RegExp | BSONRegExp,
+  regexIsValue: boolean
+): boolean {
   if (typeRank(value) === REGEX_RANK) return valuesEqual(value, filter);
-  return !regexIsValue && typeof value === 'string' && filter.test(value);
+  return !regexIsValue && typeof value === 'string' && toRegExp(filter).test(value);
+}
+
+/** A filter operand that is a regex: a native RegExp or a BSONRegExp from any bson copy. */
+function isRegexOperand(value: unknown): value is RegExp | BSONRegExp {
+  return value instanceof RegExp || isBSONRegExpLike(value);
+}
+
+/** The RegExp that tests strings for a regex operand (a BSONRegExp's options are the server's). */
+function toRegExp(value: RegExp | BSONRegExp): RegExp {
+  return value instanceof RegExp ? value : compileRegex(value.pattern, value.options);
+}
+
+/**
+ * The values a filter operand is tested against: the field value itself and, when it is an
+ * array, each of its elements (the server's "the value or any element" rule). A value met as an
+ * `$elemMatch` element (or `$pull` condition target) is one value: no descent into it.
+ */
+function candidatesOf(docValue: unknown, asElement: boolean): unknown[] {
+  return asElement || !Array.isArray(docValue) ? [docValue] : [docValue, ...docValue];
 }
 
 /**
  * Check if a document value matches any value in the $in array.
  * Supports RegExp objects in the $in array for pattern matching.
  */
-function matchesIn(docValue: unknown, inValues: unknown[]): boolean {
+function matchesIn(docValue: unknown, inValues: unknown[], asElement = false): boolean {
   const testValue = (dv: unknown, iv: unknown): boolean => {
     // Handle RegExp in $in array
-    if (iv instanceof RegExp) {
+    if (isRegexOperand(iv)) {
       return regexMatchesValue(dv, iv, false);
     }
     // Handle null in $in array - should match null OR undefined (missing fields)
@@ -341,44 +365,27 @@ function matchesIn(docValue: unknown, inValues: unknown[]): boolean {
     return valuesEqual(dv, iv);
   };
 
-  if (Array.isArray(docValue)) {
-    return docValue.some((dv) => inValues.some((iv) => testValue(dv, iv)));
-  }
-  return inValues.some((iv) => testValue(docValue, iv));
+  return candidatesOf(docValue, asElement).some((dv) => inValues.some((iv) => testValue(dv, iv)));
 }
 
 /**
- * Check if a document value matches a single filter value.
- * Handles array field matching (any element match).
+ * Check if a document value matches a single filter value: the value, or any element of an
+ * array value, equals it (an array operand equals the whole array or an array element).
  * Handles RegExp filter values for pattern matching.
  */
 function matchesSingleValue(
   docValue: unknown,
   filterValue: unknown,
-  regexIsValue = false
+  regexIsValue = false,
+  asElement = false
 ): boolean {
-  if (filterValue === null) {
-    return docValue === null || docValue === undefined;
-  }
-
-  // A RegExp filter value is a pattern for strings, and equal to a stored regex.
-  // `$eq` takes it as the value only (as the server does).
-  if (filterValue instanceof RegExp) {
-    if (Array.isArray(docValue)) {
-      return docValue.some((elem) => regexMatchesValue(elem, filterValue, regexIsValue));
-    }
-    return regexMatchesValue(docValue, filterValue, regexIsValue);
-  }
-
-  if (valuesEqual(docValue, filterValue)) {
-    return true;
-  }
-
-  if (Array.isArray(docValue) && !Array.isArray(filterValue)) {
-    return docValue.some((elem) => valuesEqual(elem, filterValue));
-  }
-
-  return false;
+  return candidatesOf(docValue, asElement).some((dv) => {
+    if (filterValue === null) return dv === null || dv === undefined;
+    // A RegExp filter value is a pattern for strings, and equal to a stored regex.
+    // `$eq` takes it as the value only (as the server does).
+    if (isRegexOperand(filterValue)) return regexMatchesValue(dv, filterValue, regexIsValue);
+    return valuesEqual(dv, filterValue);
+  });
 }
 
 /**
@@ -417,7 +424,7 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
       }
     } else if (key.startsWith('$')) {
       const operators: QueryOperators = { [key]: value };
-      if (!matchesOperators(element, operators, '')) {
+      if (!matchesOperators(element, operators, '', true)) {
         return false;
       }
     } else {
@@ -453,7 +460,31 @@ function compareRange(docValue: unknown, opValue: unknown): number {
   const docNaN = isNaNValue(docValue);
   const opNaN = isNaNValue(opValue);
   if (docNaN || opNaN) return docNaN && opNaN ? 0 : NaN;
-  return compareValues(docValue, opValue);
+  // Type-bracketed: only a value of the operand's rank is comparable (null and missing share a rank)
+  if (typeRank(docValue) !== opRank) return NaN;
+  return compare(docValue, opValue);
+}
+
+/**
+ * One range operator against a document value, with the server's array rule: a scalar operand
+ * matches an array field when any element does; an array operand matches the whole array or an
+ * element that is itself an array.
+ */
+function matchesRange(
+  docValue: unknown,
+  opValue: unknown,
+  test: (cmp: number) => boolean,
+  asElement = false
+): boolean {
+  const one = (v: unknown): boolean => {
+    const cmp = compareRange(v, opValue);
+    return !isNaN(cmp) && test(cmp);
+  };
+  if (asElement || !Array.isArray(docValue)) return one(docValue);
+  if (Array.isArray(opValue)) {
+    return one(docValue) || docValue.some((e) => Array.isArray(e) && one(e));
+  }
+  return docValue.some(one);
 }
 
 /**
@@ -480,40 +511,41 @@ function compareRange(docValue: unknown, opValue: unknown): number {
  * matchesOperators('hello', { $in: ['hello', 'world'] }) // true
  * matchesOperators(10, { $not: { $lt: 5 } }) // true
  */
-export function matchesOperators(docValue: unknown, operators: QueryOperators, path = ''): boolean {
+export function matchesOperators(
+  docValue: unknown,
+  operators: QueryOperators,
+  path = '',
+  asElement = false
+): boolean {
   for (const [rawOp, opValue] of Object.entries(operators)) {
     // $within is the deprecated spelling of $geoWithin
     const op = rawOp === '$within' ? '$geoWithin' : rawOp;
     switch (op) {
       case '$eq':
-        if (!matchesSingleValue(docValue, opValue, true)) return false;
+        if (!matchesSingleValue(docValue, opValue, true, asElement)) return false;
         break;
 
       case '$ne':
-        if (matchesSingleValue(docValue, opValue)) return false;
+        if (matchesSingleValue(docValue, opValue, false, asElement)) return false;
         break;
 
       case '$gt': {
-        const cmp = compareRange(docValue, opValue);
-        if (isNaN(cmp) || cmp <= 0) return false;
+        if (!matchesRange(docValue, opValue, (cmp) => cmp > 0, asElement)) return false;
         break;
       }
 
       case '$gte': {
-        const cmp = compareRange(docValue, opValue);
-        if (isNaN(cmp) || cmp < 0) return false;
+        if (!matchesRange(docValue, opValue, (cmp) => cmp >= 0, asElement)) return false;
         break;
       }
 
       case '$lt': {
-        const cmp = compareRange(docValue, opValue);
-        if (isNaN(cmp) || cmp >= 0) return false;
+        if (!matchesRange(docValue, opValue, (cmp) => cmp < 0, asElement)) return false;
         break;
       }
 
       case '$lte': {
-        const cmp = compareRange(docValue, opValue);
-        if (isNaN(cmp) || cmp > 0) return false;
+        if (!matchesRange(docValue, opValue, (cmp) => cmp <= 0, asElement)) return false;
         break;
       }
 
@@ -521,7 +553,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
         if (!Array.isArray(opValue)) {
           throw new MongoServerError('$in needs an array', 2);
         }
-        if (!matchesIn(docValue, opValue)) return false;
+        if (!matchesIn(docValue, opValue, asElement)) return false;
         break;
       }
 
@@ -529,7 +561,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
         if (!Array.isArray(opValue)) {
           throw new MongoServerError('$nin needs an array', 2);
         }
-        if (matchesIn(docValue, opValue)) return false;
+        if (matchesIn(docValue, opValue, asElement)) return false;
         break;
       }
 
@@ -542,15 +574,16 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
 
       case '$not': {
         // Handle RegExp directly in $not
-        if (opValue instanceof RegExp) {
+        if (isRegexOperand(opValue)) {
           if (docValue === undefined) break;
-          if (typeof docValue === 'string' && opValue.test(docValue)) {
+          const notRegex = toRegExp(opValue);
+          if (typeof docValue === 'string' && notRegex.test(docValue)) {
             return false;
           }
           // For arrays, check if any string element matches
           if (Array.isArray(docValue)) {
             const anyMatch = docValue.some(
-              (elem) => typeof elem === 'string' && opValue.test(elem)
+              (elem) => typeof elem === 'string' && notRegex.test(elem)
             );
             if (anyMatch) return false;
           }
@@ -569,8 +602,8 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
         if (notField !== undefined) {
           throw new MongoServerError(`unknown operator: ${notField}`, 2);
         }
-        if (docValue === undefined) break;
-        if (matchesOperators(docValue, notOps, path)) {
+        // No shortcut for a missing field: `{$gte: null}` matches it, so its `$not` does not
+        if (matchesOperators(docValue, notOps, path, asElement)) {
           return false;
         }
         break;
@@ -633,7 +666,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
       }
 
       case '$regex': {
-        const pattern = opValue;
+        const pattern = isBSONRegExpLike(opValue) ? toRegExp(opValue) : opValue;
         const options = (operators as QueryOperators).$options;
 
         if (!(pattern instanceof RegExp) && typeof pattern !== 'string') {

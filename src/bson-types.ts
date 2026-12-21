@@ -355,8 +355,25 @@ function regexParts(value: unknown): [string, string] {
   return [re.pattern, re.options];
 }
 
+/**
+ * Strings in the server's order: UTF-8 bytes, which is code point order. JS `<` compares UTF-16
+ * code units, which puts a supplementary character (a surrogate pair, 0xD800-0xDFFF) below a
+ * BMP character in 0xE000-0xFFFF. Shift the surrogates above them for the first difference.
+ */
 function compareStrings(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+  if (a === b) return 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    let ca = a.charCodeAt(i);
+    let cb = b.charCodeAt(i);
+    if (ca === cb) continue;
+    if (ca >= 0xd800 && cb >= 0xd800) {
+      ca = ca >= 0xe000 ? ca - 0x800 : ca + 0x2000;
+      cb = cb >= 0xe000 ? cb - 0x800 : cb + 0x2000;
+    }
+    return ca < cb ? -1 : 1;
+  }
+  return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
 }
 
 function compareDocuments(a: object, b: object): number {

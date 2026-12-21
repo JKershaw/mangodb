@@ -9,7 +9,7 @@
  * (`scan-baseline.ts`), and that the index was really used where the planner plans the operand.
  *
  * Null, missing and array documents are bystanders: they are in the `$eq`/`$ne`/`$in` rows and
- * left out of the range rows, whose matching for them is the next ticket's.
+ * left out of the range rows here; `query/matcher-vs-server.test.ts` covers them (MAN-64).
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
