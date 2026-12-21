@@ -39,13 +39,7 @@ interface DupCase {
   prefix: string;
   /** Documents the failed call may leave besides the original one. */
   extraIds?: unknown[];
-  /** Paths MangoDB does not refuse yet (see the todo). */
-  todo?: string;
 }
-
-const REPLACE_UPSERT_TODO =
-  'finding-9964603e: an upsert replacement does not take `_id` from the filter, ' +
-  'so MangoDB inserts a second document under a new ObjectId where mongod throws 11000';
 
 const insertPaths: DupCase[] = [
   {
@@ -114,7 +108,6 @@ const upsertPaths: DupCase[] = [
     name: 'MongoServerError',
     codeName: undefined,
     prefix: UPDATE,
-    todo: REPLACE_UPSERT_TODO,
   },
   {
     label: 'findOneAndUpdate upsert, _id from the filter',
@@ -136,7 +129,6 @@ const upsertPaths: DupCase[] = [
     name: 'MongoServerError',
     codeName: 'DuplicateKey',
     prefix: FAM,
-    todo: REPLACE_UPSERT_TODO,
   },
   {
     label: 'bulkWrite updateOne upsert',
@@ -177,7 +169,6 @@ const upsertPaths: DupCase[] = [
     name: 'MongoBulkWriteError',
     codeName: undefined,
     prefix: UPDATE,
-    todo: REPLACE_UPSERT_TODO,
   },
 ];
 
@@ -243,11 +234,119 @@ describe(`Duplicate _id on every write path (${getTestModeName()})`, () => {
 
   describe('upsert paths: the upserted document would repeat an existing _id', () => {
     for (const c of upsertPaths) {
-      // `todo` runs the case and reports a failure without failing the suite;
-      // it only applies to MangoDB, since mongod refuses every one of them.
-      it(`${c.label}: 11000`, { todo: isMongoDBMode() ? undefined : c.todo }, async () =>
-        assertRefused(c)
-      );
+      it(`${c.label}: 11000`, async () => assertRefused(c));
+    }
+  });
+
+  describe('a replacement upsert takes its _id from the filter', () => {
+    // Observed on mongod 8.2. `ok` is the stored document; `err` the code and
+    // the text after the command prefix. The rule is the server's equality
+    // inference on `_id`: a plain value, $eq, a one-element $in, $and, a
+    // one-element $or. A range, a regex, a longer $in or $or and $nor give a
+    // new ObjectId.
+    type Case = [string, Record<string, unknown>, Record<string, unknown>, unknown];
+    const FIVE = { _id: 5, y: 1 };
+    const NEW = 'new ObjectId';
+    const cases: Case[] = [
+      ['plain', { _id: 5, x: 'z' }, { y: 1 }, FIVE],
+      ['$eq', { _id: { $eq: 5 }, x: 'z' }, { y: 1 }, FIVE],
+      ['$and', { $and: [{ _id: 5 }, { x: 'z' }] }, { y: 1 }, FIVE],
+      ['$and $eq', { $and: [{ _id: { $eq: 5 } }, { x: 'z' }] }, { y: 1 }, FIVE],
+      ['nested $and', { $and: [{ $and: [{ _id: 5 }] }] }, { y: 1 }, FIVE],
+      ['one-element $in', { _id: { $in: [5] }, x: 'z' }, { y: 1 }, FIVE],
+      ['one-element $or', { $and: [{ $or: [{ _id: 5 }] }] }, { y: 1 }, FIVE],
+      ['$eq beside $gt', { _id: { $eq: 5, $gt: 1 }, x: 'z' }, { y: 1 }, FIVE],
+      ['embedded document', { _id: { a: 1 }, x: 'z' }, { y: 1 }, { _id: { a: 1 }, y: 1 }],
+      ['null', { _id: null, x: 'z' }, { y: 1 }, { _id: null, y: 1 }],
+      ['same _id in the replacement', { _id: 5, x: 'z' }, { _id: 5, y: 1 }, FIVE],
+      ['_id only in the replacement', { x: 'z' }, { y: 1, _id: 6 }, { _id: 6, y: 1 }],
+      ['$gt', { _id: { $gt: 4 }, x: 'z' }, { y: 1 }, NEW],
+      ['two-element $or', { $or: [{ _id: 5 }, { _id: 6 }], x: 'z' }, { y: 1 }, NEW],
+      ['two-element $in', { _id: { $in: [5, 6] } }, { y: 1 }, NEW],
+      ['empty $in', { _id: { $in: [] } }, { y: 1 }, NEW],
+      ['$exists', { _id: { $exists: true } }, { y: 1 }, NEW],
+      ['$nor', { $nor: [{ _id: 5 }] }, { y: 1 }, NEW],
+      ['regex', { _id: /a/, x: 'z' }, { y: 1 }, NEW],
+      ['no _id in the filter', { x: 'z' }, { y: 1 }, NEW],
+      ['empty filter', {}, { y: 1 }, NEW],
+    ];
+    const errors: Array<
+      [string, Record<string, unknown>, Record<string, unknown>, number, string]
+    > = [
+      [
+        'conflicting _id in the replacement',
+        { _id: 5, x: 'z' },
+        { _id: 6, y: 1 },
+        66,
+        "After applying the update, the (immutable) field '_id' was found to have been altered to _id: 6",
+      ],
+      [
+        'dotted _id path',
+        { '_id.a': 1, x: 'z' },
+        { y: 1 },
+        111,
+        "field at '_id' must be exactly specified, field at sub-path '_id.a'found",
+      ],
+      [
+        'array _id',
+        { _id: [1, 2], x: 'z' },
+        { y: 1 },
+        54,
+        "After applying the update to the document, the (immutable) field '_id' was found to be an array or array descendant.",
+      ],
+      [
+        '_id matched twice',
+        { $and: [{ _id: 5 }, { _id: 6 }] },
+        { y: 1 },
+        54,
+        "cannot infer query fields to set, path '_id' is matched twice",
+      ],
+    ];
+
+    const verbs: Array<[string, string, (c: any, f: any, r: any) => Promise<unknown>]> = [
+      ['replaceOne', UPDATE, (c, f, r) => c.replaceOne(f, r, { upsert: true })],
+      ['findOneAndReplace', FAM, (c, f, r) => c.findOneAndReplace(f, r, { upsert: true })],
+      [
+        'bulkWrite replaceOne',
+        UPDATE,
+        (c, f, r) => c.bulkWrite([{ replaceOne: { filter: f, replacement: r, upsert: true } }]),
+      ],
+    ];
+
+    for (const [verb, prefix, run] of verbs) {
+      for (const [label, filter, replacement, expected] of cases) {
+        it(`${verb}: ${label}`, async () => {
+          const coll = client.db(dbName).collection(`dup_${n++}`) as any;
+          await run(coll, filter, replacement);
+          const docs = await coll.find({}).toArray();
+          assert.strictEqual(docs.length, 1);
+          if (expected === NEW) {
+            const { _id, ...rest } = docs[0];
+            assert.strictEqual(typeof _id, 'object', 'a generated ObjectId');
+            assert.strictEqual(_id.constructor.name, 'ObjectId');
+            assert.deepStrictEqual(rest, replacement);
+          } else {
+            assert.deepStrictEqual(docs[0], expected);
+          }
+          // The _id comes first, as the server stores it.
+          assert.strictEqual(Object.keys(docs[0])[0], '_id');
+        });
+      }
+      for (const [label, filter, replacement, code, message] of errors) {
+        it(`${verb}: ${label} is ${code}`, async () => {
+          const coll = client.db(dbName).collection(`dup_${n++}`) as any;
+          let caught: any;
+          try {
+            await run(coll, filter, replacement);
+          } catch (error) {
+            caught = error;
+          }
+          assert.ok(caught, 'nothing was thrown');
+          assert.strictEqual(caught.code, code);
+          assert.strictEqual(caught.message, prefix + message);
+          assert.strictEqual(await coll.countDocuments({}), 0);
+        });
+      }
     }
   });
 
