@@ -521,8 +521,8 @@ export function compareValues(a: unknown, b: unknown): number {
   return NaN;
 }
 
-/** An ObjectId from any bson copy. */
-function isObjectIdLike(value: unknown): boolean {
+/** An ObjectId from any bson copy (matched by its `_bsontype` tag, not `instanceof`). */
+export function isObjectIdLike(value: unknown): boolean {
   return (
     typeof value === 'object' &&
     value !== null &&
