@@ -73,7 +73,7 @@ export const OPERAND_KINDS = KINDS.filter((k) => k.make !== null && k.name !== '
 export const RANGE_OPERAND_KINDS = OPERAND_KINDS.filter((k) => !k.bystander && !k.noRange);
 
 /** Operands of `$ne`: every kind but a regex */
-const RANGE_OR_BYSTANDER = OPERAND_KINDS.filter((k) => !k.noRange);
+const NOT_REGEX_KINDS = OPERAND_KINDS.filter((k) => !k.noRange);
 
 export const COMPARISON_OPS = ['$eq', '$gt', '$gte', '$lt', '$lte', '$ne'] as const;
 
@@ -95,7 +95,7 @@ export function tableFilters(): {
     for (const kind of ranged
       ? RANGE_OPERAND_KINDS
       : op === '$ne'
-        ? RANGE_OR_BYSTANDER
+        ? NOT_REGEX_KINDS
         : OPERAND_KINDS) {
       out.push({ key: `${op}:${kind.name}`, ranged, filter: { v: { [op]: kind.make!() } } });
     }

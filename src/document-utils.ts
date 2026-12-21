@@ -524,8 +524,10 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
 
 /**
  * Compare two values according to MongoDB comparison rules.
- * @description Compares two values following MongoDB's ordering rules. Supports ObjectIds,
- * Dates, numbers, strings, and booleans. Returns a number indicating sort order.
+ * @description The query comparator: null and undefined are below everything; values of
+ * different BSON types, and arrays, are incomparable (NaN, so no range operator matches); all
+ * others are ordered by `compare` in `src/bson-types.ts`, the one BSON order (numbers of every
+ * class by exact value, embedded documents field by field, BinData, ObjectId, regex, ...).
  * @param a - The first value to compare
  * @param b - The second value to compare
  * @returns Negative if a < b, positive if a > b, 0 if equal, NaN if incomparable
@@ -545,7 +547,7 @@ export function compareValues(a: unknown, b: unknown): number {
   if (bIsNullish) return 1; // everything is greater than null/undefined
 
   // Different types are incomparable in MongoDB query operators: NaN means no match for
-  // $gt, $lt, $gte, $lte. Arrays are left incomparable here (the next change).
+  // $gt, $lt, $gte, $lte. Arrays are left incomparable here (the next ticket's range work).
   const rank = typeRank(a);
   if (rank !== typeRank(b) || rank === ARRAY_RANK) return NaN;
 
