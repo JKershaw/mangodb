@@ -393,6 +393,7 @@ describe(`Duplicate _id on every write path (${getTestModeName()})`, () => {
         // Private bodies the verbs above call under the file lock
         'insertOneLocked',
         'replaceLocked',
+        'updateLocked',
       ]);
       // Methods that write but can never add a document.
       const cannotAddDocuments = new Set([
