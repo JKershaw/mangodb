@@ -26,8 +26,11 @@ import { bsonTypeName, formatBsonValue } from './bson-format.ts';
  * Provides information about which array indices matched during query filtering.
  */
 export interface PositionalContext {
-  /** Map of array field path to the first matched index for $ operator */
-  matchedArrayIndex?: Map<string, number>;
+  /**
+   * The index the `$` operator stands for (the server's elemMatchKey: one per query, whatever
+   * the path), asked for only when an update path has a `$`.
+   */
+  matchedArrayIndex?: () => number | undefined;
   /** Array filters for $[identifier] operators */
   arrayFilters?: ArrayFilter[];
 }
@@ -172,12 +175,10 @@ function resolveSegments(
 
   if (parsed.type === '$') {
     // $ operator - replace with matched index
-    const arrayPath = currentPath || segments.slice(0, index).join('.');
-    const matchedIndex = context?.matchedArrayIndex?.get(arrayPath);
+    const matchedIndex = context?.matchedArrayIndex?.();
 
     if (matchedIndex === undefined) {
-      // No matched index found - try to use 0 as default or skip
-      // In MongoDB, using $ without a matching query is an error
+      // The server refuses a `$` the query did not position
       throw new MongoServerError(
         'The positional operator did not find the match needed from the query.',
         2
