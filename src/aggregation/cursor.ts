@@ -20,6 +20,7 @@ import type {
 } from '../types.ts';
 import type { AggregationDbContext, MergeDecision } from './types.ts';
 import { evaluateExpression } from './expression.ts';
+import { resolveFieldPath } from './field-path.ts';
 import { createAccumulator } from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
 import { traverseDocument } from './traverse.ts';
@@ -749,24 +750,21 @@ export class AggregationCursor<T extends Document = Document> {
         if (fieldValue !== undefined) {
           setValueByPath(result, key, fieldValue);
         }
-      } else if (typeof value === 'string' && value.startsWith('$$')) {
-        // System variable reference (e.g., $$NOW, $$ROOT)
+      } else if (typeof value === 'string' && value.startsWith('$')) {
+        // Field or variable reference ('$a.b', '$$ROOT', '$$NOW'). It goes through
+        // evaluateExpression like every other expression, so there is one field-path rule (MAN-76).
         const evaluated = evaluateExpression(value, doc, this.getSystemVars(doc));
         if (evaluated !== undefined) {
           setValueByPath(result, key, evaluated);
-        }
-      } else if (typeof value === 'string' && value.startsWith('$')) {
-        // Field reference (e.g., $fieldName)
-        const refPath = value.slice(1);
-        const refValue = getValueByPath(doc, refPath);
-        if (refValue !== undefined) {
-          setValueByPath(result, key, refValue);
         }
       } else if (this.isLiteralExpression(value)) {
         setValueByPath(result, key, value.$literal);
       } else if (typeof value === 'object' && value !== null) {
         const evaluated = evaluateExpression(value, doc, this.getSystemVars(doc));
-        setValueByPath(result, key, evaluated);
+        // An expression that evaluates to missing leaves the field out, as '$field' does above.
+        if (evaluated !== undefined) {
+          setValueByPath(result, key, evaluated);
+        }
       }
     }
 
@@ -987,7 +985,8 @@ export class AggregationCursor<T extends Document = Document> {
     const accumulatorFields = Object.entries(groupSpec).filter(([key]) => key !== '_id');
 
     for (const doc of docs) {
-      const groupId = evaluateExpression(groupSpec._id, doc, this.getSystemVars(doc));
+      // A key that evaluates to missing groups under null, as on the server.
+      const groupId = evaluateExpression(groupSpec._id, doc, this.getSystemVars(doc)) ?? null;
       const groupKey = valueKey(groupId);
 
       if (!groups.has(groupKey)) {
@@ -1186,7 +1185,7 @@ export class AggregationCursor<T extends Document = Document> {
           // If there's a dotted path, resolve it
           if (dotIndex !== -1) {
             const remainingPath = fullPath.slice(dotIndex + 1);
-            return getValueByPath(value as Record<string, unknown>, remainingPath);
+            return resolveFieldPath(value, remainingPath);
           }
           return value;
         }
@@ -2704,7 +2703,8 @@ export class AggregationCursor<T extends Document = Document> {
     const counts = new Map<string, { _id: unknown; count: number }>();
 
     for (const doc of docs) {
-      const groupValue = evaluateExpression(expression, doc, this.getSystemVars(doc));
+      // A key that evaluates to missing counts under null, as in $group.
+      const groupValue = evaluateExpression(expression, doc, this.getSystemVars(doc)) ?? null;
       const key = JSON.stringify(groupValue);
 
       if (!counts.has(key)) {

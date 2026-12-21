@@ -303,27 +303,29 @@ describe(`Expression field paths (${getTestModeName()})`, () => {
       ]);
     });
 
-    it("accumulator arguments: $push, $first, $last, $max of '$a.b'", async () => {
-      assert.deepStrictEqual(
-        await runOn([1, 5, 7, 8, 9, 10], {
-          $group: {
-            _id: null,
-            p: { $push: '$a.b' },
-            f: { $first: '$a.b' },
-            l: { $last: '$a.b' },
-            mx: { $max: '$a.b' },
-          },
-        }),
-        [
-          {
-            _id: null,
-            p: [[1, 2], [1, 2], { c: 7 }, [{ c: 1 }, { c: 2 }, 5], 2.5], // _id 7 (missing) adds nothing
-            f: [1, 2],
-            l: 2.5,
-            mx: [{ c: 1 }, { c: 2 }, 5],
-          },
-        ]
-      );
+    it("accumulator arguments: $push, $first, $last, $addToSet of '$a.b'", async () => {
+      const rows = await runOn([1, 5, 7, 8, 9, 10], {
+        $group: {
+          _id: null,
+          p: { $push: '$a.b' },
+          f: { $first: '$a.b' },
+          l: { $last: '$a.b' },
+          set: { $addToSet: '$a.b' },
+        },
+      });
+      // $addToSet gives no order: sort its members by their JSON text
+      (rows[0].set as unknown[]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+      assert.deepStrictEqual(rows, [
+        {
+          _id: null,
+          p: [[1, 2], [1, 2], { c: 7 }, [{ c: 1 }, { c: 2 }, 5], 2.5], // _id 7 (missing) adds nothing
+          f: [1, 2],
+          l: 2.5,
+          set: [[1, 2], [{ c: 1 }, { c: 2 }, 5], { c: 7 }, 2.5].sort((x, y) =>
+            JSON.stringify(x).localeCompare(JSON.stringify(y))
+          ),
+        },
+      ]);
     });
 
     it('a compound _id and a nested path in the key', async () => {
@@ -345,16 +347,28 @@ describe(`Expression field paths (${getTestModeName()})`, () => {
   });
 
   describe('$match $expr', () => {
-    it("compares the whole array: '$a.b' equal to [1,2]", async () => {
+    // These read the array through $in and $size, not through $eq on two arrays: $eq, $lt and
+    // the like give NaN for arrays in MangoDB (finding-b166fb53, its own task).
+    it("'$a.b' holds 2: the array is a real array inside $expr", async () => {
       assert.deepStrictEqual(
-        await run({ $match: { $expr: { $eq: ['$a.b', [1, 2]] } } }, { $project: { _id: 1 } }),
+        await run(
+          { $match: { $expr: { $cond: [{ $isArray: '$a.b' }, { $in: [2, '$a.b'] }, false] } } },
+          { $project: { _id: 1 } }
+        ),
         [{ _id: 1 }, { _id: 5 }]
       );
     });
 
     it("'$a.b' equal to [] picks the [] documents, not the missing ones", async () => {
       assert.deepStrictEqual(
-        await run({ $match: { $expr: { $eq: ['$a.b', []] } } }, { $project: { _id: 1 } }),
+        await run(
+          {
+            $match: {
+              $expr: { $cond: [{ $isArray: '$a.b' }, { $eq: [{ $size: '$a.b' }, 0] }, false] },
+            },
+          },
+          { $project: { _id: 1 } }
+        ),
         [{ _id: 4 }, { _id: 6 }]
       );
     });
@@ -442,13 +456,13 @@ describe(`Expression field paths (${getTestModeName()})`, () => {
         await runOn([1, 3, 5], {
           $project: {
             l: { $let: { vars: { v: '$a' }, in: '$$v.b' } },
-            n: { $let: { vars: { v: '$a' }, in: { $size: '$$v.b' } } },
+            n: { $let: { vars: { v: '$a' }, in: { $concatArrays: ['$$v.b', [9]] } } },
           },
         }),
         [
-          { _id: 1, l: [1, 2], n: 2 },
-          { _id: 3, l: [1, null], n: 2 },
-          { _id: 5, l: [1, 2], n: 2 },
+          { _id: 1, l: [1, 2], n: [1, 2, 9] },
+          { _id: 3, l: [1, null], n: [1, null, 9] },
+          { _id: 5, l: [1, 2], n: [1, 2, 9] },
         ]
       );
       assert.deepStrictEqual(

@@ -3,7 +3,7 @@
  */
 import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
-import { getValueByPath } from '../utils.ts';
+import { resolveFieldPath } from './field-path.ts';
 import { setOwn } from '../document-utils.ts';
 import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
@@ -39,17 +39,15 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
       const varName = varPath.slice(0, dotIndex);
       const fieldPath = varPath.slice(dotIndex + 1);
       const varValue = vars?.[varName];
-      if (varValue && typeof varValue === 'object') {
-        return getValueByPath(varValue as Document, fieldPath);
-      }
-      return undefined;
+      // A document, or an array of documents, is walked; a scalar variable has no fields.
+      return resolveFieldPath(varValue, fieldPath);
     }
   }
 
   // String starting with $ is a field reference
   if (typeof expr === 'string' && expr.startsWith('$')) {
     const fieldPath = expr.slice(1);
-    return getValueByPath(doc, fieldPath);
+    return resolveFieldPath(doc, fieldPath);
   }
 
   // Primitive values returned as-is
@@ -59,7 +57,8 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
 
   // Arrays - evaluate each element
   if (Array.isArray(expr)) {
-    return expr.map((item) => evaluateExpression(item, doc, vars));
+    // A missing value inside an array literal is null, as on the server: ['$nope'] is [null].
+    return expr.map((item) => evaluateExpression(item, doc, vars) ?? null);
   }
 
   // A typed value (Date, RegExp, ObjectId, Decimal128, ...) is a literal, not an object
