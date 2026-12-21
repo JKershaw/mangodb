@@ -1,4 +1,5 @@
 [
+  { "area": "docs", "paths": ["README.md", "CLAUDE.md", "docs/COMPATIBILITY.md", "docs/API.md", "docs/EDGE-CASES.md", "docs/EXAMPLES.md", "docs/MIGRATION.md", "docs/TESTING.md", "docs/TROUBLESHOOTING.md", "test/unit/compatibility-", "test/types/switching.test-d.ts"] },
   { "area": "errors", "paths": ["src/errors.ts", "src/bson-format.ts", "src/aggregation/stage-errors.ts", "src/regex-guard.ts", "test/integration/errors/"] },
   { "area": "indexes", "paths": ["src/index-manager.ts", "src/query-analyzer.ts", "test/integration/indexes/"] },
   { "area": "packaging", "paths": ["package.json", "tsconfig.build.json"] },
