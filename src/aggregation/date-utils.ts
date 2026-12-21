@@ -188,11 +188,24 @@ export function weekOfYear(date: Date): number {
  * previous year (2021-01-01 is 53) and 29-31 December can be week 1 (2008-12-29).
  */
 export function isoWeekOfYear(date: Date): number {
-  const dayStart = Math.floor(date.getTime() / MS_PER_DAY) * MS_PER_DAY;
-  const isoDay = new Date(dayStart).getUTCDay() || 7; // Monday = 1
-  const thursday = dayStart + (4 - isoDay) * MS_PER_DAY;
+  const thursday = isoThursdayMs(date);
   const year = new Date(thursday).getUTCFullYear();
   return Math.floor((thursday - startOfYearMs(year)) / MS_PER_DAY / 7) + 1;
+}
+
+/**
+ * The server's `$isoWeekYear`: the year of the Thursday of the date's ISO week (2021-01-01 is in
+ * ISO year 2020, 2008-12-29 in 2009). Pairs with `isoWeekOfYear`.
+ */
+export function isoWeekYearOf(date: Date): number {
+  return new Date(isoThursdayMs(date)).getUTCFullYear();
+}
+
+/** Start of the UTC day of the Thursday in the date's ISO (Monday-first) week. */
+function isoThursdayMs(date: Date): number {
+  const dayStart = Math.floor(date.getTime() / MS_PER_DAY) * MS_PER_DAY;
+  const isoDay = new Date(dayStart).getUTCDay() || 7; // Monday = 1
+  return dayStart + (4 - isoDay) * MS_PER_DAY;
 }
 
 /**
