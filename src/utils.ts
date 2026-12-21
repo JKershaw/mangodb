@@ -588,6 +588,8 @@ export interface PlannerQueryDescription {
   projection?: Record<string, unknown> | null;
   limit?: number | null;
   skip?: number | null;
+  /** count and aggregate print the collation they ran with: `Collation: { locale: "simple" }`. */
+  simpleCollation?: boolean;
 }
 
 /**
@@ -601,6 +603,7 @@ export function plannerErrorMessage(query: PlannerQueryDescription, cause: strin
     `Tree: ${describeQueryTree(query.filter ?? {})}\n` +
     `Sort: ${formatServerValue(query.sort ?? {})}\n` +
     `Proj: ${formatServerValue(query.projection ?? {})}\n` +
+    (query.simpleCollation ? 'Collation: { locale: "simple" }\n' : '') +
     ` planner returned error :: caused by :: ${cause}`
   );
 }

@@ -28,6 +28,26 @@ describe(`Find Options Parity Tests (${getTestModeName()})`, () => {
     await cleanup();
   });
 
+  describe('findOne ignores limit, as the server does (MAN-74)', () => {
+    it('returns one document whatever limit it is given', async () => {
+      const collection = client.db(dbName).collection('findone_limit_ignored');
+      await collection.insertMany([{ _id: 1 }, { _id: 2 }, { _id: 3 }, { _id: 4 }, { _id: 5 }]);
+      const findOne = (
+        collection as unknown as {
+          findOne(filter: unknown, options: Record<string, unknown>): Promise<unknown>;
+        }
+      ).findOne.bind(collection);
+
+      // Probed on mongod 8.2.4 through the driver: each of these returns { _id: 1 }.
+      for (const limit of [0, 1, 5, -3, NaN, 1.5]) {
+        assert.deepStrictEqual(await findOne({}, { limit }), { _id: 1 }, `limit: ${limit}`);
+      }
+      // skip and sort still apply, and limit changes neither.
+      assert.deepStrictEqual(await findOne({}, { limit: 5, skip: 1 }), { _id: 2 });
+      assert.deepStrictEqual(await findOne({}, { limit: 5, sort: { _id: -1 } }), { _id: 5 });
+    });
+  });
+
   describe('findOne with sort option', () => {
     it('should return document matching sort order (descending)', async () => {
       const collection = client.db(dbName).collection('findone_sort_desc');
