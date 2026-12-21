@@ -32,6 +32,7 @@ export {
   isValidLinearRing,
   isValidLegacyPoint,
   extractCoordinates,
+  extractGeometryFromDocument,
   getBoundingBox,
   getAllPositions,
 } from './geometry.ts';
@@ -60,6 +61,9 @@ export {
   geometryContainsPoint,
   geometriesIntersect,
 } from './calculations.ts';
+
+// Distance from a query point to a stored geometry
+export { sphericalPointToSegmentDistance, distanceToGeometry } from './distance.ts';
 
 // Shape specifiers
 export {
@@ -93,7 +97,6 @@ export {
   type NearResult,
   type ExtractedNearQuery,
   extractPointFromDocument,
-  extractGeometryFromDocument,
   evaluateGeoWithin,
   evaluateGeoIntersects,
   evaluateNear,
