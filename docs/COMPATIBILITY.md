@@ -128,6 +128,28 @@ The positional `$` takes the index the server reports for the query (its `elemMa
 |----------|-----------|-------|
 | `$bit` | Yes | `and`, `or`, `xor` |
 
+### Pipeline-Style Updates
+
+`updateOne`, `updateMany`, `findOneAndUpdate` and `updateOne`/`updateMany` in `bulkWrite` take an array of stages as the update, run by the aggregation engine on each matched document. The checks, their order and their texts were probed on mongod 8.2.
+
+| Rule | MangoDB |
+|------|---------|
+| Allowed stages | `$addFields`/`$set`, `$project`/`$unset`, `$replaceRoot`/`$replaceWith` (and `$fill` with a constant `value`). Any other stage is code 72, `<stage> is not allowed to be used within an update`; a stage the server rewrites first is named as what it became (`$count`, `$bucket` and `$sortByCount` as `$group`) |
+| Empty pipeline, or no stage whose first key is an operator | The driver's own error, before anything is sent: `MongoInvalidArgumentError: Update document requires atomic operators`, with no `code`. The server accepts `[]`; the driver does not. `bulkWrite` raises it before running any operation. A plain document of fields (`{ a: 1 }`) is not yet refused the way the driver does (finding-06bb7491) |
+| Pipeline with a non-empty `arrayFilters` | Code 9. `updateOne`/`updateMany`/bulk: `arrayFilters may not be specified for pipeline-style updates`; `findOneAndUpdate`: `Cannot specify arrayFilters and a pipeline update` |
+| Order of the checks | Stage is an object (14), stage shape (40323, 40324), `arrayFilters` (9), parse of the allowed stages, then the first stage that is not allowed (72). All run before any document is matched |
+| `_id` | One the pipeline changes is code 66 (`After applying the update, the (immutable) field '_id' was found to have been altered to _id: ...`). One it removes is put back, and the document counts as modified |
+| `modifiedCount` | By document equality: a no-op pipeline gives `matched: n, modified: 0` |
+| Upsert | Starts from the filter's equality fields, runs the pipeline, then generates an `_id` if there is none; a pipeline that changes the filter's `_id` is code 66 |
+| `$$NOW` | One instant for every document of one call |
+| `$$CLUSTER_TIME` | In an update a `Timestamp` of the call's second. A standalone mongod answers with a fixed earlier optime, which cannot be reproduced. In `aggregate` it is code 10071200, `system variable $$CLUSTER_TIME is not available in standalone mode`, as on a standalone server |
+
+Known differences:
+- MangoDB's expression parser raises few errors at parse time, so an expression the server refuses before matching (`{ $bogusOp: 1 }` gives 168; `$set: { $x: 1 }` gives 16410) is raised only when a document is processed, and several are not raised at all. The stage-level errors above are raised whether or not anything matches.
+- A disallowed stage whose own specification is also invalid (`{ $skip: {} }`) is refused as not allowed, not for its specification.
+- In `bulkWrite`, a pipeline the server cannot parse (code 14, 40323, 40324) is raised as a bulk error with no write errors, as on the server, but the operations before it have already run; the server sends one command per run of operations.
+- `$add` of a Decimal128 and `$set` of `a.0` over an array behave as the aggregation engine does today (finding-06bb7491).
+
 ---
 
 ## Aggregation Stages

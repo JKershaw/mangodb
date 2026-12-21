@@ -12,12 +12,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import {
-  createTestClient,
-  getTestModeName,
-  isMongoDBMode,
-  type TestClient,
-} from '../../test-harness.ts';
+import { createTestClient, getTestModeName, type TestClient } from '../../test-harness.ts';
 
 describe(`Cross-Category Composition (${getTestModeName()})`, () => {
   let client: TestClient;
@@ -186,8 +181,8 @@ describe(`Cross-Category Composition (${getTestModeName()})`, () => {
       assert.strictEqual(items[3].marked, undefined); // d: qty=3 <= 5
     });
 
-    it('should support pipeline update with $cond', { skip: !isMongoDBMode() }, async () => {
-      // Pipeline updates (aggregation pipeline as update) are MongoDB-only
+    it('should support pipeline update with $cond', async () => {
+      // A pipeline update (an aggregation pipeline as the update) runs in both modes (MAN-73)
       const collection = client.db(dbName).collection('pipeline_update');
       await collection.insertMany([
         { _id: 1, qty: 10 },
@@ -195,15 +190,17 @@ describe(`Cross-Category Composition (${getTestModeName()})`, () => {
         { _id: 3, qty: 5 },
       ]);
 
-      // Pipeline updates use array syntax (MongoDB-only feature)
-      await collection.updateMany({}, [
+      // Pipeline updates use array syntax
+      const result = await collection.updateMany({}, [
         {
           $set: {
             status: { $cond: [{ $gt: ['$qty', 0] }, 'in-stock', 'out-of-stock'] },
           },
         },
-      ] as unknown as import('mongodb').Document);
+      ]);
 
+      assert.strictEqual(result.matchedCount, 3);
+      assert.strictEqual(result.modifiedCount, 3);
       const docs = await collection.find().sort({ _id: 1 }).toArray();
 
       assert.strictEqual(docs[0].status, 'in-stock');
