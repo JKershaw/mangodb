@@ -10,6 +10,7 @@ import * as typeConversion from './type-conversion.ts';
 import * as date from './date.ts';
 import * as object from './object.ts';
 import * as trigonometry from './trigonometry.ts';
+import * as accumulators from './accumulators.ts';
 
 /**
  * Registry of all expression operators.
@@ -148,6 +149,14 @@ export const operators = {
   $getField: object.evalGetField,
   $setField: object.evalSetField,
   $mergeObjects: object.evalMergeObjects,
+
+  // Accumulators as expressions (the $group engine, fed the operand values)
+  $sum: accumulators.evalSum,
+  $avg: accumulators.evalAvg,
+  $min: accumulators.evalMin,
+  $max: accumulators.evalMax,
+  $stdDevPop: accumulators.evalStdDevPop,
+  $stdDevSamp: accumulators.evalStdDevSamp,
 
   // Trigonometry
   $sin: trigonometry.evalSin,

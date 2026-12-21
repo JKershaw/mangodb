@@ -525,6 +525,8 @@ await collection.aggregate([
 { $stdDevSamp: '$values' }
 ```
 
+`$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp` are also expression operators (`{ $project: { total: { $sum: '$prices' } } }`), and the accumulators of `$setWindowFields` are the same ones as in `$group`.
+
 ---
 
 ## Index Options

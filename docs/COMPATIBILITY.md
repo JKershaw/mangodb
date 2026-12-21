@@ -232,6 +232,7 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 | Type | 10 | `$type`, `$toBool`, `$toDate`, `$toDouble`, `$toInt`, `$convert`, etc. |
 | Boolean | 3 | `$and`, `$or`, `$not` |
 | Object | 3 | `$getField`, `$setField`, `$mergeObjects` |
+| Accumulator | 6 | `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop`, `$stdDevSamp` as expressions (`$project`, `$addFields`, `$expr`...): one operand that is an array aggregates its elements, otherwise the operands are aggregated. The same engine as `$group` and `$setWindowFields` |
 | Trigonometry | 15 | See below |
 
 ### Trigonometry Operators
