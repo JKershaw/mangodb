@@ -14,6 +14,7 @@ import {
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
 import { compare, isObjectIdLike, typeRank } from './bson-types.ts';
+import { documentKeys } from './index-keys.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import type { RangeBounds } from './query-analyzer.ts';
@@ -34,6 +35,12 @@ export interface GeoIndexInfo {
 interface IndexEntry {
   key: unknown[];
   docId: string;
+}
+
+/** One key of a document in an index: a string to compare by, and the key as the server prints it. */
+interface IndexKey {
+  keyStr: string;
+  keyValue: Record<string, unknown>;
 }
 
 /**
@@ -1063,6 +1070,58 @@ export class IndexManager {
   }
 
   /**
+   * The keys a document has in an index, for uniqueness: sorted in index order,
+   * without repeats, and none when a sparse or partial index skips the document.
+   *
+   * Each element of an array along a key path is a key of its own, as on the
+   * server (MAN-50, see `index-keys.ts`). The one exceptions are the `_id` index
+   * and any index with a hashed, geo, text or wildcard field, which keep one key:
+   * `_id` cannot be an array, and the others have their own key rules.
+   * `extractKeyValue`, which the planner uses, is not changed.
+   * @throws MongoServerError (171) when two fields hold arrays that cannot share a key
+   */
+  indexKeysFor<T extends Document>(doc: T, idx: IndexInfo): IndexKey[] {
+    const fields = Object.keys(idx.key);
+    if (
+      idx.partialFilterExpression &&
+      !this.matchesPartialFilter(doc, idx.partialFilterExpression)
+    ) {
+      return [];
+    }
+    const regular =
+      idx.name !== '_id_' && Object.values(idx.key).every((dir) => dir === 1 || dir === -1);
+    if (!regular) {
+      if (idx.sparse === true && !this.shouldIncludeInSparseIndex(doc, fields)) return [];
+      const keyValue = this.extractKeyValue(doc, idx.key);
+      return [{ keyStr: valueKey(keyValue), keyValue }];
+    }
+
+    const tuples = documentKeys(doc, fields).filter(
+      // A sparse index leaves out a key whose every field is absent.
+      (key) => !(idx.sparse === true && key.missing.every(Boolean))
+    );
+    const keyed = new Map<string, { key: IndexKey; values: unknown[] }>();
+    for (const { values } of tuples) {
+      // `undefined` (the key of an empty array) is not `null`: tag it for the string.
+      const keyStr = valueKey(values.map((v) => (v === undefined ? { $undefined: true } : v)));
+      if (keyed.has(keyStr)) continue;
+      const keyValue: Record<string, unknown> = {};
+      fields.forEach((field, i) => setOwn(keyValue, field, values[i]));
+      keyed.set(keyStr, { key: { keyStr, keyValue }, values });
+    }
+    const directions = fields.map((field) => (idx.key[field] === -1 ? -1 : 1));
+    return [...keyed.values()]
+      .sort((a, b) => {
+        for (let i = 0; i < fields.length; i++) {
+          const order = compare(a.values[i] ?? null, b.values[i] ?? null) * directions[i];
+          if (order !== 0) return order;
+        }
+        return 0;
+      })
+      .map((entry) => entry.key);
+  }
+
+  /**
    * Like {@link checkUniqueConstraints}, but reports which documents fail:
    * each document is checked against the existing ones and the documents
    * before it that passed (as a bulk insert would apply them).
@@ -1084,24 +1143,6 @@ export class IndexManager {
     // The _id index is always unique.
     const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
 
-    /** The index key of a document, or null if the index skips it. */
-    const keyFor = (
-      doc: T,
-      idx: IndexInfo
-    ): { keyStr: string; keyValue: Record<string, unknown> } | null => {
-      if (idx.sparse === true && !this.shouldIncludeInSparseIndex(doc, Object.keys(idx.key))) {
-        return null;
-      }
-      if (
-        idx.partialFilterExpression &&
-        !this.matchesPartialFilter(doc, idx.partialFilterExpression)
-      ) {
-        return null;
-      }
-      const keyValue = this.extractKeyValue(doc, idx.key);
-      return { keyStr: valueKey(keyValue), keyValue };
-    };
-
     const existingValues = new Map<string, Set<string>>();
     if (docs.length > 0) {
       for (const idx of uniqueIndexes) {
@@ -1114,8 +1155,16 @@ export class IndexManager {
               continue;
             }
           }
-          const key = keyFor(doc, idx);
-          if (key) keys.add(key.keyStr);
+          let docKeys: IndexKey[];
+          try {
+            docKeys = this.indexKeysFor(doc, idx);
+          } catch (error) {
+            // A document already stored with parallel arrays (an older data file)
+            // has no keys to clash with; it is not the write's failure.
+            if (error instanceof MongoServerError && error.code === 171) continue;
+            throw error;
+          }
+          for (const key of docKeys) keys.add(key.keyStr);
         }
         existingValues.set(idx.name, keys);
       }
@@ -1134,10 +1183,20 @@ export class IndexManager {
       }
       const added: Array<[Set<string>, string]> = [];
       for (const idx of uniqueIndexes) {
-        const key = keyFor(doc, idx);
-        if (!key) continue;
+        let docKeys: IndexKey[];
+        try {
+          docKeys = this.indexKeysFor(doc, idx);
+        } catch (error) {
+          if (!(error instanceof MongoServerError)) throw error;
+          errors.push({ index: i, error });
+          for (const [set, keyStr] of added) set.delete(keyStr);
+          if (stopAtFirst) break docLoop;
+          continue docLoop;
+        }
         const keys = existingValues.get(idx.name)!;
-        if (keys.has(key.keyStr)) {
+        // The first key (in index order) another document holds is the one reported.
+        const clash = docKeys.find((key) => keys.has(key.keyStr));
+        if (clash) {
           errors.push({
             index: i,
             error: new DuplicateKeyError(
@@ -1145,7 +1204,7 @@ export class IndexManager {
               this.collectionName,
               idx.name,
               idx.key,
-              key.keyValue
+              clash.keyValue
             ),
           });
           // This document is not written: take back the keys it added.
@@ -1153,8 +1212,10 @@ export class IndexManager {
           if (stopAtFirst) break docLoop;
           continue docLoop;
         }
-        keys.add(key.keyStr);
-        added.push([keys, key.keyStr]);
+        for (const key of docKeys) {
+          keys.add(key.keyStr);
+          added.push([keys, key.keyStr]);
+        }
       }
     }
     return errors;
@@ -1185,32 +1246,33 @@ export class IndexManager {
     }
     if (!index.unique) return;
     const seen = new Set<string>();
-    const indexFields = Object.keys(index.key);
     for (const doc of docs) {
-      if (index.sparse && !this.shouldIncludeInSparseIndex(doc, indexFields)) continue;
-      if (
-        index.partialFilterExpression &&
-        !this.matchesPartialFilter(doc, index.partialFilterExpression)
-      ) {
-        continue;
+      let docKeys: IndexKey[];
+      try {
+        docKeys = this.indexKeysFor(doc, index);
+      } catch (error) {
+        if (!(error instanceof MongoServerError)) throw error;
+        // As for hashed fields: the scan that feeds the build stopped on it.
+        const message = `${this.buildFailedPrefix()}collection scan stopped. totalRecords: 0; durationMillis: 0ms; phase: collection scan; collectionScanPosition: (None); readSource: kNoTimestamp :: caused by :: ${error.message}`;
+        throw new MongoServerError(message, error.code as number);
       }
-      const keyValue = this.extractKeyValue(doc, index.key);
-      const keyStr = valueKey(keyValue);
-      if (seen.has(keyStr)) {
-        const error = new DuplicateKeyError(
-          this.dbName,
-          this.collectionName,
-          index.name,
-          index.key,
-          keyValue
-        );
-        const message = this.buildFailedPrefix() + error.message;
-        error.message = message;
-        error.errmsg = message;
-        error.errorResponse = { ...error.errorResponse, errmsg: message };
-        throw error;
+      for (const key of docKeys) {
+        if (seen.has(key.keyStr)) {
+          const error = new DuplicateKeyError(
+            this.dbName,
+            this.collectionName,
+            index.name,
+            index.key,
+            key.keyValue
+          );
+          const message = this.buildFailedPrefix() + error.message;
+          error.message = message;
+          error.errmsg = message;
+          error.errorResponse = { ...error.errorResponse, errmsg: message };
+          throw error;
+        }
+        seen.add(key.keyStr);
       }
-      seen.add(keyStr);
     }
   }
 
