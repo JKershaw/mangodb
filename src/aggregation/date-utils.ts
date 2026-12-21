@@ -92,45 +92,72 @@ export function addDateStep(date: Date, step: number, unit: TimeUnit): Date {
   return result;
 }
 
-/**
- * Calculate the difference between two dates in the given unit.
- *
- * @param startDate - The start date
- * @param endDate - The end date
- * @param unit - The time unit
- * @returns The difference in the specified unit
- */
-export function dateDiff(startDate: Date, endDate: Date, unit: TimeUnit): number {
-  const diffMs = endDate.getTime() - startDate.getTime();
+const MS_PER_SECOND = 1000;
+const MS_PER_MINUTE = 60 * MS_PER_SECOND;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
 
+/** 1970-01-01 was a Thursday; days are counted from Sunday = 0. */
+const EPOCH_DAY_OF_WEEK = 4;
+
+const DAYS_OF_WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * The day of the week (Sunday = 0) a `startOfWeek` option names, or undefined. The server accepts
+ * the full name or its three-letter form in any case ('Monday', 'mon', 'MON'), and nothing else
+ * ('tues', 'thur' and '' are refused).
+ */
+export function parseDayOfWeek(name: string): number | undefined {
+  const lower = name.toLowerCase();
+  const index = DAYS_OF_WEEK.findIndex((day) => day === lower || day.slice(0, 3) === lower);
+  return index === -1 ? undefined : index;
+}
+
+/**
+ * Which period of `unit` the date falls in, counted on one line (the periods are consecutive
+ * integers), so two dates differ by the number of unit boundaries between them. This is the one
+ * boundary rule behind $dateDiff: a unit starts at the start of the unit (UTC midnight, the top
+ * of the hour, the first day of the month, the start of the week), never `elapsed / length`.
+ * Floors, never truncates, so dates before 1970 count the same way.
+ *
+ * @param startOfWeek - First day of a week for the `week` unit, Sunday = 0 (the default)
+ */
+function periodOf(date: Date, unit: TimeUnit, startOfWeek: number): number {
+  const ms = date.getTime();
   switch (unit) {
     case 'year':
-      return endDate.getUTCFullYear() - startDate.getUTCFullYear();
-    case 'quarter': {
-      const startQ = startDate.getUTCFullYear() * 4 + Math.floor(startDate.getUTCMonth() / 3);
-      const endQ = endDate.getUTCFullYear() * 4 + Math.floor(endDate.getUTCMonth() / 3);
-      return endQ - startQ;
-    }
+      return date.getUTCFullYear();
+    case 'quarter':
+      return date.getUTCFullYear() * 4 + Math.floor(date.getUTCMonth() / 3);
     case 'month':
-      return (
-        (endDate.getUTCFullYear() - startDate.getUTCFullYear()) * 12 +
-        (endDate.getUTCMonth() - startDate.getUTCMonth())
-      );
+      return date.getUTCFullYear() * 12 + date.getUTCMonth();
     case 'week':
-      return Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000));
+      // Shift the day count so a week starts on a multiple of 7.
+      return Math.floor((Math.floor(ms / MS_PER_DAY) + EPOCH_DAY_OF_WEEK - startOfWeek) / 7);
     case 'day':
-      return Math.floor(diffMs / (24 * 60 * 60 * 1000));
+      return Math.floor(ms / MS_PER_DAY);
     case 'hour':
-      return Math.floor(diffMs / (60 * 60 * 1000));
+      return Math.floor(ms / MS_PER_HOUR);
     case 'minute':
-      return Math.floor(diffMs / (60 * 1000));
+      return Math.floor(ms / MS_PER_MINUTE);
     case 'second':
-      return Math.floor(diffMs / 1000);
+      return Math.floor(ms / MS_PER_SECOND);
     case 'millisecond':
-      return diffMs;
+      return ms;
     default:
       throw unknownTimeUnit(unit);
   }
+}
+
+/**
+ * The number of `unit` boundaries crossed going from `startDate` to `endDate` (negative when the
+ * end is earlier), as `$dateDiff` counts them: 2024-01-01T23:00Z to 2024-01-02T01:00Z is 1 day
+ * and 2 hours, 2024-01-31T23:59:59Z to 2024-02-01T00:00:00Z is 1 month.
+ *
+ * @param startOfWeek - First day of a week for `week`, Sunday = 0 (the default)
+ */
+export function dateDiff(startDate: Date, endDate: Date, unit: TimeUnit, startOfWeek = 0): number {
+  return periodOf(endDate, unit, startOfWeek) - periodOf(startDate, unit, startOfWeek);
 }
 
 /**
