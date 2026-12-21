@@ -471,6 +471,11 @@ describe(`One accumulator engine (${getTestModeName()})`, () => {
     await col('num').insertMany(NUM_DOCS);
     await col('range').insertMany(RANGE_DOCS);
     await col('proj').insertOne(PROJECT_DOC);
+    await col('arrays').insertMany([
+      { _id: 1, m: [3, 1] },
+      { _id: 2, m: [2] },
+      { _id: 3, m: [] },
+    ]);
   });
 
   after(async () => {
@@ -590,6 +595,47 @@ describe(`One accumulator engine (${getTestModeName()})`, () => {
       }
     });
   }
+
+  describe('arrays are compared whole by $min and $max, not by a sort key', () => {
+    // $sort uses an array's smallest (or largest) element; the accumulators compare [3, 1] with
+    // [2] element by element, so [3, 1] is the larger and [] the smallest (probed on mongod).
+    it('$group', async () => {
+      const [row] = (await col('arrays')
+        .aggregate([
+          { $sort: { _id: 1 } },
+          { $group: { _id: null, lo: { $min: '$m' }, hi: { $max: '$m' } } },
+        ])
+        .toArray()) as Doc[];
+      assert.deepStrictEqual(row, { _id: null, lo: [], hi: [3, 1] });
+    });
+
+    it('a sliding window', async () => {
+      assert.deepStrictEqual(
+        await windowRows('arrays', '$m', { _id: 1 }, '$min', { documents: [-1, 0] }),
+        [[3, 1], [2], []]
+      );
+      assert.deepStrictEqual(
+        await windowRows('arrays', '$m', { _id: 1 }, '$max', { documents: [-1, 0] }),
+        [[3, 1], [3, 1], [2]]
+      );
+    });
+
+    it('$project', async () => {
+      const [row] = (await col('proj')
+        .aggregate([
+          {
+            $project: {
+              _id: 0,
+              lo: { $min: [[3, 1], [2]] },
+              hi: { $max: [[3, 1], [2]] },
+              hiWithEmpty: { $max: [[3, 1], [2], []] },
+            },
+          },
+        ])
+        .toArray()) as Doc[];
+      assert.deepStrictEqual(row, { lo: [2], hi: [3, 1], hiWithEmpty: [3, 1] });
+    });
+  });
 
   describe('empty frames', () => {
     it('documents: [1, 1] at the last document is an empty frame', async () => {
