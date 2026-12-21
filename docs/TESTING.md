@@ -267,24 +267,35 @@ Test against both MangoDB and real MongoDB to ensure compatibility:
 
 ```typescript
 // test-harness.ts
+import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import { MangoClient } from '@jkershaw/mangodb';
 
 export type TestClient = MongoClient | MangoClient;
 
+// Every database this harness makes starts with this prefix, and it only ever drops
+// databases it made. Never drop a fixed name like `test` (the shell's default database)
+// on a server you did not create for the run.
+const PREFIX = '_mtest_';
+
 export async function createTestClient(): Promise<{
   client: TestClient;
+  dbName: string;
   cleanup: () => Promise<void>;
 }> {
+  // Short enough for Atlas's 38-byte database name limit
+  const dbName = `${PREFIX}${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+
   if (process.env.MONGODB_URI) {
     // Test against real MongoDB
     const client = new MongoClient(process.env.MONGODB_URI);
     await client.connect();
     return {
       client,
+      dbName,
       cleanup: async () => {
-        // Clean up test database
-        await client.db('test').dropDatabase();
+        // Drop only the database this run generated
+        if (dbName.startsWith(PREFIX)) await client.db(dbName).dropDatabase();
         await client.close();
       }
     };
@@ -296,6 +307,7 @@ export async function createTestClient(): Promise<{
   await client.connect();
   return {
     client,
+    dbName,
     cleanup: async () => {
       await client.close();
       fs.rmSync(dataDir, { recursive: true, force: true });
@@ -308,6 +320,8 @@ export function getTestModeName(): string {
 }
 ```
 
+This is a short version of the project's own harness, [`test/test-harness.ts`](../test/test-harness.ts), and its cleanup script [`test/cleanup-atlas.js`](../test/cleanup-atlas.js), which drops leftover `_mtest_` databases.
+
 ```typescript
 // users.test.ts
 import { createTestClient, getTestModeName } from './test-harness';
@@ -318,8 +332,9 @@ describe(`Users (${getTestModeName()})`, () => {
   let db;
 
   before(async () => {
-    ({ client, cleanup } = await createTestClient());
-    db = client.db('test');
+    let dbName;
+    ({ client, dbName, cleanup } = await createTestClient());
+    db = client.db(dbName); // the generated, prefixed name
   });
 
   after(async () => {
