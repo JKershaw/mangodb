@@ -95,6 +95,12 @@ export interface FindOptions {
   limit?: number;
 }
 
+export interface CountDocumentsOptions {
+  skip?: number;
+  limit?: number;
+  hint?: string | Record<string, unknown>;
+}
+
 export interface CollationOptions {
   locale: string;
   strength?: 1 | 2 | 3 | 4 | 5;
@@ -215,7 +221,7 @@ export interface TestCollection<T extends Document = Document> {
     replacement: T,
     options?: { upsert?: boolean }
   ): Promise<UpdateResult>;
-  countDocuments(filter?: Partial<T>): Promise<number>;
+  countDocuments(filter?: Partial<T>, options?: CountDocumentsOptions): Promise<number>;
   createIndex(
     keySpec: Record<string, 1 | -1 | 'text' | '2d' | '2dsphere' | 'hashed'>,
     options?: CreateIndexOptions
