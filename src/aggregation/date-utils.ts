@@ -160,6 +160,41 @@ export function dateDiff(startDate: Date, endDate: Date, unit: TimeUnit, startOf
   return periodOf(endDate, unit, startOfWeek) - periodOf(startDate, unit, startOfWeek);
 }
 
+/** Midnight UTC of 1 January of `year` (`Date.UTC` would read 0-99 as 1900-1999). */
+function startOfYearMs(year: number): number {
+  const d = new Date(0);
+  d.setUTCFullYear(year, 0, 1);
+  return d.getTime();
+}
+
+/**
+ * The server's `$week`: weeks start on Sunday and the days before the first Sunday of the year
+ * are week 0, so the number is 0-53 (2023-01-01 is a Sunday and is week 1; 2024-01-01 is a
+ * Monday, week 0 until 2024-01-07). The weekday of 1 January decides the first week boundary:
+ * from the first Sunday, a new week every 7 days.
+ */
+export function weekOfYear(date: Date): number {
+  const year = date.getUTCFullYear();
+  const startOfYear = startOfYearMs(year);
+  const dayOfYear = Math.floor((date.getTime() - startOfYear) / MS_PER_DAY); // 0-based
+  const firstDayOfWeek = new Date(startOfYear).getUTCDay();
+  // The first Sunday is day (7 - firstDayOfWeek) % 7; week n starts 7 * (n - 1) days after it.
+  return Math.floor((dayOfYear + (firstDayOfWeek === 0 ? 7 : firstDayOfWeek)) / 7);
+}
+
+/**
+ * The server's `$isoWeek` (1-53): weeks start on Monday and week 1 holds the year's first
+ * Thursday, so a week belongs to the year of its Thursday. 1 January can be week 52 or 53 of the
+ * previous year (2021-01-01 is 53) and 29-31 December can be week 1 (2008-12-29).
+ */
+export function isoWeekOfYear(date: Date): number {
+  const dayStart = Math.floor(date.getTime() / MS_PER_DAY) * MS_PER_DAY;
+  const isoDay = new Date(dayStart).getUTCDay() || 7; // Monday = 1
+  const thursday = dayStart + (4 - isoDay) * MS_PER_DAY;
+  const year = new Date(thursday).getUTCFullYear();
+  return Math.floor((thursday - startOfYearMs(year)) / MS_PER_DAY / 7) + 1;
+}
+
 /**
  * Check if a string is a valid time unit. Units are case-sensitive, as on the
  * server ('Day' is rejected).

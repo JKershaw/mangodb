@@ -6,7 +6,14 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
-import { dateDiff, isValidTimeUnit, parseDayOfWeek, type TimeUnit } from '../date-utils.ts';
+import {
+  dateDiff,
+  isoWeekOfYear,
+  isValidTimeUnit,
+  parseDayOfWeek,
+  weekOfYear,
+  type TimeUnit,
+} from '../date-utils.ts';
 import { renderValue } from './string.ts';
 
 /**
@@ -272,11 +279,7 @@ export function evalWeek(
   const value = extractDateValue(args, doc, vars, '$week', evaluate);
   if (value === null) return null;
 
-  const startOfYear = new Date(Date.UTC(value.getUTCFullYear(), 0, 1));
-  const startDayOfWeek = startOfYear.getUTCDay();
-  const dayOfYear =
-    Math.floor((value.getTime() - startOfYear.getTime()) / (24 * 60 * 60 * 1000)) + 1;
-  return Math.floor((dayOfYear - 1 + startDayOfWeek) / 7);
+  return weekOfYear(value);
 }
 
 /**
@@ -291,18 +294,7 @@ export function evalIsoWeek(
   const value = extractDateValue(args, doc, vars, '$isoWeek', evaluate);
   if (value === null) return null;
 
-  const jan4 = new Date(Date.UTC(value.getUTCFullYear(), 0, 4));
-  const jan4DayOfWeek = jan4.getUTCDay() || 7;
-  const startOfISOWeek1 = new Date(jan4.getTime() - (jan4DayOfWeek - 1) * 24 * 60 * 60 * 1000);
-  const daysSinceISOWeek1 = Math.floor(
-    (value.getTime() - startOfISOWeek1.getTime()) / (24 * 60 * 60 * 1000)
-  );
-  let isoWeek = Math.floor(daysSinceISOWeek1 / 7) + 1;
-
-  if (isoWeek < 1) isoWeek = 52;
-  if (isoWeek > 53) isoWeek = 1;
-
-  return isoWeek;
+  return isoWeekOfYear(value);
 }
 
 /**
