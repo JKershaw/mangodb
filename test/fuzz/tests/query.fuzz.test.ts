@@ -5,7 +5,8 @@
  * - Without MONGODB_URI: Tests run against MangoDB
  * - With MONGODB_URI: Tests run against MongoDB
  *
- * Additionally, dual-target comparison tests run when MONGODB_URI is set
+ * Additionally, dual-target comparison tests run when MONGODB_URI is set; without it they are
+ * skipped, and under CI=true they fail (see dualTargetPolicy in ../config.ts).
  * to find behavioral differences between MangoDB and MongoDB.
  */
 
@@ -183,7 +184,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
   });
 
   // ============================================================================
-  // Dual-target comparison tests (only run when MONGODB_URI is set)
+  // Dual-target comparison tests (run with MONGODB_URI; skipped without it, fail under CI=true)
   // These compare MangoDB and MongoDB behavior to find differences
   // ============================================================================
 

@@ -5,7 +5,8 @@
  * - Without MONGODB_URI: Tests run against MangoDB
  * - With MONGODB_URI: Tests run against MongoDB
  *
- * Additionally, dual-target comparison tests run when MONGODB_URI is set.
+ * Additionally, dual-target comparison tests run when MONGODB_URI is set; without it they are
+ * skipped, and under CI=true they fail (see dualTargetPolicy in ../config.ts).
  */
 
 import { describe, it } from 'node:test';
