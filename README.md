@@ -92,7 +92,7 @@ See [COMPATIBILITY.md](./docs/COMPATIBILITY.md) for details.
 **Not recommended for:**
 - Production deployments
 - Large datasets
-- Multi-process access
+- More than one process on one data directory (a second process loses updates silently)
 - Applications requiring transactions
 
 ## Running Tests

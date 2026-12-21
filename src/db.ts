@@ -2,7 +2,8 @@ import { MangoCollection } from './collection.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
 import { rm, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { databaseDir, nameFor } from './storage-paths.ts';
+import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
+import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { matchesFilter } from './query-matcher.ts';
 import { countJsonArray } from './stream-json.ts';
 import type {
@@ -111,7 +112,23 @@ export class MangoDb {
    * ```
    */
   async dropDatabase(): Promise<void> {
-    await rm(this.dir, { recursive: true, force: true });
+    // Queue behind every write in flight to a collection of this database:
+    // the data files on disk, and any file a write is already waiting on
+    // (sorted, so two callers cannot deadlock). A collection first created
+    // during the drop is a write ordered after it and recreates the folder,
+    // as on the server. GridFS byte folders are removed by the same `rm` but
+    // are not locked here.
+    const keys = new Set(activeFileLockKeysUnder(this.dir));
+    try {
+      for (const name of await this.collectionNames()) {
+        keys.add(fileLockKey(fileFor(this.dir, name, 'data')));
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    await withLocks([...keys], async () => {
+      await rm(this.dir, { recursive: true, force: true });
+    });
     this.collections.clear();
   }
 
@@ -144,14 +161,7 @@ export class MangoDb {
     return new ListCollectionsCursor(
       async () => {
         try {
-          // Only regular files a collection could have written: not a GridFS
-          // bucket folder called `x.json`, `.DS_Store`, or a temp file.
-          const entries = await readdir(this.dir, { withFileTypes: true });
-          const collectionNames: string[] = [];
-          for (const entry of entries) {
-            const parsed = entry.isFile() ? nameFor(entry.name) : null;
-            if (parsed?.kind === 'data') collectionNames.push(parsed.name);
-          }
+          const collectionNames = await this.collectionNames();
 
           return collectionNames.map((name) => ({
             name,
@@ -169,6 +179,21 @@ export class MangoDb {
       filter,
       options
     );
+  }
+
+  /**
+   * Names of the collections that have a data file, as `nameFor` reads them:
+   * only regular files a collection could have written, not a GridFS bucket
+   * folder called `x.json`, `.DS_Store`, or a temp file. Throws ENOENT when
+   * the database folder does not exist.
+   */
+  private async collectionNames(): Promise<string[]> {
+    const names: string[] = [];
+    for (const entry of await readdir(this.dir, { withFileTypes: true })) {
+      const parsed = entry.isFile() ? nameFor(entry.name) : null;
+      if (parsed?.kind === 'data') names.push(parsed.name);
+    }
+    return names;
   }
 
   /**

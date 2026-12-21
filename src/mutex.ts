@@ -1,5 +1,8 @@
 /**
  * Simple in-process mutex for serializing async operations.
+ *
+ * Not used directly for storage: collections and GridFS take their locks
+ * through `src/lock-registry.ts`, which owns one `Mutex` per file.
  */
 export class Mutex {
   private queue = Promise.resolve();

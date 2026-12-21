@@ -67,7 +67,8 @@ import {
 } from './update-operators.ts';
 
 import { IndexManager } from './index-manager.ts';
-import { Mutex } from './mutex.ts';
+import { withLocks, fileLockKey } from './lock-registry.ts';
+import type { MergeDecision } from './aggregation/types.ts';
 import { analyzeQuery, type IndexScanPlan } from './query-analyzer.ts';
 
 import {
@@ -245,7 +246,12 @@ export class MangoCollection<T extends Document = Document> {
   private readonly dbDir: string;
   private readonly dbName: string;
   private readonly name: string;
-  private readonly mutex = new Mutex();
+  /**
+   * Key of the one write lock for this data file (`src/lock-registry.ts`).
+   * Only the key is kept: the lock itself is looked up on every use, so every
+   * handle and client on this file shares it.
+   */
+  private readonly lockKey: string;
 
   /**
    * Create a new MangoCollection instance.
@@ -271,6 +277,7 @@ export class MangoCollection<T extends Document = Document> {
     this.dbName = dbName;
     this.name = collectionName;
     this.filePath = fileFor(dbDir, collectionName, 'data');
+    this.lockKey = fileLockKey(this.filePath);
     this.indexFilePath = fileFor(dbDir, collectionName, 'indexes');
     this.indexManager = new IndexManager(this.indexFilePath, dbName, collectionName);
   }
@@ -286,6 +293,15 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   // ==================== Private Helpers ====================
+
+  /** A copy of `doc` with an `_id`: its own, or a new ObjectId. */
+  private withGeneratedId(doc: T): T {
+    const copy = { ...doc };
+    if (!('_id' in copy)) {
+      (copy as Record<string, unknown>)._id = new ObjectId();
+    }
+    return copy;
+  }
 
   /** Whether the collection exists (has a data or index file). */
   private async exists(): Promise<boolean> {
@@ -777,7 +793,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async createIndex(keySpec: IndexKeySpec, options: CreateIndexOptions = {}): Promise<string> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       return this.indexManager.createIndex(keySpec, options, await this.readDocuments());
     });
   }
@@ -800,7 +816,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async dropIndex(indexNameOrSpec: string | IndexKeySpec): Promise<void> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       if (!(await this.exists())) {
         throw new NamespaceNotFoundError(`ns not found ${this.namespace}`);
       }
@@ -826,7 +842,7 @@ export class MangoCollection<T extends Document = Document> {
   async createIndexes(
     indexSpecs: Array<{ key: IndexKeySpec } & CreateIndexOptions>
   ): Promise<string[]> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const names: string[] = [];
       const documents = await this.readDocuments();
       for (const spec of indexSpecs) {
@@ -860,7 +876,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async dropIndexes(indexNames?: '*' | string[]): Promise<void> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const indexes = await this.indexManager.indexes();
 
       if (indexNames === '*' || indexNames === undefined) {
@@ -939,24 +955,27 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   private async performInsertOne(doc: T): Promise<InsertOneResult> {
-    return this.mutex.runExclusive(async () => {
-      const documents = await this.readDocuments();
+    return withLocks([this.lockKey], () => this.insertOneLocked(doc));
+  }
 
-      const docWithId = { ...doc };
-      if (!('_id' in docWithId)) {
-        (docWithId as Record<string, unknown>)._id = new ObjectId();
-      }
+  /**
+   * The body of `insertOne`. The caller holds this file's lock; `documents`,
+   * when given, is the collection as it read it under that hold.
+   */
+  private async insertOneLocked(doc: T, documents?: T[]): Promise<InsertOneResult> {
+    documents ??= await this.readDocuments();
 
-      await this.indexManager.checkUniqueConstraints([docWithId], documents);
+    const docWithId = this.withGeneratedId(doc);
 
-      documents.push(docWithId);
-      await this.writeDocuments(documents);
+    await this.indexManager.checkUniqueConstraints([docWithId], documents);
 
-      return {
-        acknowledged: true,
-        insertedId: (docWithId as unknown as { _id: ObjectId })._id,
-      };
-    });
+    documents.push(docWithId);
+    await this.writeDocuments(documents);
+
+    return {
+      acknowledged: true,
+      insertedId: (docWithId as unknown as { _id: ObjectId })._id,
+    };
   }
 
   /**
@@ -986,16 +1005,13 @@ export class MangoCollection<T extends Document = Document> {
    */
   async insertMany(docs: T[], options: { ordered?: boolean } = {}): Promise<InsertManyResult> {
     const ordered = options.ordered !== false;
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       const insertedIds: Record<number, ObjectId> = {};
       const docsWithIds: T[] = [];
 
       for (let i = 0; i < docs.length; i++) {
-        const docWithId = { ...docs[i] };
-        if (!('_id' in docWithId)) {
-          (docWithId as Record<string, unknown>)._id = new ObjectId();
-        }
+        const docWithId = this.withGeneratedId(docs[i]);
         docsWithIds.push(docWithId);
       }
 
@@ -1409,7 +1425,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async deleteOne(filter: Filter<T>): Promise<DeleteResult> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       let deletedCount = 0;
 
@@ -1454,7 +1470,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async deleteMany(filter: Filter<T>): Promise<DeleteResult> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       const remaining: T[] = [];
       const deletedDocs: T[] = [];
@@ -1606,7 +1622,7 @@ export class MangoCollection<T extends Document = Document> {
     // Errors in the update document itself are raised even if nothing matches.
     validateUpdateDocument(update, options.arrayFilters);
 
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       let matchedCount = 0;
       let modifiedCount = 0;
@@ -1829,93 +1845,157 @@ export class MangoCollection<T extends Document = Document> {
     replacement: T,
     options: { upsert?: boolean }
   ): Promise<UpdateResult> {
-    return this.mutex.runExclusive(async () => {
-      const documents = await this.readDocuments();
-      const matches = documents.filter((doc) => matchesFilter(doc, filter));
+    return withLocks([this.lockKey], () => this.replaceLocked(filter, replacement, options));
+  }
 
-      if (matches.length === 0) {
-        if (options.upsert) {
-          const newDoc = { ...replacement } as T;
-          if (!('_id' in newDoc)) {
-            (newDoc as Record<string, unknown>)._id = new ObjectId();
-          }
-          try {
-            await this.indexManager.checkUniqueConstraints([newDoc], documents);
-          } catch (error) {
-            throw planExecutorError(error, 'update');
-          }
-          documents.push(newDoc);
-          await this.writeDocuments(documents);
+  /**
+   * The body of `replaceOne`. The caller holds this file's lock; `documents`,
+   * when given, is the collection as it read it under that hold.
+   */
+  private async replaceLocked(
+    filter: Filter<T>,
+    replacement: T,
+    options: { upsert?: boolean },
+    documents?: T[]
+  ): Promise<UpdateResult> {
+    documents ??= await this.readDocuments();
+    const matches = documents.filter((doc) => matchesFilter(doc, filter));
 
-          return {
-            acknowledged: true,
-            matchedCount: 0,
-            modifiedCount: 0,
-            upsertedCount: 1,
-            upsertedId: (newDoc as unknown as { _id: ObjectId })._id,
-          };
+    if (matches.length === 0) {
+      if (options.upsert) {
+        const newDoc = { ...replacement } as T;
+        if (!('_id' in newDoc)) {
+          (newDoc as Record<string, unknown>)._id = new ObjectId();
         }
+        try {
+          await this.indexManager.checkUniqueConstraints([newDoc], documents);
+        } catch (error) {
+          throw planExecutorError(error, 'update');
+        }
+        documents.push(newDoc);
+        await this.writeDocuments(documents);
+
         return {
           acknowledged: true,
           matchedCount: 0,
           modifiedCount: 0,
-          upsertedCount: 0,
-          upsertedId: null,
+          upsertedCount: 1,
+          upsertedId: (newDoc as unknown as { _id: ObjectId })._id,
         };
       }
-
-      const docToReplace = matches[0];
-      const originalId = (docToReplace as { _id?: unknown })._id;
-      try {
-        checkReplacementFields(replacement);
-        assertIdUnchangedByReplacement(originalId, replacement);
-      } catch (error) {
-        throw planExecutorError(error, 'update');
-      }
-      const newDoc = { ...replacement } as T;
-      if (originalId !== undefined) {
-        (newDoc as Record<string, unknown>)._id = originalId;
-      }
-
-      // Convert _id to string for unique constraint check
-      // Use explicit undefined check to handle falsy _id values like 0 or ""
-      const getIdString = (id: unknown): string => {
-        if (id === undefined) return '';
-        if (typeof (id as ObjectId).toHexString === 'function') {
-          return (id as ObjectId).toHexString();
-        }
-        return String(id);
-      };
-      const idString = getIdString(originalId);
-
-      try {
-        await this.indexManager.checkUniqueConstraints(
-          [newDoc],
-          documents,
-          originalId !== undefined ? new Set([idString]) : new Set()
-        );
-      } catch (error) {
-        throw planExecutorError(error, 'update');
-      }
-
-      const idx = documents.findIndex((doc) => {
-        const id = (doc as { _id?: unknown })._id;
-        return idsEqual(id, originalId);
-      });
-
-      if (idx !== -1) {
-        documents[idx] = newDoc;
-      }
-
-      await this.writeDocuments(documents);
-
       return {
         acknowledged: true,
-        matchedCount: 1,
-        modifiedCount: 1,
+        matchedCount: 0,
+        modifiedCount: 0,
         upsertedCount: 0,
         upsertedId: null,
       };
+    }
+
+    const docToReplace = matches[0];
+    const originalId = (docToReplace as { _id?: unknown })._id;
+    try {
+      checkReplacementFields(replacement);
+      assertIdUnchangedByReplacement(originalId, replacement);
+    } catch (error) {
+      throw planExecutorError(error, 'update');
+    }
+    const newDoc = { ...replacement } as T;
+    if (originalId !== undefined) {
+      (newDoc as Record<string, unknown>)._id = originalId;
+    }
+
+    // Convert _id to string for unique constraint check
+    // Use explicit undefined check to handle falsy _id values like 0 or ""
+    const getIdString = (id: unknown): string => {
+      if (id === undefined) return '';
+      if (typeof (id as ObjectId).toHexString === 'function') {
+        return (id as ObjectId).toHexString();
+      }
+      return String(id);
+    };
+    const idString = getIdString(originalId);
+
+    try {
+      await this.indexManager.checkUniqueConstraints(
+        [newDoc],
+        documents,
+        originalId !== undefined ? new Set([idString]) : new Set()
+      );
+    } catch (error) {
+      throw planExecutorError(error, 'update');
+    }
+
+    const idx = documents.findIndex((doc) => {
+      const id = (doc as { _id?: unknown })._id;
+      return idsEqual(id, originalId);
+    });
+
+    if (idx !== -1) {
+      documents[idx] = newDoc;
+    }
+
+    await this.writeDocuments(documents);
+
+    return {
+      acknowledged: true,
+      matchedCount: 1,
+      modifiedCount: 1,
+      upsertedCount: 0,
+      upsertedId: null,
+    };
+  }
+
+  /**
+   * @internal The step `$merge` makes for one source document: under one hold
+   * of this file's lock, find the document matching `filter`, ask `decide`
+   * what to do with it, and apply that. A write that lands between the check
+   * and the write (an `$inc` from another handle) cannot be overwritten.
+   *
+   * `decide` runs while the lock is held, so it must work in memory only: it
+   * must not call any operation on this collection, or on another handle of
+   * this file (locks are not re-entrant, so it would wait for itself). It may
+   * throw (`whenMatched: 'fail'`, `whenNotMatched: 'fail'`); nothing is
+   * written then. The write itself is `replaceOne` / `insertOne`'s own code,
+   * so unique-index errors, `_id` handling and error shapes are theirs.
+   */
+  async _mergeOne(
+    filter: Filter<T>,
+    decide: (existing: T | null) => MergeDecision<T> | Promise<MergeDecision<T>>
+  ): Promise<void> {
+    return withLocks([this.lockKey], async () => {
+      const documents = await this.readDocuments();
+      const existing = documents.find((doc) => matchesFilter(doc, filter)) ?? null;
+      const decision = await decide(existing);
+      try {
+        if (decision.action === 'replace') {
+          await this.replaceLocked(filter, decision.doc, {}, documents);
+        } else if (decision.action === 'insert') {
+          await this.insertOneLocked(decision.doc, documents);
+        }
+      } catch (error) {
+        throw asWriteError(error);
+      }
+    });
+  }
+
+  /**
+   * @internal Make `docs` the whole collection in one step (`$out`). Under
+   * the lock, the documents get the checks `insertMany` makes on an empty
+   * collection (`_id` assigned, duplicate `_id`, unique indexes), then one
+   * `writeDocuments` writes a temp file and renames it over the data file. A
+   * reader sees the old collection or the new one, never an empty one, and a
+   * failed check leaves the old documents as they were. The index file is not
+   * touched, so indexes survive.
+   */
+  async _replaceAll(docs: T[]): Promise<void> {
+    return withLocks([this.lockKey], async () => {
+      const docsWithIds = docs.map((doc) => this.withGeneratedId(doc));
+      const errors = await this.indexManager.collectWriteErrors(docsWithIds, [], new Set(), true);
+      if (errors.length > 0) {
+        throw errors[0].error;
+      }
+      await this.writeDocuments(docsWithIds);
     });
   }
 
@@ -1955,7 +2035,7 @@ export class MangoCollection<T extends Document = Document> {
     filter: Filter<T>,
     options: FindOneAndDeleteOptions = {}
   ): Promise<T | null> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
 
       let matches = documents.filter((doc) => matchesFilter(doc, filter));
@@ -2035,7 +2115,7 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<T | null> {
     validateReplacement(replacement);
 
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       const returnAfter = options.returnDocument === 'after';
 
@@ -2168,7 +2248,7 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<T | null> {
     validateUpdateDocument(update);
 
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       const returnAfter = options.returnDocument === 'after';
 
@@ -2511,7 +2591,7 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   async drop(): Promise<boolean> {
-    return this.mutex.runExclusive(async () => {
+    return withLocks([this.lockKey], async () => {
       // Delete data file
       try {
         await unlink(this.filePath);
@@ -2624,16 +2704,19 @@ export class MangoCollection<T extends Document = Document> {
       throw new IllegalOperationError("Can't rename a collection to itself");
     }
 
-    return this.mutex.runExclusive(async () => {
+    const newFilePath = fileFor(this.dbDir, newName, 'data');
+    const newIndexPath = fileFor(this.dbDir, newName, 'indexes');
+
+    // Both names are held (in sorted order, see the lock registry): a write
+    // to the target must not land in the file `dropTarget` is deleting, and a
+    // write to the source must not land in the file being moved.
+    return withLocks([this.lockKey, fileLockKey(newFilePath)], async () => {
       // Check source exists
       try {
         await access(this.filePath);
       } catch {
         throw new NamespaceNotFoundError(`Source collection ${this.namespace} does not exist`);
       }
-
-      const newFilePath = fileFor(this.dbDir, newName, 'data');
-      const newIndexPath = fileFor(this.dbDir, newName, 'indexes');
 
       // Check if target exists
       let targetExists = false;
