@@ -17,13 +17,21 @@ export interface PartitionOptions {
   partitionBy?: unknown;
   /** Array form: ["field1", "field2"] */
   partitionByFields?: string[];
+  /**
+   * Array form only: a document without the field is a partition of its own, apart from one
+   * whose field is null (`$densify` on the server). By default missing and null share a key.
+   */
+  missingIsDistinct?: boolean;
 }
 
 /**
  * Generate a stable partition key from partition values.
  * Keys through `valueKey`, which keeps every BSON type apart.
  */
-function getPartitionKey(values: unknown[]): string {
+function getPartitionKey(values: unknown[], missingIsDistinct = false): string {
+  if (missingIsDistinct) {
+    return values.map((v) => (v === undefined ? 'missing' : `v${valueKey(v)}`)).join('|');
+  }
   return valueKey(values);
 }
 
@@ -64,7 +72,7 @@ export function partitionDocuments(
       partitionValues = [];
     }
 
-    const key = getPartitionKey(partitionValues);
+    const key = getPartitionKey(partitionValues, options.missingIsDistinct);
     if (!result.has(key)) {
       result.set(key, []);
     }
