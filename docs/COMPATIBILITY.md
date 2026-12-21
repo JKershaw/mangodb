@@ -279,7 +279,7 @@ Expression operators are used in aggregation pipelines. See [API.md](./API.md) f
 - `indexes`, `listIndexes`
 - `drop`, `rename`, `stats`
 
-Every update entry point (`updateOne`, `updateMany`, `findOneAndUpdate`, and `updateOne`/`updateMany` in `bulkWrite`) runs one shared core, so each applies `upsert`, `arrayFilters` and the positional `$` the same way. They accept `hint` in their types but do not yet check it (a hint naming no index is not rejected as the server does); the per-method list of honoured options is tracked in MAN-74.
+Every update entry point (`updateOne`, `updateMany`, `findOneAndUpdate`, and `updateOne`/`updateMany` in `bulkWrite`) runs one shared core, so each applies `upsert`, `arrayFilters` and the positional `$` the same way. The options each method honours are listed under [Options](#options).
 
 ### Not Supported
 
@@ -288,6 +288,83 @@ Every update entry point (`updateOne`, `updateMany`, `findOneAndUpdate`, and `up
 | `watch` | Poll with `find()` |
 | `initializeOrderedBulkOp` | Use `bulkWrite({ ordered: true })` |
 | `initializeUnorderedBulkOp` | Use `bulkWrite({ ordered: false })` |
+
+## Options
+
+Each method honours the options listed below and no others. An option a method does not honour is not ignored: it throws `UnsupportedOptionError` (a `MongoServerError` with code 72, `name` `'UnsupportedOptionError'`, and `method` and `option` fields). It throws before anything is read or written, including inside `bulkWrite`, where it is thrown as itself rather than reported as a write error. An option set to `undefined` counts as absent, as it does for the driver.
+
+The lists in the two tables are the code's own (`HONOURED_OPTIONS` and `NO_EFFECT_OPTIONS` in `src/options.ts`); `test/unit/compatibility-options.test.ts` fails when this page and the code disagree in either direction. To add an option to a method, add it to `HONOURED_OPTIONS` and to its row here.
+
+### Honoured options per method
+
+A bulk operation is listed as `bulkWrite.<operation>`; its `filter`, `update`, `replacement` and `document` are the operation itself, not options.
+
+| Method | Honoured options |
+|--------|------------------|
+| `insertOne` | none |
+| `insertMany` | `ordered` |
+| `find` | `projection`, `sort`, `skip`, `limit`, `hint` |
+| `findOne` | `projection`, `sort`, `skip`, `hint` |
+| `aggregate` | `hint` |
+| `countDocuments` | `skip`, `limit`, `hint` |
+| `estimatedDocumentCount` | none |
+| `distinct` | `hint` |
+| `deleteOne` | `hint` |
+| `deleteMany` | `hint` |
+| `updateOne` | `upsert`, `arrayFilters`, `hint` |
+| `updateMany` | `upsert`, `arrayFilters`, `hint` |
+| `replaceOne` | `upsert`, `hint` |
+| `findOneAndUpdate` | `upsert`, `arrayFilters`, `hint`, `sort`, `projection`, `returnDocument` |
+| `findOneAndReplace` | `upsert`, `hint`, `sort`, `projection`, `returnDocument` |
+| `findOneAndDelete` | `hint`, `sort`, `projection` |
+| `bulkWrite` | `ordered` |
+| `bulkWrite.insertOne` | none |
+| `bulkWrite.updateOne` | `upsert`, `arrayFilters`, `hint` |
+| `bulkWrite.updateMany` | `upsert`, `arrayFilters`, `hint` |
+| `bulkWrite.replaceOne` | `upsert`, `hint` |
+| `bulkWrite.deleteOne` | `hint` |
+| `bulkWrite.deleteMany` | `hint` |
+
+### Accepted, no effect
+
+Every method accepts these and does nothing with them, because none can change what a single-process file store returns. Keep them apart from the honoured options above: passing them does not make MangoDB behave as the option says.
+
+| Option | Note |
+|--------|------|
+| `writeConcern` | Every write is acknowledged once the file is renamed into place |
+| `readConcern` | Only `level` `local`, `available`, `majority` or `linearizable` (or no level); `snapshot` and the rest throw |
+| `readPreference` | One copy of the data |
+| `maxTimeMS` | No time limit is applied |
+| `timeoutMS` | No time limit is applied |
+| `comment` | Not recorded |
+| `batchSize` | A cursor reads as it is iterated |
+| `allowDiskUse` | Nothing spills to disk |
+| `noCursorTimeout` | A cursor has no timeout |
+| `w` | Write concern field |
+| `j` | Write concern field |
+| `wtimeout` | Write concern field |
+
+`session` is accepted only as `undefined`; MangoDB has no sessions or transactions, so a session object throws.
+
+### Accepted, no effect, one method only
+
+Accepted without effect by one method, because the server ignores them there too; every other method refuses them (or honours them, as `find` does `limit`):
+
+| Method | Option | Note |
+|--------|--------|------|
+| `findOne` | `limit` | `findOne` always returns one document; mongod ignores any `limit` (0, 5, -3 and NaN all return the first match), while `find` and `countDocuments` honour it |
+
+### Contract change: options that used to be ignored now throw
+
+Before MAN-74 (finding-86f19d93) these were accepted and silently dropped, so `find(f, { collation: { locale: 'en', strength: 2 } })` returned 1 row where MongoDB returns 2. They now throw `UnsupportedOptionError` on every method:
+
+- options that change a result: `collation`, `let`, `bypassDocumentValidation`, `min`, `max`, `returnKey`, `showRecordId`, `allowPartialResults`, `singleBatch`, `explain`, `includeResultMetadata` (it changes the shape `findOneAnd*` returns), `forceServerObjectId`, `sort` on `replaceOne`, `out` and `cursor` on `aggregate`;
+- cursor modes MangoDB does not have: `tailable`, `awaitData`, `oplogReplay`;
+- BSON (de)serialization options, which the stored value or the returned value would depend on: `ignoreUndefined`, `checkKeys`, `serializeFunctions`, `raw`, `promoteLongs`, `promoteBuffers`, `promoteValues`, `useBigInt64`, `bsonRegExp`, `fieldsAsRaw`, `enableUtf8Validation`;
+- a `session` that is not `undefined`, and a `readConcern` level other than the four above;
+- any name no method lists, so a misspelt option fails instead of being ignored.
+
+Also new in the same change, and also a tightening: a `hint` that names no index is now an error (code 2, as on the server) on every method that takes one (`find`, `findOne`, `countDocuments`, `distinct`, `aggregate`, `update*`, `replaceOne`, `delete*`, `findOneAnd*` and bulk operations), not only on a cursor's `.hint()`. `$natural`, `''`, `{}`, `_id_` and a real index (by name or key pattern) are valid. A collection that was never created accepts any hint, as on the server, except for an upsert. A hint that is neither a string nor an object is code 9. `countDocuments` honours `skip` and `limit`; `limit: 0` is an error (code 15958), as on the server.
 
 ---
 
@@ -381,6 +458,7 @@ Known differences:
 | Invalid regex | PCRE wording | Common cases mapped to PCRE wording, others are V8's |
 | Regex with a nested unbounded quantifier, e.g. `^(a+)+$` | Accepted; fails only if PCRE's match limit trips | Refused up front with `UnsafeRegexError` (code 51091, or 51111 in `$regexMatch`/`$regexFind`/`$regexFindAll`). See [Untrusted patterns](#untrusted-patterns) |
 | Date-string parse errors | Include timelib diagnostics | First sentence only |
+| An option MangoDB does not implement, e.g. `collation` | Honoured | Throws `UnsupportedOptionError` (code 72, MangoDB's own text). See [Options](#options) |
 | Planner error text (`Tree:` dump) | Full canonical query | Exact for equality, comparison, `$in`, `$near`; approximate otherwise |
 | Unique index on an array field | Each element is a key; a repeat gives 11000 `dup key: { a: 1 }` | The array is compared as one value |
 | A second text index on a collection | Rejected (one text index per collection) | Allowed |

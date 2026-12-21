@@ -138,6 +138,10 @@ await collection.bulkWrite([
 await collection.countDocuments({ status: 'active' });
 // Returns: number
 
+await collection.countDocuments({ status: 'active' }, { skip: 10, limit: 5 });
+// skip is applied before limit; limit: 0 is an error, as on the server.
+// Options: skip, limit, hint (see COMPATIBILITY.md#options)
+
 await collection.estimatedDocumentCount();
 // Returns: number (faster, less accurate)
 

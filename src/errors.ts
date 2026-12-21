@@ -129,6 +129,34 @@ export class UnsafeRegexError extends MongoServerError {
   }
 }
 
+/**
+ * An option MangoDB does not implement. The method would have ignored it and returned a
+ * different result than MongoDB (`find(f, {collation})` matched case-sensitively), so it
+ * throws instead (MAN-74). MangoDB only: mongod honours these options, so the text is ours,
+ * not copied from a server; code 72 (InvalidOptions) is the nearest server code. Catch it by
+ * `name === 'UnsupportedOptionError'` or `instanceof`; `method` and `option` name what was
+ * refused. Each method's honoured options are listed in docs/COMPATIBILITY.md.
+ */
+export class UnsupportedOptionError extends MongoServerError {
+  readonly method: string;
+  readonly option: string;
+
+  constructor(method: string, option: string) {
+    super(
+      `${method} does not support the '${option}' option: MangoDB would ignore it and ` +
+        `return a different result than MongoDB. See docs/COMPATIBILITY.md for the options ` +
+        `each method honours.`,
+      72
+    );
+    this.method = method;
+    this.option = option;
+  }
+
+  override get name(): string {
+    return 'UnsupportedOptionError';
+  }
+}
+
 /** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
 export interface BulkWriteErrorEntry {
   index: number;
