@@ -17,6 +17,7 @@ import {
   matchesPullCondition,
   matchesFilter,
 } from './query-matcher.ts';
+import { compare } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
 import { bsonTypeName, formatBsonValue } from './bson-format.ts';
 
@@ -800,7 +801,8 @@ export function applyUpdateOperators<T extends Document>(
     }
   }
 
-  // Apply $min - only update if new value is less than current
+  // Apply $min - only update if new value is less than current, in the BSON order across
+  // types (an ObjectId is above a Binary, a number below a string), as the server does
   if (update.$min) {
     for (const [path, minValue] of Object.entries(update.$min)) {
       const resolvedPaths = resolvePositionalPaths(result, path, context);
@@ -808,7 +810,7 @@ export function applyUpdateOperators<T extends Document>(
         const currentValue = getValueAtPath(result as Record<string, unknown>, resolvedPath);
         if (currentValue === undefined) {
           setValueByPath(result as Record<string, unknown>, resolvedPath, minValue);
-        } else if (compareValues(minValue, currentValue) < 0) {
+        } else if (compare(minValue, currentValue) < 0) {
           setValueByPath(result as Record<string, unknown>, resolvedPath, minValue);
         }
       }
@@ -823,7 +825,7 @@ export function applyUpdateOperators<T extends Document>(
         const currentValue = getValueAtPath(result as Record<string, unknown>, resolvedPath);
         if (currentValue === undefined) {
           setValueByPath(result as Record<string, unknown>, resolvedPath, maxValue);
-        } else if (compareValues(maxValue, currentValue) > 0) {
+        } else if (compare(maxValue, currentValue) > 0) {
           setValueByPath(result as Record<string, unknown>, resolvedPath, maxValue);
         }
       }
