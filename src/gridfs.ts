@@ -24,7 +24,6 @@ import type { MangoDb } from './db.ts';
 import { valueKey } from './document-utils.ts';
 import { isObjectIdLike } from './bson-types.ts';
 import {
-  DuplicateKeyError,
   MongoAPIError,
   MongoGridFSStreamError,
   MongoInvalidArgumentError,
@@ -276,35 +275,30 @@ export class GridFSBucket {
   }
 
   /**
-   * @internal Move an upload's finished temp file into place and write its
-   * row, as one step under the bucket lock. The bytes go in first so a
-   * reader never sees a row without bytes; if the row cannot be written
-   * (e.g. duplicate id) the bytes are removed again and an existing file's
-   * bytes are never touched.
+   * @internal Write an upload's row and move its finished temp file into
+   * place, as one step under the bucket lock. The row goes in first: the
+   * collection's unique `_id` is what refuses a second file with the same id
+   * (E11000), and it does so before anything on disk is touched, so an
+   * existing file's bytes are never replaced or removed. If the move then
+   * fails, the row is deleted again and the move's error is thrown.
+   *
+   * Between the insert and the move a reader can find a row whose bytes are
+   * not there yet; its download fails as for a file deleted mid-read
+   * (`FileNotFound`).
+   *
+   * Lock order: this holds the bucket lock, and `insertOne`/`deleteOne` take
+   * the `.files` file lock themselves; `bucket:` keys sort before `file:` keys
+   * (lock-registry), and neither call is made while holding the file lock.
    */
   async _commit(tempPath: string, file: GridFSFile): Promise<void> {
     await withLocks([this.s.lockKey], async () => {
       const files = this.s._filesCollection;
-      const existing = await files.findOne({ _id: file._id } as Filter<GridFSFile>, {
-        projection: { _id: 1 },
-      });
-      if (existing) {
-        // MongoDB rejects the second row for an _id with E11000. Raised here
-        // because MangoCollection.insertOne does not enforce _id uniqueness.
-        throw new DuplicateKeyError(
-          this.s.db.databaseName,
-          `${this.s.options.bucketName}.files`,
-          '_id_',
-          { _id: 1 },
-          { _id: file._id }
-        );
-      }
-      const finalPath = this._pathFor(file._id);
-      await rename(tempPath, finalPath);
+      await files.insertOne(file);
       try {
-        await files.insertOne(file);
+        await rename(tempPath, this._pathFor(file._id));
       } catch (error) {
-        await rm(finalPath, { force: true });
+        // Best effort: the move's error is the one to report.
+        await files.deleteOne({ _id: file._id } as Filter<GridFSFile>).catch(() => {});
         throw error;
       }
     });

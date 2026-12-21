@@ -466,6 +466,18 @@ MangoDB uses MongoDB error codes for common errors:
 
 ---
 
+## GridFS: a file can be listed a moment before it can be read
+
+An upload stores the file's row first and moves its bytes into place second, under the bucket lock. The row's unique `_id` is what refuses a second upload with the same id (code 11000) before anything on disk is touched, so the first file's bytes are never replaced or removed.
+
+Between the two steps, which lasts one file move on the same disk, `find()` already lists the file but its bytes are not there yet. A download opened in that window fails with `FileNotFound: file <id> was not found` (`MongoRuntimeError`, `code: 'ENOENT'`), by id and by name, the same error as for a file that does not exist. It does not hang, return a short body or leak a raw `ENOENT`. A zero-length file has no bytes to wait for and downloads as empty.
+
+Readers take no lock, so they are never blocked by the upload. A caller that learns of a file by listing it, from another request or stream, and gets `FileNotFound` can retry: the upload's `finish` event (or `await`ing its pipeline) is the point at which the bytes are readable. If the move fails, the row is deleted again and the upload fails with the move's error.
+
+The window is tested in `test/integration/gridfs/commit-window.test.ts`.
+
+---
+
 ## Concurrency Limitations
 
 **One process per data directory.** A second process that writes to the same directory loses updates silently: each process keeps its own write queue, so two read-modify-write cycles can overlap, and the later one overwrites the earlier one. Nothing throws and the file stays valid JSON, so the loss shows only as a wrong count or a missing change.
