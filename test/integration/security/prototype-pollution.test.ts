@@ -427,6 +427,57 @@ describe(`Prototype pollution (${getTestModeName()})`, () => {
       });
     }
 
+    // MAN-76: an expression field path is a caller-chosen name too. '$__proto__.a' and
+    // '$constructor.x' read own fields only: a plain document gives missing, and a document
+    // that stores the field as its own (JSON.parse makes an own `__proto__`) gives its value.
+    for (const path of ['__proto__.a', 'constructor.x']) {
+      it(`$project reads the field path '$${path}' as own fields only`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const [plain] = await col
+          .aggregate([
+            { $match: { _id: id } },
+            { $project: { x: `$${path}`, y: `$$ROOT.${path}` } },
+          ])
+          .toArray();
+        assertPristine();
+        assert.strictEqual(ownAt(plain, 'x'), MISSING);
+        assert.strictEqual(ownAt(plain, 'y'), MISSING);
+
+        const { col: col2, id: id2 } = fresh();
+        await col2.insertOne(seeded(id2, path, 5));
+        const [stored] = await col2
+          .aggregate([
+            { $match: { _id: id2 } },
+            { $project: { x: `$${path}`, y: `$$ROOT.${path}` } },
+          ])
+          .toArray();
+        assertOwn(stored, 'x', 5);
+        assertOwn(stored, 'y', 5);
+      });
+
+      it(`$group key '$${path}' reads own fields only`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        const plain = await col
+          .aggregate([{ $match: { _id: id } }, { $group: { _id: `$${path}`, n: { $sum: 1 } } }])
+          .toArray();
+        assertPristine();
+        assert.deepStrictEqual(plain, [{ _id: null, n: 1 }]);
+
+        const { col: col2, id: id2 } = fresh();
+        await col2.insertOne(seeded(id2, path, 5));
+        const stored = await col2
+          .aggregate([
+            { $match: { _id: id2 } },
+            { $group: { _id: `$${path}`, p: { $push: `$${path}` } } },
+          ])
+          .toArray();
+        assertPristine();
+        assert.deepStrictEqual(stored, [{ _id: 5, p: [5] }]);
+      });
+    }
+
     for (const key of FLAT_KEYS) {
       it(`$group accumulator named '${key}'`, async () => {
         const { col, id } = fresh();
