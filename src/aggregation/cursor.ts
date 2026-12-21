@@ -1004,7 +1004,7 @@ export class AggregationCursor<T extends Document = Document> {
       const group = groups.get(groupKey)!;
 
       for (const [, accumulator] of group.accumulators) {
-        accumulator.accumulate(doc);
+        accumulator.accumulate(doc, this.getSystemVars(doc));
       }
     }
 
@@ -2091,85 +2091,8 @@ export class AggregationCursor<T extends Document = Document> {
         return evaluateExpression(shiftSpec.output, allDocs[targetIdx], targetVars);
       }
 
-      // Accumulator operators over window
-      case '$sum': {
-        let sum = 0;
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (typeof val === 'number') {
-            sum += val;
-          }
-        }
-        return sum;
-      }
-
-      case '$avg': {
-        let sum = 0;
-        let count = 0;
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (typeof val === 'number') {
-            sum += val;
-            count++;
-          }
-        }
-        return count > 0 ? sum / count : null;
-      }
-
-      case '$min': {
-        let min: unknown = null;
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (val !== null && val !== undefined) {
-            if (min === null) {
-              min = val;
-            } else if (typeof val === typeof min) {
-              if (typeof val === 'number' && val < (min as number)) {
-                min = val;
-              } else if (typeof val === 'string' && val < (min as string)) {
-                min = val;
-              } else if (
-                val instanceof Date &&
-                min instanceof Date &&
-                val.getTime() < min.getTime()
-              ) {
-                min = val;
-              }
-            }
-          }
-        }
-        return min;
-      }
-
-      case '$max': {
-        let max: unknown = null;
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (val !== null && val !== undefined) {
-            if (max === null) {
-              max = val;
-            } else if (typeof val === typeof max) {
-              if (typeof val === 'number' && val > (max as number)) {
-                max = val;
-              } else if (typeof val === 'string' && val > (max as string)) {
-                max = val;
-              } else if (
-                val instanceof Date &&
-                max instanceof Date &&
-                val.getTime() > max.getTime()
-              ) {
-                max = val;
-              }
-            }
-          }
-        }
-        return max;
-      }
-
+      // $sum, $avg, $min, $max, $push, $addToSet, $stdDevPop and $stdDevSamp are the
+      // $group accumulators, built per frame (see the default branch).
       case '$count': {
         return windowDocs.length;
       }
@@ -2185,31 +2108,6 @@ export class AggregationCursor<T extends Document = Document> {
         const lastDoc = windowDocs[windowDocs.length - 1];
         const docVars = this.getSystemVars(lastDoc);
         return evaluateExpression(operatorArg, lastDoc, docVars);
-      }
-
-      case '$push': {
-        const result: unknown[] = [];
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          result.push(val);
-        }
-        return result;
-      }
-
-      case '$addToSet': {
-        const seen = new Set<string>();
-        const result: unknown[] = [];
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          const key = valueKey(val);
-          if (!seen.has(key)) {
-            seen.add(key);
-            result.push(val);
-          }
-        }
-        return result;
       }
 
       // Derivative operator - rate of change
@@ -2409,44 +2307,25 @@ export class AggregationCursor<T extends Document = Document> {
         return covariance / (n - 1);
       }
 
-      // Population standard deviation
-      case '$stdDevPop': {
-        const values: number[] = [];
-        for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (typeof val === 'number') {
-            values.push(val);
-          }
-        }
-
-        if (values.length === 0) return null;
-
-        const mean = values.reduce((a, b) => a + b, 0) / values.length;
-        const squaredDiffs = values.map((v) => Math.pow(v - mean, 2));
-        const variance = squaredDiffs.reduce((a, b) => a + b, 0) / values.length;
-
-        return Math.sqrt(variance);
-      }
-
-      // Sample standard deviation
+      case '$sum':
+      case '$avg':
+      case '$min':
+      case '$max':
+      case '$push':
+      case '$addToSet':
+      case '$stdDevPop':
       case '$stdDevSamp': {
-        const values: number[] = [];
+        // The same engine as $group: one accumulator per frame, fed the frame's documents.
+        const accumulator = createAccumulator(operatorName, operatorArg);
         for (const doc of windowDocs) {
-          const docVars = this.getSystemVars(doc);
-          const val = evaluateExpression(operatorArg, doc, docVars);
-          if (typeof val === 'number') {
-            values.push(val);
-          }
+          accumulator.accumulate(doc, this.getSystemVars(doc));
         }
-
-        if (values.length < 2) return null;
-
-        const mean = values.reduce((a, b) => a + b, 0) / values.length;
-        const squaredDiffs = values.map((v) => Math.pow(v - mean, 2));
-        const variance = squaredDiffs.reduce((a, b) => a + b, 0) / (values.length - 1);
-
-        return Math.sqrt(variance);
+        const result = accumulator.getResult();
+        // Mirrors mongod 8.2.4: a window $stdDevPop/$stdDevSamp answers null where $group and
+        // $project answer NaN (a NaN or infinite value in the frame). It is here, not in the
+        // shared engine, because it is the one place the server's window code differs from its
+        // $group; putting it in the accumulator would make $group and $project wrong.
+        return operatorName.startsWith('$stdDev') && result !== result ? null : result;
       }
 
       default:
@@ -2964,7 +2843,7 @@ export class AggregationCursor<T extends Document = Document> {
       bucket.docs.push(doc);
 
       for (const [, accumulator] of bucket.accumulators) {
-        accumulator.accumulate(doc);
+        accumulator.accumulate(doc, this.getSystemVars(doc));
       }
     }
 
@@ -3100,7 +2979,7 @@ export class AggregationCursor<T extends Document = Document> {
       // Accumulate for each doc in bucket
       for (const { doc } of bucketDocs) {
         for (const [, accumulator] of accumulators) {
-          accumulator.accumulate(doc);
+          accumulator.accumulate(doc, this.getSystemVars(doc));
         }
       }
 
