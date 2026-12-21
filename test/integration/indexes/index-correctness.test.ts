@@ -7,9 +7,9 @@
  * 2. A regex on an indexed field was looked up as if it were an exact value.
  *
  * Each test checks the indexed query against expected rows and against the
- * same filter wrapped in `$and`, which MangoDB's query analyzer never plans
- * onto an index (it skips `$`-prefixed keys), so it is a full scan. On MongoDB
- * the two forms mean the same thing.
+ * same filter run on an unindexed twin of the collection (`scan-baseline.ts`),
+ * which is a full scan whatever the query analyzer plans. On MongoDB the twin
+ * is an unindexed collection, which scans too.
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -20,6 +20,7 @@ import {
   type TestClient,
   type TestCollection,
 } from '../../test-harness.ts';
+import { ScanBaseline, scanOnTwin } from './scan-baseline.ts';
 
 type Doc = { _id: string; k?: number; name?: string };
 
@@ -31,13 +32,16 @@ async function ids(
   return docs.map((d) => d._id).sort();
 }
 
+let baseline: ScanBaseline;
+
 async function assertMatchesScan(
   collection: TestCollection<Doc>,
   filter: Record<string, unknown>,
   expected: string[]
 ): Promise<void> {
   const indexed = await ids(collection, filter);
-  const scanned = await ids(collection, { $and: [filter] });
+  const twin = await baseline.scanOf(collection);
+  const scanned = await scanOnTwin(twin, filter, JSON.stringify(filter), () => ids(twin, filter));
   assert.deepStrictEqual(scanned, expected, 'scan result');
   assert.deepStrictEqual(indexed, scanned, 'indexed result must match the scan');
 }
@@ -54,6 +58,7 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
     cleanup = result.cleanup;
     dbName = result.dbName;
     await client.connect();
+    baseline = new ScanBaseline(client.db(dbName));
     peer = result.openPeerClient();
     await peer.connect();
   });

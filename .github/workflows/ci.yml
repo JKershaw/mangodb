@@ -5,18 +5,28 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # Weekly run of the jobs that depend on things outside this repo (the mongo:8.2 patch
+  # release, the driver, Node), so drift shows up here and not on someone's next PR.
+  # Scheduled runs only fire on the default branch, and GitHub disables them after 60 days
+  # without repository activity.
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   test-mangodb:
     name: Test MangoDB Mode
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -26,6 +36,11 @@ jobs:
 
       - name: Run tests with coverage
         run: npm run test:coverage:ci
+        env:
+          # CI=true makes the dual-target fuzz tests fail when there is no MONGODB_URI. This
+          # job has no MongoDB by design, so it is the one place they may skip (reported as
+          # skipped, never as passed). test-mongodb and fuzz-tests have a URI.
+          FUZZ_ALLOW_SKIP: true
 
   test-mongodb:
     name: Test MongoDB Mode
@@ -44,10 +59,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -62,14 +77,15 @@ jobs:
 
   typecheck:
     name: Type Check
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -82,14 +98,15 @@ jobs:
 
   type-tests:
     name: Type Tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -120,10 +137,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: 'npm'
