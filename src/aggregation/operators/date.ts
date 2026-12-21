@@ -14,6 +14,7 @@ import {
   weekOfYear,
   type TimeUnit,
 } from '../date-utils.ts';
+import { dateStringError, parseDateString } from '../date-string.ts';
 import { renderValue } from './string.ts';
 
 /**
@@ -726,15 +727,14 @@ export function evalDateFromString(
     );
   }
 
-  // Try to parse ISO format by default
-  const date = new Date(dateString);
+  const date = parseDateString(dateString);
 
-  if (isNaN(date.getTime())) {
+  if (date === null) {
     if (spec.onError !== undefined) {
       return evaluate(spec.onError, doc, vars) as Date | null;
     }
     // The server appends timelib's parse diagnostics, which are not reproduced.
-    throw new MongoServerError(`Error parsing date string '${dateString}'`, 241);
+    throw new MongoServerError(dateStringError(dateString), 241);
   }
 
   return date;
