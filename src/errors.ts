@@ -113,6 +113,22 @@ export class MongoServerError extends Error {
   }
 }
 
+/**
+ * A regular expression MangoDB refuses to run because it could block the process
+ * (a nested unbounded quantifier, `^(a+)+$`). MangoDB only: mongod accepts the pattern,
+ * so unlike the errors above this one is not named after a server error (MAN-60).
+ * Catch it by `name === 'UnsafeRegexError'` or `instanceof`.
+ */
+export class UnsafeRegexError extends MongoServerError {
+  constructor(message: string, code: number) {
+    super(message, code);
+  }
+
+  override get name(): string {
+    return 'UnsafeRegexError';
+  }
+}
+
 /** One failed operation inside a bulk write (mirrors the driver's `WriteError`). */
 export interface BulkWriteErrorEntry {
   index: number;

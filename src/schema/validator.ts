@@ -13,6 +13,7 @@ import {
 } from '../query-matcher.ts';
 import { valuesEqual } from '../document-utils.ts';
 import { MongoServerError } from '../errors.ts';
+import { assertSafeRegex } from '../regex-guard.ts';
 import { serverTypeName } from '../utils.ts';
 
 /**
@@ -279,6 +280,7 @@ function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJS
   // patternProperties validation
   if (schema.patternProperties !== undefined) {
     for (const [pattern, propSchema] of Object.entries(schema.patternProperties)) {
+      assertSafeRegex(pattern, 51091);
       const regex = new RegExp(pattern);
       for (const key of objKeys) {
         if (regex.test(key)) {
@@ -293,7 +295,10 @@ function validateObjectConstraints(obj: Record<string, unknown>, schema: MongoJS
   // additionalProperties validation
   if (schema.additionalProperties !== undefined) {
     const declaredProps = new Set(Object.keys(schema.properties || {}));
-    const patternRegexes = Object.keys(schema.patternProperties || {}).map((p) => new RegExp(p));
+    const patternRegexes = Object.keys(schema.patternProperties || {}).map((p) => {
+      assertSafeRegex(p, 51091);
+      return new RegExp(p);
+    });
 
     for (const key of objKeys) {
       // Skip if property is declared in properties
@@ -410,6 +415,7 @@ function validateStringConstraints(str: string, schema: MongoJSONSchema): boolea
 
   // pattern validation
   if (schema.pattern !== undefined) {
+    assertSafeRegex(schema.pattern, 51091);
     const regex = new RegExp(schema.pattern);
     if (!regex.test(str)) {
       return false;

@@ -1,7 +1,7 @@
 /**
  * Helpers for building the server's aggregation stage error messages.
  */
-import { MongoServerError } from '../errors.ts';
+import { MongoServerError, UnsafeRegexError } from '../errors.ts';
 import { getBSONTypeName } from './helpers.ts';
 import { setOwn } from '../document-utils.ts';
 
@@ -202,6 +202,8 @@ export function wrapStageError(
   namespace: string | undefined,
   stageSpec?: unknown
 ): unknown {
+  // MangoDB's own refusal is not a server error to reword: wrapping it would also lose its class.
+  if (err instanceof UnsafeRegexError) return err;
   if (!(err instanceof MongoServerError) || isFinal(err)) return err;
   if (stage === '$match' && !containsKey(stageSpec, '$expr')) return finalError(err);
   if (isParseTime(err)) {
