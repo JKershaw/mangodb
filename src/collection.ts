@@ -63,6 +63,7 @@ import {
   applyUpdateOperators,
   checkReplacementFields,
   createDocumentFromFilter,
+  idFromFilter,
   validateReplacement,
   validateUpdateDocument,
 } from './update-operators.ts';
@@ -247,6 +248,20 @@ function assertIdUnchangedByReplacement(original: unknown, replacement: unknown)
       66
     );
   }
+}
+
+/**
+ * The document a replacement upsert inserts: the replacement with its `_id`
+ * first. The `_id` is the replacement's own, else the filter's equality on
+ * `_id` (a replacement that names another one is 66, as for a matched
+ * document), else a new ObjectId. Throws the bare error; the verb wraps it.
+ */
+function replaceUpsertDocument<T extends Document>(filter: Filter<T>, replacement: T): T {
+  const fromFilter = idFromFilter(filter as Filter<Document>);
+  if (fromFilter.found) assertIdUnchangedByReplacement(fromFilter.value, replacement);
+  const { _id: ownId, ...rest } = replacement as Record<string, unknown>;
+  const _id = '_id' in replacement ? ownId : fromFilter.found ? fromFilter.value : new ObjectId();
+  return { _id, ...rest } as unknown as T;
 }
 
 /**
@@ -1763,8 +1778,9 @@ export class MangoCollection<T extends Document = Document> {
 
     if (matches.length === 0) {
       if (options.upsert) {
-        const newDoc = this.withGeneratedId(replacement);
+        let newDoc: T;
         try {
+          newDoc = replaceUpsertDocument(filter, replacement);
           await this.indexManager.checkUniqueConstraints([newDoc], documents);
         } catch (error) {
           throw planExecutorError(error, 'update');
@@ -2017,9 +2033,9 @@ export class MangoCollection<T extends Document = Document> {
 
       if (matches.length === 0) {
         if (options.upsert) {
-          const newDoc = this.withGeneratedId(replacement);
-
+          let newDoc: T;
           try {
+            newDoc = replaceUpsertDocument(filter, replacement);
             await this.indexManager.checkUniqueConstraints([newDoc], documents);
           } catch (error) {
             throw planExecutorError(error, 'findAndModify');
