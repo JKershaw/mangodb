@@ -550,7 +550,8 @@ export function compareValues(a: unknown, b: unknown): number {
   if (bIsNullish) return 1; // everything is greater than null/undefined
 
   // Different types are incomparable in MongoDB query operators: NaN means no match for
-  // $gt, $lt, $gte, $lte. Arrays are left incomparable here (the next ticket's range work).
+  // $gt, $lt, $gte, $lte. Arrays are left incomparable here: the matcher's `matchesRange`
+  // compares their elements itself, and the aggregation callers are finding-b166fb53.
   const rank = typeRank(a);
   if (rank !== typeRank(b) || rank === ARRAY_RANK) return NaN;
 
