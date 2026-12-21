@@ -282,8 +282,11 @@ export class DuplicateKeyError extends MongoServerError {
 }
 
 /**
- * Error thrown when trying to drop an index that doesn't exist.
- * Matches MongoDB's IndexNotFound error (code 27).
+ * MongoDB's IndexNotFound error (code 27).
+ *
+ * @deprecated Nothing in MangoDB throws it. MangoDB tracks MongoDB 8.3, where `dropIndex` of an
+ * index that does not exist does nothing; servers before 8.3 raised this error there. The class
+ * stays exported so that `instanceof` checks in existing code keep compiling.
  *
  * @example
  * ```typescript

@@ -952,11 +952,11 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   /**
-   * Drop an index from the collection.
+   * Drop an index from the collection. An index that does not exist is not an error
+   * (MongoDB 8.3; see docs/COMPATIBILITY.md#errors).
    *
    * @param indexNameOrSpec - Either the index name (string) or the key specification object
    * @throws NamespaceNotFoundError if the collection does not exist
-   * @throws IndexNotFoundError if the index does not exist
    * @throws CannotDropIdIndexError for the _id index
    *
    * @example

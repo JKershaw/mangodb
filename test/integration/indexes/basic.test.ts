@@ -106,24 +106,19 @@ describe(`Index Management Tests (${getTestModeName()})`, () => {
       assert.strictEqual(emailIndex, undefined);
     });
 
-    it('should throw for non-existent index', async () => {
+    it('does nothing for a non-existent index (MongoDB 8.3)', async () => {
       const collection = client.db(dbName).collection('idx_drop_nonexist');
       // Ensure collection exists first (MongoDB throws "ns not found" otherwise)
       await collection.insertOne({ test: true });
-      await collection.deleteMany({});
+      await collection.createIndex({ keep: 1 });
+      const before = (await collection.indexes()).map((i) => i.name);
 
-      await assert.rejects(
-        async () => {
-          await collection.dropIndex('nonexistent_1');
-        },
-        (err: Error) => {
-          // Both MongoDB and MangoDB use "index not found with name [...]"
-          assert(
-            err.message.includes('index not found with name'),
-            `Expected "index not found with name" error, got: ${err.message}`
-          );
-          return true;
-        }
+      await collection.dropIndex('nonexistent_1');
+      await collection.dropIndex({ nonexistent: 1 });
+
+      assert.deepStrictEqual(
+        (await collection.indexes()).map((i) => i.name),
+        before
       );
     });
 
