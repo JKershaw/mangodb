@@ -12,7 +12,7 @@ import assert from 'node:assert';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MangoClient, GridFSBucket, type MangoDb } from '../../../src/index.ts';
@@ -153,6 +153,57 @@ describe('GridFSBucket storage (MangoDB)', { skip: isMongoDBMode() }, () => {
     );
     assert.deepStrictEqual(entries, []);
     assert.strictEqual(await files.countDocuments(), 0);
+  });
+
+  it('uploading an existing id again fails with 11000 and leaves the first bytes and no temp file', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'dupid' });
+    const dir = join(dbDir, 'dupid');
+    const first = randomBytes(5000);
+    const second = randomBytes(7000);
+    await upload(bucket.openUploadStreamWithId('X', 'first.bin'), first);
+
+    const err = await upload(bucket.openUploadStreamWithId('X', 'second.bin'), second).catch(
+      (e: unknown) => e as { code?: number; message: string }
+    );
+    assert.strictEqual((err as { code?: number }).code, 11000);
+    assert.match(
+      (err as Error).message,
+      new RegExp(
+        `^E11000 duplicate key error collection: files_db\\.dupid\\.files index: _id_ dup key: \\{ _id: "X" \\}$`
+      )
+    );
+
+    // The first file is intact, byte for byte, and nothing else is on disk.
+    assert.deepStrictEqual(await readdir(dir), [bucket._pathFor('X').split('/').pop()]);
+    assert.ok((await readFile(bucket._pathFor('X'))).equals(first));
+    const rows = await bucket.find({}).toArray();
+    assert.deepStrictEqual(
+      rows.map((r) => [r.filename, r.length]),
+      [['first.bin', 5000]]
+    );
+    const down = bucket.openDownloadStream('X' as never);
+    const parts: Buffer[] = [];
+    for await (const part of down) parts.push(part as Buffer);
+    assert.ok(Buffer.concat(parts).equals(first));
+  });
+
+  it('a failed move of the bytes leaves no row and throws the move error', async () => {
+    const bucket = new GridFSBucket(db, { bucketName: 'movefail' });
+    const dir = join(dbDir, 'movefail');
+    // A non-empty folder where the bytes belong: rename cannot replace it.
+    const blocker = bucket._pathFor('Y');
+    await mkdir(join(blocker, 'inner'), { recursive: true });
+
+    const err = await upload(bucket.openUploadStreamWithId('Y', 'y.bin'), 'bytes').catch(
+      (e: unknown) => e as NodeJS.ErrnoException
+    );
+    assert.ok(err instanceof Error, 'the upload failed');
+    assert.match(String((err as NodeJS.ErrnoException).code), /^(ENOTEMPTY|EISDIR|EEXIST)$/);
+    assert.match((err as Error).message, /rename/);
+
+    assert.strictEqual(await bucket.s._filesCollection.countDocuments(), 0);
+    assert.deepStrictEqual(await readdir(dir), [blocker.split('/').pop()]);
+    assert.deepStrictEqual(await readdir(blocker), ['inner']);
   });
 
   it('refuses a bucket name that would leave the database folder', () => {
