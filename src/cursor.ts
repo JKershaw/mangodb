@@ -9,6 +9,7 @@ import {
 import { Readable } from 'node:stream';
 import { MongoServerError, MongoCursorInUseError, MongoInvalidArgumentError } from './errors.ts';
 import { GeoIndexRequiredError } from './geo/errors.ts';
+import { badHintError, hintToCheck } from './options.ts';
 import type { IndexInfo } from './types.ts';
 
 type Document = Record<string, unknown>;
@@ -356,22 +357,10 @@ export class MangoCursor<T extends Document = Document> {
       projectionMode(this.projectionSpec);
     }
 
-    // Validate hint if specified (but not for $natural which is always valid)
-    if (this.hintSpec) {
-      const isNaturalHint = typeof this.hintSpec === 'object' && '$natural' in this.hintSpec;
-
-      if (!isNaturalHint && this.hintValidator) {
-        const isValid = await this.hintValidator(this.hintSpec);
-        if (!isValid) {
-          throw new MongoServerError(
-            plannerErrorMessage(
-              this.describeQuery(),
-              'hint provided does not correspond to an existing index'
-            ),
-            2
-          );
-        }
-      }
+    // An unknown hint; `$natural` and an empty hint need no index (see `hintToCheck`).
+    const hint = hintToCheck(this.hintSpec ?? undefined);
+    if (hint && this.hintValidator && !(await this.hintValidator(hint))) {
+      throw badHintError(this.describeQuery());
     }
   }
 
