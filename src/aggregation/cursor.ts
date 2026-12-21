@@ -2321,8 +2321,10 @@ export class AggregationCursor<T extends Document = Document> {
           accumulator.accumulate(doc, this.getSystemVars(doc));
         }
         const result = accumulator.getResult();
-        // The server's window $stdDevPop/$stdDevSamp answer null where $group and $project answer
-        // NaN (a NaN or infinite value in the frame).
+        // Mirrors mongod 8.2.4: a window $stdDevPop/$stdDevSamp answers null where $group and
+        // $project answer NaN (a NaN or infinite value in the frame). It is here, not in the
+        // shared engine, because it is the one place the server's window code differs from its
+        // $group; putting it in the accumulator would make $group and $project wrong.
         return operatorName.startsWith('$stdDev') && result !== result ? null : result;
       }
 
