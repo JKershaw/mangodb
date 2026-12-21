@@ -4,7 +4,7 @@
 
 import type { ObjectId } from 'bson';
 import type { IndexKeySpec, BulkWriteResult } from './types.ts';
-import { formatBsonDocument } from './bson-format.ts';
+import { formatBsonDocument, formatBsonValue } from './bson-format.ts';
 
 /**
  * MongoDB error codes used by MangoDB error classes.
@@ -62,6 +62,7 @@ const CODE_NAMES: Record<number, string> = {
   96: 'OperationFailed',
   121: 'DocumentValidationFailure',
   166: 'CommandNotSupportedOnView',
+  171: 'CannotIndexParallelArrays',
   168: 'InvalidPipelineOperator',
   197: 'InvalidIndexSpecificationOption',
   211: 'KeyNotFound',
@@ -228,6 +229,16 @@ export class MongoBulkWriteError extends MongoServerError {
 }
 
 /**
+ * The key as the server prints it. Unlike `formatBsonDocument` it keeps an
+ * `undefined` field: that is the key of an empty array, `{ a: undefined }`.
+ */
+function formatDupKey(keyValue: Record<string, unknown>): string {
+  const entries = Object.entries(keyValue);
+  if (entries.length === 0) return '{}';
+  return `{ ${entries.map(([k, v]) => `${k}: ${formatBsonValue(v)}`).join(', ')} }`;
+}
+
+/**
  * Error thrown when a duplicate key violation occurs on a unique index.
  * Matches MongoDB's E11000 error format.
  *
@@ -273,7 +284,7 @@ export class DuplicateKeyError extends MongoServerError {
     // The key is printed the way the server prints BSON: `{ a: "x" }`,
     // `{ _id: ObjectId('...') }`, `{ d: new Date(1704164645678) }`.
     super(
-      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatBsonDocument(keyValue)}`,
+      `E11000 duplicate key error collection: ${db}.${collection} index: ${indexName} dup key: ${formatDupKey(keyValue)}`,
       MONGO_ERROR_CODES.DUPLICATE_KEY
     );
     this.keyPattern = keyPattern;
