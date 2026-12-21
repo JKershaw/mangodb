@@ -1,15 +1,20 @@
 /**
  * Query matching logic for MongoDB-compatible filters.
  */
-import { ObjectId } from 'bson';
-import type { Document, Filter, QueryOperators } from './types.ts';
 import {
-  getValuesByPath,
-  getValueByPath,
-  compareValues,
-  valuesEqual,
   isBinaryValue,
-} from './document-utils.ts';
+  isBSONRegExpLike,
+  isDecimal128Like,
+  isDoubleLike,
+  isInt32Like,
+  isLongLike,
+  isMaxKeyLike,
+  isMinKeyLike,
+  isObjectIdLike,
+  isTimestampLike,
+} from './bson-types.ts';
+import type { Document, Filter, QueryOperators } from './types.ts';
+import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
 import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
 import { validateDocument } from './schema/index.ts';
@@ -70,12 +75,15 @@ export function getBSONTypeCode(value: unknown): number {
   if (value instanceof Date) return BSON_TYPE_ALIASES.date;
   if (value instanceof RegExp) return BSON_TYPE_ALIASES.regex;
   if (isBinaryValue(value)) return BSON_TYPE_ALIASES.binData;
-  if (
-    value instanceof ObjectId ||
-    (value && typeof (value as { toHexString?: unknown }).toHexString === 'function')
-  ) {
-    return BSON_TYPE_ALIASES.objectId;
-  }
+  if (isObjectIdLike(value)) return BSON_TYPE_ALIASES.objectId;
+  if (isDecimal128Like(value)) return BSON_TYPE_ALIASES.decimal;
+  if (isLongLike(value)) return BSON_TYPE_ALIASES.long;
+  if (isTimestampLike(value)) return BSON_TYPE_ALIASES.timestamp;
+  if (isBSONRegExpLike(value)) return BSON_TYPE_ALIASES.regex;
+  if (isMinKeyLike(value)) return BSON_TYPE_ALIASES.minKey;
+  if (isMaxKeyLike(value)) return BSON_TYPE_ALIASES.maxKey;
+  if (isInt32Like(value)) return BSON_TYPE_ALIASES.int;
+  if (isDoubleLike(value)) return BSON_TYPE_ALIASES.double;
   if (typeof value === 'object') return BSON_TYPE_ALIASES.object;
   return -999; // unknown type (should not happen)
 }

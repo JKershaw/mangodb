@@ -6,6 +6,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { assertSafeRegex } from '../../regex-guard.ts';
+import { isBSONRegExpLike, isObjectIdLike } from '../../bson-types.ts';
 
 /**
  * Render a value the way the server prints BSON in error messages
@@ -18,9 +19,7 @@ export function renderValue(value: unknown, nested = false): string {
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return `[${value.map((v) => renderValue(v, true)).join(', ')}]`;
   if (typeof value === 'object') {
-    if (typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-      return (value as { toHexString: () => string }).toHexString();
-    }
+    if (isObjectIdLike(value)) return value.toHexString();
     const entries = Object.entries(value as Record<string, unknown>).map(
       ([k, v]) => `${k}: ${renderValue(v, true)}`
     );
@@ -291,9 +290,7 @@ export function evalToString(
     return value.toISOString();
   }
 
-  if (value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-    return (value as { toHexString: () => string }).toHexString();
-  }
+  if (isObjectIdLike(value)) return value.toHexString();
 
   const typeName = getBSONTypeName(value);
   throw new MongoServerError(
@@ -352,6 +349,9 @@ function checkRegexArgs(
   if (regex instanceof RegExp) {
     regexStr = regex.source;
     regexOptions = regex.flags;
+  } else if (isBSONRegExpLike(regex)) {
+    regexStr = regex.pattern;
+    regexOptions = regex.options;
   } else if (typeof regex === 'string') {
     regexStr = regex;
   } else if (regex !== null && regex !== undefined) {

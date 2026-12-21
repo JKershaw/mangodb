@@ -5,14 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import {
-  getOwn,
-  getValueByPath,
-  isObjectIdLike,
-  setOwn,
-  transformValue,
-  valuesEqual,
-} from './document-utils.ts';
+import { getOwn, getValueByPath, setOwn, valueKey, valuesEqual } from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -21,6 +14,7 @@ import {
   InvalidIndexOptionsError,
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
+import { isObjectIdLike } from './bson-types.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import { compareScalarValues, getTypeOrder } from './utils.ts';
@@ -98,10 +92,10 @@ function compareKeyValues(a: unknown, b: unknown): number {
     if (nanA || nanB) return nanA === nanB ? 0 : nanA ? -1 : 1;
     return a < b ? -1 : a > b ? 1 : 0;
   }
-  if (rankA === 8) {
+  if (isObjectIdLike(a) && isObjectIdLike(b)) {
     // An ObjectId from any bson copy
-    const hexA = (a as { toHexString(): string }).toHexString();
-    const hexB = (b as { toHexString(): string }).toHexString();
+    const hexA = a.toHexString();
+    const hexB = b.toHexString();
     return hexA < hexB ? -1 : hexA > hexB ? 1 : 0;
   }
   if (a instanceof Date && b instanceof Date) {
@@ -359,10 +353,7 @@ export class IndexManager {
     if (id === undefined || id === null) {
       return null;
     }
-    if (typeof (id as { toHexString?: () => string }).toHexString === 'function') {
-      return (id as { toHexString(): string }).toHexString();
-    }
-    return String(id);
+    return isObjectIdLike(id) ? id.toHexString() : String(id);
   }
 
   /**
@@ -1047,7 +1038,7 @@ export class IndexManager {
     }
 
     // Use consistent JSON representation for hashing
-    return `hashed:${JSON.stringify(transformValue(normalizedValue, 'serialize'))}`;
+    return `hashed:${valueKey(normalizedValue)}`;
   }
 
   /**
@@ -1165,7 +1156,7 @@ export class IndexManager {
         return null;
       }
       const keyValue = this.extractKeyValue(doc, idx.key);
-      return { keyStr: JSON.stringify(transformValue(keyValue, 'serialize')), keyValue };
+      return { keyStr: valueKey(keyValue), keyValue };
     };
 
     const existingValues = new Map<string, Set<string>>();
@@ -1175,10 +1166,7 @@ export class IndexManager {
         for (const doc of existingDocs) {
           const docId = (doc as { _id?: unknown })._id;
           if (docId !== undefined && excludeIds.size > 0) {
-            const idStr =
-              typeof (docId as { toHexString?: () => string }).toHexString === 'function'
-                ? (docId as { toHexString(): string }).toHexString()
-                : String(docId);
+            const idStr = isObjectIdLike(docId) ? docId.toHexString() : String(docId);
             if (excludeIds.has(idStr)) {
               continue;
             }
@@ -1264,7 +1252,7 @@ export class IndexManager {
         continue;
       }
       const keyValue = this.extractKeyValue(doc, index.key);
-      const keyStr = JSON.stringify(transformValue(keyValue, 'serialize'));
+      const keyStr = valueKey(keyValue);
       if (seen.has(keyStr)) {
         const error = new DuplicateKeyError(
           this.dbName,

@@ -5,13 +5,8 @@
  * JavaScript numbers are rendered as the driver would encode them: an integer
  * in the int32 range is an `int`, anything else (including -0) a `double`.
  */
-import { binaryParts, isBinaryValue } from './document-utils.ts';
-
-type Tagged = { _bsontype?: string };
-
-function bsonTag(value: unknown): string | undefined {
-  return typeof value === 'object' && value !== null ? (value as Tagged)._bsontype : undefined;
-}
+import { binaryParts } from './document-utils.ts';
+import { bsonTag, isBinaryValue, isObjectIdLike } from './bson-types.ts';
 
 function isInt32(value: number): boolean {
   return (
@@ -64,10 +59,8 @@ export function formatBsonValue(value: unknown): string {
     const { bytes, subType } = binaryParts(value);
     return `BinData(${subType}, ${hex(bytes)})`;
   }
+  if (isObjectIdLike(value)) return `ObjectId('${value.toHexString()}')`;
   const tag = bsonTag(value);
-  if (tag === 'ObjectId' || tag === 'ObjectID') {
-    return `ObjectId('${(value as { toHexString(): string }).toHexString()}')`;
-  }
   if (tag === 'Long' || tag === 'Int32' || tag === 'Decimal128') return String(value);
   if (tag === 'Double') return formatDouble((value as { value: number }).value);
   if (tag === 'Timestamp') {
@@ -102,10 +95,8 @@ export function bsonTypeName(value: unknown): string {
   if (value instanceof RegExp) return 'regex';
   if (Array.isArray(value)) return 'array';
   if (isBinaryValue(value)) return 'binData';
+  if (isObjectIdLike(value)) return 'objectId';
   switch (bsonTag(value)) {
-    case 'ObjectId':
-    case 'ObjectID':
-      return 'objectId';
     case 'Long':
       return 'long';
     case 'Int32':

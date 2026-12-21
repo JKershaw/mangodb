@@ -21,7 +21,8 @@ import { ObjectId } from 'bson';
 import type { MangoCollection } from './collection.ts';
 import type { MangoCursor } from './cursor.ts';
 import type { MangoDb } from './db.ts';
-import { isObjectIdLike, transformValue } from './document-utils.ts';
+import { valueKey } from './document-utils.ts';
+import { isObjectIdLike } from './bson-types.ts';
 import {
   DuplicateKeyError,
   MongoAPIError,
@@ -86,9 +87,9 @@ export interface GridFSBucketReadStreamOptionsWithRevision extends GridFSBucketR
  */
 function keyForId(id: unknown): string {
   if (isObjectIdLike(id)) {
-    return (id as ObjectId).toHexString();
+    return id.toHexString();
   }
-  const serialized = JSON.stringify(transformValue(id, 'serialize')) ?? 'undefined';
+  const serialized = valueKey(id);
   return 'id-' + createHash('sha256').update(serialized).digest('hex');
 }
 

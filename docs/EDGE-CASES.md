@@ -286,16 +286,29 @@ await collection.dropIndex("_id_");
 
 ## JSON Storage Differences
 
-MangoDB stores data as JSON, not BSON. This affects some types:
+MangoDB stores data as JSON, not BSON. A value keeps its BSON type through storage, and comes
+back as **what the driver returns for the same insert**. That is not always the class that went
+in, so the differences that remain are:
 
-| Type | MongoDB | MangoDB |
+| Type | MongoDB (driver) | MangoDB |
 |------|---------|---------|
 | `undefined` | Stored explicitly | Stripped (treated as missing) |
-| `NaN` | Stored as NaN | Stored as `null` |
-| `Infinity` | Stored as Infinity | Stored as `null` |
-| `-Infinity` | Stored as -Infinity | Stored as `null` |
-| Binary data | Native BinData | `{ $binary: { base64, subType } }`, read back as `Binary` |
-| Decimal128 | Native decimal | JavaScript number |
+| `NaN`, `Infinity`, `-Infinity`, `-0` | Stored as doubles | Kept (`{ $numberDouble }` in the file) |
+| Binary data | Native BinData, read as `Binary` | `{ $binary: { base64, subType } }`, read back as `Binary` |
+| Decimal128 | Read as `Decimal128` | Kept, read as `Decimal128`; **not** a JS number. `1.50` keeps its trailing zero |
+| Long within ±2^53 | Read as a JS number | Same: a number (`$type` says `int` or `double` by JS shape, not `long`) |
+| Long beyond ±2^53 | Read as `Long` | Same: `Long` |
+| `Int32`, `Double` | Read as a JS number | Same: a number. `$type` of a stored `Int32(5)` or `Double(5)` is decided by the JS number, not by the class that was inserted |
+| Timestamp, MinKey, MaxKey | Read as the bson class | Same |
+| `BSONRegExp` and `RegExp` | Read as a native `RegExp` (driver flag mapping: `i`, `m`, and `s` becomes `g`; a JS `s`/dotAll, `u`, `y` flag is not stored) | Same |
+| `$type: 'long'` and `$type: 'decimal'` | Match their own types | Match a stored `Long` beyond ±2^53 and a `Decimal128` |
+| Arithmetic on `Long` and `Decimal128` (`$add` and the like) | Typed arithmetic | Not supported: those operators only know JS numbers |
+| Ordering across `Long`, `Decimal128` and doubles | One numeric order | Not yet one numeric order: see "BSON Type Ordering" under Sort Behavior |
+
+A value made by another copy of the `bson` package (the `mongodb` driver ships its own) is
+recognised by its `_bsontype` tag, so an `ObjectId`, `Decimal128` or other bson value from the
+driver's copy works anywhere one from MangoDB's copy does, and is read back as MangoDB's own
+class.
 
 ### ObjectId Serialization
 
@@ -315,6 +328,25 @@ Dates are serialized as ISO strings:
 ```javascript
 // In file:
 { "createdAt": { "$date": "2023-06-15T14:30:00.000Z" } }
+```
+
+### Other Typed Values
+
+Every other BSON type is written in its MongoDB Extended JSON v2 canonical form, so the file
+says what each value is. `$oid`, `$date` and `$binary` above are unchanged, so files written by
+an earlier version read exactly as before.
+
+```javascript
+// In file:
+{
+  "price": { "$numberDecimal": "1.50" },
+  "big": { "$numberLong": "9007199254740993" },
+  "at": { "$timestamp": { "t": 1700000000, "i": 7 } },
+  "re": { "$regularExpression": { "pattern": "ab+c", "options": "i" } },
+  "lo": { "$minKey": 1 },
+  "hi": { "$maxKey": 1 },
+  "nan": { "$numberDouble": "NaN" }
+}
 ```
 
 ### Binary Serialization

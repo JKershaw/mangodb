@@ -5,6 +5,7 @@ import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
 import { getValueByPath } from '../utils.ts';
 import { setOwn } from '../document-utils.ts';
+import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
 
@@ -49,6 +50,12 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
   // Arrays - evaluate each element
   if (Array.isArray(expr)) {
     return expr.map((item) => evaluateExpression(item, doc, vars));
+  }
+
+  // A typed value (Date, RegExp, ObjectId, Decimal128, ...) is a literal, not an object
+  // literal to walk: walking it field by field turned a regex into `{}` (MAN-68).
+  if (isLeafValue(expr)) {
+    return expr;
   }
 
   // Object with operator key

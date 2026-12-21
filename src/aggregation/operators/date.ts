@@ -5,6 +5,7 @@ import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
+import { isObjectIdLike } from '../../bson-types.ts';
 import { isValidTimeUnit } from '../date-utils.ts';
 import { renderValue } from './string.ts';
 
@@ -20,9 +21,7 @@ function toDateOrNull(value: unknown): Date | null {
   if (value instanceof Date) {
     return value;
   }
-  if (typeof (value as { getTimestamp?: unknown }).getTimestamp === 'function') {
-    return (value as { getTimestamp: () => Date }).getTimestamp();
-  }
+  if (isObjectIdLike(value)) return value.getTimestamp();
   throw new MongoServerError(
     `can't convert from BSON type ${getBSONTypeName(value)} to Date`,
     16006

@@ -1,6 +1,7 @@
 /**
  * Shared helper functions for aggregation.
  */
+import { isObjectIdLike } from '../bson-types.ts';
 
 /**
  * Get BSON type name for a value (used in error messages).
@@ -20,9 +21,7 @@ export function getBSONTypeName(value: unknown): string {
   if (typeof value === 'boolean') return 'bool';
   if (typeof value === 'string') return 'string';
   if (typeof value === 'object') {
-    if (value && typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-      return 'objectId';
-    }
+    if (isObjectIdLike(value)) return 'objectId';
     return 'object';
   }
   return typeof value;
