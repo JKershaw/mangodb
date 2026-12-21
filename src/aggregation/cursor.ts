@@ -2320,7 +2320,10 @@ export class AggregationCursor<T extends Document = Document> {
         for (const doc of windowDocs) {
           accumulator.accumulate(doc, this.getSystemVars(doc));
         }
-        return accumulator.getResult();
+        const result = accumulator.getResult();
+        // The server's window $stdDevPop/$stdDevSamp answer null where $group and $project answer
+        // NaN (a NaN or infinite value in the frame).
+        return operatorName.startsWith('$stdDev') && result !== result ? null : result;
       }
 
       default:
