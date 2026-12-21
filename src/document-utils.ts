@@ -22,10 +22,6 @@ import {
 } from './bson-types.ts';
 import type { Document } from './types.ts';
 
-// The one ObjectId predicate and the Binary check live in `bson-types.ts`; re-exported so
-// existing importers keep working. Do not add another name for either.
-export { isBinaryValue, isObjectIdLike };
-
 /**
  * Normalise binary data to its bytes and BSON subtype.
  * A plain `Uint8Array`/`Buffer` is subtype 0 (generic), as in the driver.
@@ -536,6 +532,18 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
 }
 
 /**
+ * Compare two binary values in MongoDB's binData order: length first, then
+ * subtype, then the bytes.
+ */
+export function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
+  const pa = binaryParts(a);
+  const pb = binaryParts(b);
+  if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
+  if (pa.subType !== pb.subType) return pa.subType - pb.subType;
+  return Buffer.compare(pa.bytes, pb.bytes);
+}
+
+/**
  * Compare two values according to MongoDB comparison rules.
  * @description Compares two values following MongoDB's ordering rules. Supports ObjectIds,
  * Dates, numbers, strings, and booleans. Returns a number indicating sort order.
@@ -548,18 +556,6 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
  * compareValues(new Date("2023-01-01"), new Date("2023-01-02")) // negative
  * compareValues(5, "10") // NaN (different types)
  */
-/**
- * Compare two binary values in MongoDB's binData order: length first, then
- * subtype, then the bytes.
- */
-export function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
-  const pa = binaryParts(a);
-  const pb = binaryParts(b);
-  if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
-  if (pa.subType !== pb.subType) return pa.subType - pb.subType;
-  return Buffer.compare(pa.bytes, pb.bytes);
-}
-
 export function compareValues(a: unknown, b: unknown): number {
   // Handle null/undefined specially
   const aIsNullish = a === null || a === undefined;

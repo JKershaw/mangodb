@@ -1,11 +1,10 @@
-import { isObjectIdLike } from './bson-types.ts';
+import { isBinaryValue, isObjectIdLike } from './bson-types.ts';
 import {
   getValueByPath,
   setValueByPath,
   deleteValueByPath,
   setOwn,
   cloneValue,
-  isBinaryValue,
   compareBinary,
 } from './document-utils.ts';
 import {

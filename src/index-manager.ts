@@ -5,14 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import {
-  getOwn,
-  getValueByPath,
-  isObjectIdLike,
-  setOwn,
-  transformValue,
-  valuesEqual,
-} from './document-utils.ts';
+import { getOwn, getValueByPath, setOwn, transformValue, valuesEqual } from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -21,6 +14,7 @@ import {
   InvalidIndexOptionsError,
 } from './errors.ts';
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
+import { isObjectIdLike } from './bson-types.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import { compareScalarValues, getTypeOrder } from './utils.ts';
