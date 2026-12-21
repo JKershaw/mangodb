@@ -1,27 +1,30 @@
 /**
  * Document utilities for serialization, path access, comparison, and cloning.
  */
-import { Binary, ObjectId } from 'bson';
+import { Binary, Decimal128, Long, MaxKey, MinKey, ObjectId, Timestamp } from 'bson';
+import {
+  cloneTypedValue,
+  isBinaryValue,
+  isBSONRegExpLike,
+  isDecimal128Like,
+  isDoubleLike,
+  isInt32Like,
+  isLeafValue,
+  isLongLike,
+  isMaxKeyLike,
+  isMinKeyLike,
+  isObjectIdLike,
+  isTimestampLike,
+  longToDriverValue,
+  regExpFromBson,
+  regExpOptions,
+  typedValuesEqual,
+} from './bson-types.ts';
 import type { Document } from './types.ts';
 
-/**
- * Check whether a value is BSON binary data: a bson `Binary`, or a
- * `Uint8Array` (which includes Node's `Buffer`).
- * @description The driver stores all three as BSON binData and reads them
- * back as a `Binary`. `Binary` is detected by its `_bsontype` tag rather than
- * `instanceof`, so a `Binary` from another copy of the bson package (such as
- * the one bundled with the `mongodb` driver) is recognised too.
- * @param value - The value to check
- * @returns True if the value is binary data
- */
-export function isBinaryValue(value: unknown): value is Binary | Uint8Array {
-  return (
-    value instanceof Uint8Array ||
-    (value !== null &&
-      typeof value === 'object' &&
-      (value as { _bsontype?: unknown })._bsontype === 'Binary')
-  );
-}
+// The one ObjectId predicate and the Binary check live in `bson-types.ts`; re-exported so
+// existing importers keep working. Do not add another name for either.
+export { isBinaryValue, isObjectIdLike };
 
 /**
  * Normalise binary data to its bytes and BSON subtype.
@@ -101,10 +104,22 @@ export function isSerializedDate(value: unknown): value is { $date: string } {
   );
 }
 
+/** Own keys of a serialized-wrapper candidate: a plain object with exactly the key `key`. */
+function wrapperValue(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === key ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * Check if a value is a plain object (not null, not array, not special type).
  * @description Determines if a value is a plain JavaScript object, excluding null, arrays,
- * ObjectId instances, Date instances and binary data (Binary, Buffer, Uint8Array).
+ * and every value with a BSON type of its own (ObjectId, Date, RegExp, binary data, Decimal128,
+ * Long, Timestamp, BSONRegExp, MinKey, MaxKey, Int32, Double): those are leaves, never walked.
  * @param value - The value to check
  * @returns True if the value is a plain object, false otherwise
  * @example
@@ -115,12 +130,7 @@ export function isSerializedDate(value: unknown): value is { $date: string } {
  */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    !(value instanceof ObjectId) &&
-    !(value instanceof Date) &&
-    !isBinaryValue(value)
+    value !== null && typeof value === 'object' && !Array.isArray(value) && !isLeafValue(value)
   );
 }
 
@@ -142,7 +152,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
  */
 export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'): unknown {
   if (mode === 'serialize') {
-    if (value instanceof ObjectId) {
+    if (isObjectIdLike(value)) {
       return { $oid: value.toHexString() };
     }
     if (value instanceof Date) {
@@ -159,6 +169,31 @@ export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'
         },
       };
     }
+    // Extended JSON v2 canonical forms for the rest (MAN-68). `$oid`, `$date` and `$binary`
+    // above are kept as they were so files written before read unchanged.
+    if (typeof value === 'number') {
+      // JSON has no NaN, Infinity or -0: they would be written as null and 0.
+      if (Number.isNaN(value)) return { $numberDouble: 'NaN' };
+      if (value === Infinity) return { $numberDouble: 'Infinity' };
+      if (value === -Infinity) return { $numberDouble: '-Infinity' };
+      if (Object.is(value, -0)) return { $numberDouble: '-0' };
+      return value;
+    }
+    if (isInt32Like(value) || isDoubleLike(value)) {
+      // The driver returns both as a JS number, so that is what is kept.
+      return transformValue(value.value, mode);
+    }
+    if (isDecimal128Like(value)) return { $numberDecimal: value.toString() };
+    if (isTimestampLike(value)) return { $timestamp: { t: value.t, i: value.i } };
+    if (isLongLike(value)) return { $numberLong: value.toString() };
+    if (isBSONRegExpLike(value)) {
+      return { $regularExpression: { pattern: value.pattern, options: value.options } };
+    }
+    if (value instanceof RegExp) {
+      return { $regularExpression: { pattern: value.source, options: regExpOptions(value) } };
+    }
+    if (isMinKeyLike(value)) return { $minKey: 1 };
+    if (isMaxKeyLike(value)) return { $maxKey: 1 };
   } else {
     if (isSerializedObjectId(value)) {
       return new ObjectId(value.$oid);
@@ -172,6 +207,25 @@ export function transformValue(value: unknown, mode: 'serialize' | 'deserialize'
         parseInt(value.$binary.subType, 16)
       );
     }
+    // Read what the driver returns for the same insert: Decimal128, Timestamp, MinKey,
+    // MaxKey and a Long beyond 2^53 as the bson class (our copy's), a Long within 2^53 and a
+    // double as a number, a regex as a RegExp.
+    const double = wrapperValue(value, '$numberDouble');
+    if (typeof double === 'string') return Number(double);
+    const decimal = wrapperValue(value, '$numberDecimal');
+    if (typeof decimal === 'string') return Decimal128.fromString(decimal);
+    const long = wrapperValue(value, '$numberLong');
+    if (typeof long === 'string') return longToDriverValue(Long.fromString(long));
+    const ts = wrapperValue(value, '$timestamp');
+    if (isRecord(ts) && typeof ts.t === 'number' && typeof ts.i === 'number') {
+      return new Timestamp({ t: ts.t, i: ts.i });
+    }
+    const re = wrapperValue(value, '$regularExpression');
+    if (isRecord(re) && typeof re.pattern === 'string' && typeof re.options === 'string') {
+      return regExpFromBson(re.pattern, re.options);
+    }
+    if (wrapperValue(value, '$minKey') !== undefined) return new MinKey();
+    if (wrapperValue(value, '$maxKey') !== undefined) return new MaxKey();
   }
 
   if (Array.isArray(value)) {
@@ -495,32 +549,6 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
  * compareValues(5, "10") // NaN (different types)
  */
 /**
- * Get the BSON type order for cross-type comparisons.
- * MongoDB compares different types using this ordering.
- */
-function _getBSONTypeOrder(value: unknown): number {
-  if (value === null || value === undefined) return 1; // Null/undefined
-  if (typeof value === 'number') return 2; // Numbers
-  if (typeof value === 'string') return 3; // String
-  if (
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    !(value instanceof Date) &&
-    !(value instanceof RegExp) &&
-    !(value instanceof ObjectId) &&
-    !isBinaryValue(value)
-  )
-    return 4; // Object
-  if (Array.isArray(value)) return 5; // Array
-  if (isBinaryValue(value)) return 6; // BinData
-  if (value instanceof ObjectId) return 7; // ObjectId
-  if (typeof value === 'boolean') return 8; // Boolean
-  if (value instanceof Date) return 9; // Date
-  if (value instanceof RegExp) return 11; // RegExp
-  return 100; // Unknown types go last
-}
-
-/**
  * Compare two binary values in MongoDB's binData order: length first, then
  * subtype, then the bytes.
  */
@@ -541,7 +569,7 @@ export function compareValues(a: unknown, b: unknown): number {
   if (aIsNullish) return -1; // null/undefined is less than everything
   if (bIsNullish) return 1; // everything is greater than null/undefined
 
-  if (a instanceof ObjectId && b instanceof ObjectId) {
+  if (isObjectIdLike(a) && isObjectIdLike(b)) {
     const aHex = a.toHexString();
     const bHex = b.toHexString();
     if (aHex < bHex) return -1;
@@ -556,6 +584,10 @@ export function compareValues(a: unknown, b: unknown): number {
   if (isBinaryValue(a) && isBinaryValue(b)) {
     return compareBinary(a, b);
   }
+
+  // The same Decimal128, Long, Timestamp, regex, MinKey or MaxKey compares equal (so a set
+  // operator or `$eq` finds it). Whether one is less than another is the next change's.
+  if (isLeafValue(a) && isLeafValue(b) && typedValuesEqual(a, b)) return 0;
 
   if (typeof a === typeof b) {
     if (typeof a === 'number' && typeof b === 'number') {
@@ -578,16 +610,6 @@ export function compareValues(a: unknown, b: unknown): number {
   return NaN;
 }
 
-/** An ObjectId from any bson copy (matched by its `_bsontype` tag, not `instanceof`). */
-export function isObjectIdLike(value: unknown): boolean {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as { _bsontype?: unknown })._bsontype === 'ObjectId' ||
-      (value as { _bsontype?: unknown })._bsontype === 'ObjectID')
-  );
-}
-
 /**
  * Check if two values are equal according to MongoDB rules.
  * @description Performs deep equality comparison following MongoDB's equality rules. Handles
@@ -604,10 +626,6 @@ export function isObjectIdLike(value: unknown): boolean {
  * valuesEqual({ a: 1, b: 2 }, { b: 2, a: 1 }, true) // false (key order matters)
  */
 export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boolean {
-  if (a instanceof ObjectId && b instanceof ObjectId) {
-    return a.equals(b);
-  }
-
   if (isBinaryValue(a) || isBinaryValue(b)) {
     return isBinaryValue(a) && isBinaryValue(b) && compareBinary(a, b) === 0;
   }
@@ -618,11 +636,18 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
   const aOid = isObjectIdLike(a);
   const bOid = isObjectIdLike(b);
   if (aOid || bOid) {
-    return aOid && bOid && (a as ObjectId).toHexString() === (b as ObjectId).toHexString();
+    return aOid && bOid && a.toHexString() === b.toHexString();
   }
 
   if (a instanceof Date || b instanceof Date) {
     return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+
+  // Every other typed value (Decimal128, Long, Timestamp, regex, MinKey, MaxKey) has no
+  // own keys either, so the embedded-document branch below would call any two of them
+  // equal. Compare each as its own kind (MAN-54 lesson, MAN-68).
+  if (isLeafValue(a) || isLeafValue(b)) {
+    return typedValuesEqual(a, b);
   }
 
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -675,6 +700,17 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
 }
 
 /**
+ * A string that is equal for two values exactly when they are the same BSON value, for a
+ * `Map` or `Set` that groups values ($group keys, distinct, partitions).
+ * @description `JSON.stringify(value)` alone would give an ObjectId and its hex string, or a
+ * Date and its ISO string, the same key, and `null` for NaN; this keys through the
+ * serialized form, which keeps every type apart.
+ */
+export function valueKey(value: unknown): string {
+  return JSON.stringify(transformValue(value, 'serialize')) ?? 'undefined';
+}
+
+/**
  * Deep clone a value.
  * @description Creates a deep copy of any value, including ObjectIds, Dates, arrays, and
  * nested objects. Preserves the type and structure of the original value.
@@ -691,13 +727,16 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
  * // clonedId is a new ObjectId instance with the same value
  */
 export function cloneValue(value: unknown): unknown {
-  if (value instanceof ObjectId) {
+  if (isObjectIdLike(value)) {
+    // A new instance of our copy's class, whichever copy the caller used.
     return new ObjectId(value.toHexString());
   } else if (value instanceof Date) {
     return new Date(value.getTime());
   } else if (isBinaryValue(value)) {
     // A Buffer/Uint8Array becomes a Binary, as the driver returns it.
     return toBinary(value);
+  } else if (isLeafValue(value)) {
+    return cloneTypedValue(value);
   } else if (Array.isArray(value)) {
     return value.map((item) => cloneValue(item));
   } else if (value && typeof value === 'object') {

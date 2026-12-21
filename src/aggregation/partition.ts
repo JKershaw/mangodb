@@ -7,6 +7,7 @@
 import type { Document, SortSpec } from '../types.ts';
 import type { EvaluateExpressionFn, VariableContext } from './types.ts';
 import { getValueByPath, compareValuesForSort } from '../utils.ts';
+import { valueKey } from '../document-utils.ts';
 
 /**
  * Options for partitioning documents.
@@ -20,10 +21,10 @@ export interface PartitionOptions {
 
 /**
  * Generate a stable partition key from partition values.
- * Uses JSON.stringify for consistent key generation.
+ * Keys through `valueKey`, which keeps every BSON type apart.
  */
 function getPartitionKey(values: unknown[]): string {
-  return JSON.stringify(values);
+  return valueKey(values);
 }
 
 /**

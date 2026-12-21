@@ -45,7 +45,8 @@ A file-based MongoDB drop-in replacement. See @README.md for overview.
 - `src/aggregation/` - Aggregation pipeline
 - `src/geo/` - Geospatial operations
 - `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
-- `src/document-utils.ts` - Value serialization (ObjectId, Date, Binary as extended JSON), clone, compare
+- `src/bson-types.ts` - The one classifier for BSON values (`isObjectIdLike`, `isLeafValue`, ...), by `_bsontype` tag; nothing else may use `instanceof ObjectId`
+- `src/document-utils.ts` - Value serialization (every BSON type as extended JSON), clone, compare
 - Data stored as JSON: `dataDir/dbName/collection.json`; names are validated and encoded, see `src/storage-paths.ts`
 
 ## MongoDB Compatibility

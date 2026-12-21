@@ -6,6 +6,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { compareValues, getOwn, setOwn } from '../../document-utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
+import { isObjectIdLike } from '../../bson-types.ts';
 
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
@@ -60,9 +61,7 @@ export function formatValueForError(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
   if (Array.isArray(value)) return `[${value.map(formatValueForError).join(', ')}]`;
   if (typeof value === 'object') {
-    if (typeof (value as { toHexString?: unknown }).toHexString === 'function') {
-      return (value as { toHexString: () => string }).toHexString();
-    }
+    if (isObjectIdLike(value)) return value.toHexString();
     const fields = Object.entries(value as Record<string, unknown>).map(
       ([k, v]) => `${k}: ${formatValueForError(v)}`
     );

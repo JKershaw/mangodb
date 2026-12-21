@@ -9,6 +9,7 @@
  * - index-manager.ts: Index management
  */
 import { ObjectId } from 'bson';
+import { isObjectIdLike } from './bson-types.ts';
 import { MangoCursor, IndexCursor } from './cursor.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
 import { applyProjection, compareValuesForSort } from './utils.ts';
@@ -52,6 +53,7 @@ import {
   documentsEqual,
   valuesEqual,
   cloneDocument,
+  valueKey,
 } from './document-utils.ts';
 import { formatBsonValue } from './bson-format.ts';
 
@@ -174,20 +176,12 @@ function hasTextSearch(filter: unknown): boolean {
 }
 
 /**
- * Compare two _id values for equality.
- * Handles both ObjectId (with .equals()) and primitive types (string, number).
+ * Compare two _id values for equality: an ObjectId from any bson copy equals the same
+ * bytes, anything else by MongoDB value equality.
  */
 function idsEqual(id1: unknown, id2: unknown): boolean {
   if (id1 === undefined || id2 === undefined) return false;
-  // Use .equals() if both are ObjectIds
-  if (
-    typeof (id1 as ObjectId).equals === 'function' &&
-    typeof (id2 as ObjectId).equals === 'function'
-  ) {
-    return (id1 as ObjectId).equals(id2 as ObjectId);
-  }
-  // Fallback to strict equality for primitives
-  return id1 === id2;
+  return valuesEqual(id1, id2);
 }
 
 /**
@@ -488,10 +482,7 @@ export class MangoCollection<T extends Document = Document> {
     if (id === undefined || id === null) {
       return null;
     }
-    if (typeof (id as { toHexString?: () => string }).toHexString === 'function') {
-      return (id as { toHexString(): string }).toHexString();
-    }
-    return String(id);
+    return isObjectIdLike(id) ? id.toHexString() : String(id);
   }
 
   /**
@@ -1607,7 +1598,7 @@ export class MangoCollection<T extends Document = Document> {
       value !== null &&
       condition !== null
     ) {
-      return JSON.stringify(value) === JSON.stringify(condition);
+      return valuesEqual(value, condition, true);
     }
 
     return false;
@@ -1909,10 +1900,7 @@ export class MangoCollection<T extends Document = Document> {
     // Use explicit undefined check to handle falsy _id values like 0 or ""
     const getIdString = (id: unknown): string => {
       if (id === undefined) return '';
-      if (typeof (id as ObjectId).toHexString === 'function') {
-        return (id as ObjectId).toHexString();
-      }
-      return String(id);
+      return isObjectIdLike(id) ? id.toHexString() : String(id);
     };
     const idString = getIdString(originalId);
 
@@ -2553,14 +2541,14 @@ export class MangoCollection<T extends Document = Document> {
       // If value is an array, add each element separately
       if (Array.isArray(value)) {
         for (const elem of value) {
-          const key = JSON.stringify(elem);
+          const key = valueKey(elem);
           if (!seen.has(key)) {
             seen.add(key);
             values.push(elem);
           }
         }
       } else {
-        const key = JSON.stringify(value);
+        const key = valueKey(value);
         if (!seen.has(key)) {
           seen.add(key);
           values.push(value);

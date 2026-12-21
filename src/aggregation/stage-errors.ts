@@ -4,23 +4,12 @@
 import { MongoServerError, UnsafeRegexError } from '../errors.ts';
 import { getBSONTypeName } from './helpers.ts';
 import { setOwn } from '../document-utils.ts';
-
-function isObjectId(value: unknown): value is { toHexString(): string } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { toHexString?: unknown }).toHexString === 'function'
-  );
-}
+import { isLeafValue, isObjectIdLike } from '../bson-types.ts';
 
 /** A document-like object (not an array, Date or ObjectId). */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !(value instanceof Date) &&
-    !isObjectId(value)
+    typeof value === 'object' && value !== null && !Array.isArray(value) && !isLeafValue(value)
   );
 }
 
@@ -34,7 +23,7 @@ export function formatBson(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof Date) return `new Date(${value.getTime()})`;
-  if (isObjectId(value)) return `ObjectId('${value.toHexString()}')`;
+  if (isObjectIdLike(value)) return `ObjectId('${value.toHexString()}')`;
   if (Array.isArray(value)) {
     return value.length === 0 ? '[]' : `[ ${value.map(formatBson).join(', ')} ]`;
   }
@@ -53,7 +42,7 @@ export function formatValue(value: unknown): string {
   if (typeof value === 'string') return JSON.stringify(value);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (value instanceof Date) return value.toISOString();
-  if (isObjectId(value)) return `ObjectId('${value.toHexString()}')`;
+  if (isObjectIdLike(value)) return `ObjectId('${value.toHexString()}')`;
   if (Array.isArray(value)) return `[${value.map(formatValue).join(', ')}]`;
   const entries = Object.entries(value as Record<string, unknown>);
   return `{${entries.map(([k, v]) => `${k}: ${formatValue(v)}`).join(', ')}}`;

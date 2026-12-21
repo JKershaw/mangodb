@@ -86,7 +86,7 @@ export interface GridFSBucketReadStreamOptionsWithRevision extends GridFSBucketR
  */
 function keyForId(id: unknown): string {
   if (isObjectIdLike(id)) {
-    return (id as ObjectId).toHexString();
+    return id.toHexString();
   }
   const serialized = JSON.stringify(transformValue(id, 'serialize')) ?? 'undefined';
   return 'id-' + createHash('sha256').update(serialized).digest('hex');
