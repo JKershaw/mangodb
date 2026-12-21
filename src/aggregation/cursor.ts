@@ -3,7 +3,13 @@
  */
 import { matchesFilter } from '../query-matcher.ts';
 import { getValueByPath, setValueByPath, compareValuesForSort } from '../utils.ts';
-import { cloneDocument, valuesEqual, setOwn, deleteValueByPath } from '../document-utils.ts';
+import {
+  cloneDocument,
+  valuesEqual,
+  valueKey,
+  setOwn,
+  deleteValueByPath,
+} from '../document-utils.ts';
 import type {
   Document,
   Filter,
@@ -965,7 +971,7 @@ export class AggregationCursor<T extends Document = Document> {
 
     for (const doc of docs) {
       const groupId = evaluateExpression(groupSpec._id, doc, this.getSystemVars(doc));
-      const groupKey = JSON.stringify(groupId);
+      const groupKey = valueKey(groupId);
 
       if (!groups.has(groupKey)) {
         const accumulators = new Map<string, ReturnType<typeof createAccumulator>>();
@@ -2181,7 +2187,7 @@ export class AggregationCursor<T extends Document = Document> {
         for (const doc of windowDocs) {
           const docVars = this.getSystemVars(doc);
           const val = evaluateExpression(operatorArg, doc, docVars);
-          const key = JSON.stringify(val);
+          const key = valueKey(val);
           if (!seen.has(key)) {
             seen.add(key);
             result.push(val);

@@ -98,10 +98,10 @@ function compareKeyValues(a: unknown, b: unknown): number {
     if (nanA || nanB) return nanA === nanB ? 0 : nanA ? -1 : 1;
     return a < b ? -1 : a > b ? 1 : 0;
   }
-  if (rankA === 8) {
+  if (isObjectIdLike(a) && isObjectIdLike(b)) {
     // An ObjectId from any bson copy
-    const hexA = (a as { toHexString(): string }).toHexString();
-    const hexB = (b as { toHexString(): string }).toHexString();
+    const hexA = a.toHexString();
+    const hexB = b.toHexString();
     return hexA < hexB ? -1 : hexA > hexB ? 1 : 0;
   }
   if (a instanceof Date && b instanceof Date) {
@@ -359,10 +359,7 @@ export class IndexManager {
     if (id === undefined || id === null) {
       return null;
     }
-    if (typeof (id as { toHexString?: () => string }).toHexString === 'function') {
-      return (id as { toHexString(): string }).toHexString();
-    }
-    return String(id);
+    return isObjectIdLike(id) ? id.toHexString() : String(id);
   }
 
   /**
@@ -1175,10 +1172,7 @@ export class IndexManager {
         for (const doc of existingDocs) {
           const docId = (doc as { _id?: unknown })._id;
           if (docId !== undefined && excludeIds.size > 0) {
-            const idStr =
-              typeof (docId as { toHexString?: () => string }).toHexString === 'function'
-                ? (docId as { toHexString(): string }).toHexString()
-                : String(docId);
+            const idStr = isObjectIdLike(docId) ? docId.toHexString() : String(docId);
             if (excludeIds.has(idStr)) {
               continue;
             }

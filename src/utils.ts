@@ -1,4 +1,4 @@
-import { ObjectId } from 'bson';
+import { isObjectIdLike } from './bson-types.ts';
 import {
   getValueByPath,
   setValueByPath,
@@ -114,7 +114,7 @@ export function getTypeOrder(value: unknown): number {
   if (typeof value === 'string') return 4; // String
   if (isBinaryValue(value)) return 7; // BinData
   if (typeof value === 'object' && !Array.isArray(value)) {
-    if (value instanceof ObjectId) return 8; // ObjectId
+    if (isObjectIdLike(value)) return 8; // ObjectId
     if (value instanceof Date) return 10; // Date
     return 5; // Plain object
   }
@@ -190,7 +190,7 @@ export function compareScalarValues(a: unknown, b: unknown): number {
     return a.getTime() - b.getTime();
   }
 
-  if (a instanceof ObjectId && b instanceof ObjectId) {
+  if (isObjectIdLike(a) && isObjectIdLike(b)) {
     const aHex = a.toHexString();
     const bHex = b.toHexString();
     if (aHex < bHex) return -1;
@@ -609,7 +609,7 @@ export function formatServerValue(value: unknown): string {
   }
   if (value instanceof Date) return `new Date(${value.getTime()})`;
   if (value instanceof RegExp) return `/${value.source}/${value.flags}`;
-  if (value instanceof ObjectId) return `ObjectId('${value.toHexString()}')`;
+  if (isObjectIdLike(value)) return `ObjectId('${value.toHexString()}')`;
   if (typeof value === 'object') {
     const entries = Object.entries(value as Record<string, unknown>);
     if (entries.length === 0) return '{}';
@@ -638,7 +638,7 @@ export function serverTypeName(value: unknown): string {
   if (Array.isArray(value)) return 'array';
   if (value instanceof Date) return 'date';
   if (value instanceof RegExp) return 'regex';
-  if (value instanceof ObjectId) return 'objectId';
+  if (isObjectIdLike(value)) return 'objectId';
   return 'object';
 }
 
@@ -673,7 +673,7 @@ function describeQueryTree(filter: Record<string, unknown>): string {
       !Array.isArray(value) &&
       !(value instanceof Date) &&
       !(value instanceof RegExp) &&
-      !(value instanceof ObjectId) &&
+      !isObjectIdLike(value) &&
       Object.keys(value).length > 0 &&
       Object.keys(value).every((k) => k.startsWith('$'));
     if (!isOps) {

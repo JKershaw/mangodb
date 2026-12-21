@@ -6,6 +6,7 @@
  */
 import type { Document } from '../types.ts';
 import { setOwn } from '../document-utils.ts';
+import { isLeafValue } from '../bson-types.ts';
 
 /**
  * Actions that can be taken during document traversal.
@@ -50,7 +51,7 @@ export function traverseDocument(
           item !== null &&
           typeof item === 'object' &&
           !Array.isArray(item) &&
-          !(item instanceof Date)
+          !isLeafValue(item)
         ) {
           // Recurse into embedded documents in arrays
           const processed = traverseDocument(item as Document, callback);
@@ -64,7 +65,7 @@ export function traverseDocument(
         }
       }
       setOwn(result, key, processedArray);
-    } else if (typeof value === 'object' && !(value instanceof Date)) {
+    } else if (typeof value === 'object' && !isLeafValue(value)) {
       // Recurse into embedded documents
       const processed = traverseDocument(value as Document, callback);
       if (processed !== null) {
