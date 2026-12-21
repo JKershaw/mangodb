@@ -5,8 +5,10 @@
  * `delete*`, `replaceOne`, `findOneAnd*` and bulk operations all accepted it.
  *
  * Probed on mongod 8.2.4 through the driver 6.21 (every method below, each with `hint:
- * 'bogus_1'`): code 2, `error processing query: ns=<db>.<coll>Tree: ... planner returned
- * error :: caused by :: hint provided does not correspond to an existing index`.
+ * 'bogus_1'`): code 2 and the text `hint provided does not correspond to an existing index`.
+ * mongod 8.2 wrapped that text in the planner's dump of the query (`error processing query:
+ * ns=<db>.<coll>Tree: ... planner returned error :: caused by :: ...`); 8.3 gives it bare, and
+ * MangoDB tracks 8.3.
  *   - the command verbs (find, findOne, count, distinct, aggregate, findOneAnd*) carry
  *     codeName BadValue; the write verbs (update*, replaceOne, delete*) carry no codeName;
  *     bulkWrite throws MongoBulkWriteError with code 2.
@@ -123,8 +125,7 @@ const HINT_METHODS: Array<{
   },
 ];
 
-const HINT_MESSAGE =
-  /^error processing query: ns=[\s\S]*planner returned error :: caused by :: hint provided does not correspond to an existing index$/;
+const HINT_MESSAGE = /^hint provided does not correspond to an existing index$/;
 
 async function caught(fn: () => Promise<unknown>): Promise<Record<string, unknown> | undefined> {
   try {
@@ -170,11 +171,7 @@ describe(`hint is validated on every method that takes one (${getTestModeName()}
       const err = await caught(() => m.run(c, 'bogus_1'));
       assert.ok(err, `${m.name} accepted a hint naming no index`);
       assert.strictEqual(err.code, 2, `${m.name}: code (message: ${String(err.message)})`);
-      assert.match(
-        String(err.message),
-        /planner returned error :: caused by :: hint provided does not correspond to an existing index$/
-      );
-      assert.match(String(err.message), /^error processing query: ns=/);
+      assert.match(String(err.message), HINT_MESSAGE);
       if (m.kind === 'bulk') {
         assert.strictEqual(err.name, 'MongoBulkWriteError');
       } else {

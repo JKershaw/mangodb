@@ -26,12 +26,13 @@ Every script in `package.json`, once:
 
 Test environment variables:
 
-- `MONGODB_URI` - Run the dual-target tests against this server as well as MangoDB (CI uses `mongo:8.2`)
+- `MONGODB_URI` - Run the dual-target tests against this server as well as MangoDB (CI uses `mongo:8.3`; MangoDB tracks 8.3)
 - `FUZZ_RUNS` - Runs per fuzz property; default 100, CI uses 25. A real-MongoDB `npm test` takes over 5 minutes without it, so use `FUZZ_RUNS=25`
 - `FUZZ_SEED` - Replay a fuzz failure; every run prints its seed
 - `INDEX_SCAN_SEED` - Seed of the generated index-vs-scan test (`test/integration/indexes/index-vs-scan.test.ts`)
 - `CI=true` - The dual-target fuzz tests fail, instead of skipping, when there is no `MONGODB_URI`
 - `FUZZ_ALLOW_SKIP=true` - Lets them skip under `CI=true`. Only the CI job that has no MongoDB sets it; locally use `CI=true FUZZ_ALLOW_SKIP=true npm test` to run what CI's MangoDB job runs
+- `EXPECT_BSON_MAJOR` - `6` or `7`: `test/unit/own-bson.test.ts` fails when MangoDB's own `bson` is another major. CI sets it (`test-mangodb` 6, `test-bson7` 7, which runs `npm install --no-save bson@^7.4.0` first); unset locally
 
 ## Environment
 

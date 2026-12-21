@@ -2,7 +2,6 @@ import {
   applyProjection,
   getValueByPath,
   compareValuesForSort,
-  plannerErrorMessage,
   projectionMode,
   type ProjectionSpec,
 } from './utils.ts';
@@ -116,10 +115,6 @@ export class IndexCursor {
 export interface CursorOptions {
   /** If true, documents are pre-sorted by geo distance and should not be re-sorted */
   geoSorted?: boolean;
-  /** `<db>.<collection>`, used in planner error messages */
-  namespace?: string;
-  /** The find filter, used in planner error messages */
-  filter?: Record<string, unknown>;
   /**
    * Where iteration reads the filtered documents from without materializing
    * the collection. Yields the documents matching the filter, unsorted and in
@@ -139,8 +134,6 @@ export class MangoCursor<T extends Document = Document> {
   private hintSpec: HintSpec | null = null;
   private readonly hintValidator: HintValidator | null = null;
   private readonly geoSorted: boolean = false;
-  private readonly namespace?: string;
-  private readonly filter?: Record<string, unknown>;
   private readonly streamSource?: () => Promise<AsyncGenerator<unknown> | null>;
 
   // ---- Iteration state. Nothing here is touched by a plain toArray(). ----
@@ -176,8 +169,6 @@ export class MangoCursor<T extends Document = Document> {
     this.projectionSpec = projection || null;
     this.hintValidator = hintValidator || null;
     this.geoSorted = options?.geoSorted ?? false;
-    this.namespace = options?.namespace;
-    this.filter = options?.filter;
     this.streamSource = options?.streamSource;
   }
 
@@ -361,7 +352,7 @@ export class MangoCursor<T extends Document = Document> {
     // An unknown hint; `$natural` and an empty hint need no index (see `hintToCheck`).
     const hint = hintToCheck(this.hintSpec ?? undefined);
     if (hint && this.hintValidator && !(await this.hintValidator(hint))) {
-      throw badHintError(this.describeQuery());
+      throw badHintError();
     }
   }
 
@@ -376,10 +367,7 @@ export class MangoCursor<T extends Document = Document> {
       docs = await this.fetchDocuments();
     } catch (err) {
       if (err instanceof GeoIndexRequiredError) {
-        throw new GeoIndexRequiredError(
-          err.operator,
-          plannerErrorMessage(this.describeQuery(), 'unable to find index for $geoNear query')
-        );
+        throw new GeoIndexRequiredError(err.operator);
       }
       throw err;
     }
@@ -630,19 +618,5 @@ export class MangoCursor<T extends Document = Document> {
     } finally {
       if (!this.closedFlag) await this.close();
     }
-  }
-
-  /**
-   * Describe this query the way the server prints it in planner errors.
-   */
-  private describeQuery() {
-    return {
-      namespace: this.namespace,
-      filter: this.filter,
-      sort: this.sortSpec,
-      projection: this.projectionSpec,
-      limit: this.limitValue,
-      skip: this.skipValue,
-    };
   }
 }

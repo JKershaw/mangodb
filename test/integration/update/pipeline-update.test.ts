@@ -12,6 +12,7 @@ import assert from 'node:assert';
 import {
   createTestClient,
   getTestModeName,
+  isMongoDBMode,
   type TestClient,
   type TestCollection,
   type Document,
@@ -326,7 +327,10 @@ describe(`Pipeline-style updates (${getTestModeName()})`, () => {
       const coll = await fresh();
       const e = await failure(coll.updateOne({ _id: 99 }, [{ $documents: [{ x: 1 }] }]));
       assert.strictEqual(e.code, 73);
-      assert.strictEqual(e.message, "'$documents' can only be run with {aggregate: 1}");
+      assert.strictEqual(
+        e.message,
+        "'$documents' can only be run with database or cluster-level aggregation {aggregate: 1}"
+      );
     });
 
     it('a stage the server does not know is code 40324, with its codeName', async () => {
@@ -429,7 +433,7 @@ describe(`Pipeline-style updates (${getTestModeName()})`, () => {
 
   describe('arrayFilters cannot go with a pipeline', () => {
     const UPDATE_TEXT = 'arrayFilters may not be specified for pipeline-style updates';
-    const FAM_TEXT = 'Cannot specify arrayFilters and a pipeline update';
+    const FAM_TEXT = "Cannot specify 'arrayFilters' and a pipeline update";
     const pipeline = [{ $set: { z: 1 } }];
     const arrayFilters = [{ x: 1 }];
 
@@ -500,11 +504,28 @@ describe(`Pipeline-style updates (${getTestModeName()})`, () => {
       assert.ok((await coll.findOne({ k: 1 }))?.t instanceof Date);
     });
 
-    it('$$CLUSTER_TIME is a Timestamp in an update', async () => {
+    it('$$CLUSTER_TIME is an error in an update on a standalone server (code 10071200)', async () => {
+      // A fresh standalone mongod 8.3 refuses the variable in an update, as in aggregate; the
+      // same server answered with a fixed Timestamp later in a long suite run (8.2 always did), so
+      // the server is allowed either answer. MangoDB is a standalone server and always refuses.
       const coll = await fresh();
-      await coll.updateMany({}, [{ $set: { t: '$$CLUSTER_TIME' } }]);
-      const docs = await all(coll);
-      assert.ok(docs.every((d) => (d.t as { _bsontype?: string })?._bsontype === 'Timestamp'));
+      let failed: Failure | undefined;
+      try {
+        await coll.updateMany({}, [{ $set: { t: '$$CLUSTER_TIME' } }]);
+      } catch (e) {
+        failed = e as Failure;
+      }
+      if (failed === undefined) {
+        assert.ok(isMongoDBMode(), 'MangoDB must refuse $$CLUSTER_TIME');
+        const docs = await all(coll);
+        assert.ok(docs.every((d) => (d.t as { _bsontype?: string })?._bsontype === 'Timestamp'));
+        return;
+      }
+      assert.strictEqual(failed.code, 10071200);
+      assert.strictEqual(
+        failed.message,
+        'system variable $$CLUSTER_TIME is not available in standalone mode'
+      );
     });
 
     it('$$CLUSTER_TIME is an error in aggregate on a standalone server (code 10071200)', async () => {

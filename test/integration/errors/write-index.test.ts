@@ -2,7 +2,8 @@
  * MAN-13: exact server errors for writes (update operators, replacements,
  * duplicate keys), index management and collection rename.
  *
- * Every expected value below was taken from a real mongod 8.2.
+ * Every expected value below was taken from a real mongod 8.2, except `dropIndex` of a missing
+ * index, which is the 8.3 answer (it does nothing).
  *
  * How the driver surfaces a failure depends on the command that failed:
  * - `insert`/`update`/`delete` report failures as write errors; the driver
@@ -1120,22 +1121,25 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
       });
     });
 
-    it('missing index by name', async () => {
+    // MongoDB 8.3 does nothing here; 8.2 and earlier threw 27 IndexNotFound. MangoDB tracks 8.3.
+    it('missing index by name does nothing', async () => {
       const coll = await withDoc({});
-      await assertServerError(() => coll.dropIndex('nope_1'), {
-        code: 27,
-        codeName: 'IndexNotFound',
-        message: 'index not found with name [nope_1]',
-      });
+      await coll.createIndex({ a: 1 });
+      await coll.dropIndex('nope_1');
+      assert.deepStrictEqual(
+        (await coll.indexes()).map((i: { name: string }) => i.name),
+        ['_id_', 'a_1']
+      );
     });
 
-    it('missing index by key', async () => {
+    it('missing index by key does nothing', async () => {
       const coll = await withDoc({});
-      await assertServerError(() => coll.dropIndex({ nope: 1, b: -1 }), {
-        code: 27,
-        codeName: 'IndexNotFound',
-        message: "can't find index with key: { nope: 1, b: -1 }",
-      });
+      await coll.createIndex({ a: 1 });
+      await coll.dropIndex({ nope: 1, b: -1 });
+      assert.deepStrictEqual(
+        (await coll.indexes()).map((i: { name: string }) => i.name),
+        ['_id_', 'a_1']
+      );
     });
 
     it('missing collection', async () => {

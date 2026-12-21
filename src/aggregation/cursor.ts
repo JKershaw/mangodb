@@ -27,8 +27,12 @@ import { traverseDocument } from './traverse.ts';
 import { partitionDocuments, sortPartition } from './partition.ts';
 import { densify, type DensifySpec } from './densify.ts';
 import { applyLocf, applyLinearFill } from './gap-fill.ts';
-import { distanceToGeometry, parseNearQuery, GeoNearIndexRequiredError } from '../geo/index.ts';
-import type { Timestamp } from 'bson';
+import {
+  distanceToGeometry,
+  parseNearQuery,
+  invalidNearPointMessage,
+  GeoNearIndexRequiredError,
+} from '../geo/index.ts';
 import { MongoServerError } from '../errors.ts';
 import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
 import { operators } from './operators/index.ts';
@@ -196,8 +200,6 @@ export class AggregationCursor<T extends Document = Document> {
   /** True for $lookup/$unionWith/$facet sub-pipelines. */
   private readonly subPipeline: boolean;
   private pipelineNow?: Date;
-  /** `$$CLUSTER_TIME`: given by an update, absent (an error to read) in an aggregate. */
-  private readonly clusterTime?: Timestamp;
   /** An update prints the whole input document in a `$replaceRoot` error; an aggregate prints what the expression reads. */
   private readonly wholeDocumentInErrors: boolean;
 
@@ -205,13 +207,12 @@ export class AggregationCursor<T extends Document = Document> {
     source: () => Promise<T[]>,
     pipeline: PipelineStage[],
     dbContext?: AggregationDbContext,
-    options?: { subPipeline?: boolean; clusterTime?: Timestamp; wholeDocumentInErrors?: boolean }
+    options?: { subPipeline?: boolean; wholeDocumentInErrors?: boolean }
   ) {
     this.source = source;
     this.pipeline = pipeline;
     this.dbContext = dbContext;
     this.subPipeline = options?.subPipeline ?? false;
-    this.clusterTime = options?.clusterTime;
     this.wholeDocumentInErrors = options?.wholeDocumentInErrors ?? false;
   }
 
@@ -297,7 +298,10 @@ export class AggregationCursor<T extends Document = Document> {
         );
       }
       if (!databaseLevel && names[0] === '$documents') {
-        throw stageError("'$documents' can only be run with {aggregate: 1}", 73);
+        throw stageError(
+          "'$documents' can only be run with database or cluster-level aggregation {aggregate: 1}",
+          73
+        );
       }
     }
 
@@ -327,7 +331,7 @@ export class AggregationCursor<T extends Document = Document> {
    * Uses shared $$NOW date for consistency across pipeline.
    */
   private getSystemVars(doc: Document): ReturnType<typeof createSystemVars> {
-    return createSystemVars(doc, this.pipelineNow, this.clusterTime);
+    return createSystemVars(doc, this.pipelineNow);
   }
 
   async toArray(): Promise<Document[]> {
@@ -643,7 +647,7 @@ export class AggregationCursor<T extends Document = Document> {
   private execDocuments(spec: unknown): Document[] {
     // Evaluate expression to get array of documents
     // Use empty doc and system vars since there's no input document
-    const systemVars = createSystemVars({}, this.pipelineNow, this.clusterTime);
+    const systemVars = createSystemVars({}, this.pipelineNow);
     const result = evaluateExpression(spec, {}, systemVars);
 
     if (!Array.isArray(result)) {
@@ -2920,7 +2924,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
     const nearQuery = parseNearQuery(spec.near);
     if (!nearQuery) {
-      throw stageError(`invalid argument in geo near query: ${Object.keys(spec.near)[0]}`, 2);
+      throw stageError(invalidNearPointMessage(spec.near), 2);
     }
 
     // Determine the geo field - either specified by 'key' or find from index

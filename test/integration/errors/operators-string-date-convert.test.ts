@@ -187,10 +187,11 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
     it('$split with a non-string separator', async () => {
       await assertServerError(
         project({ $split: ['$s', '$arr'] }),
+        // 8.2: code 10503900 and 'a string'; 8.3 takes a regular expression too.
         loc(
-          10503900,
+          40086,
           exec(
-            '$split requires an expression that evaluates to a string as a second argument, found: array'
+            '$split requires an expression that evaluates to a string or regular expression as a second argument, found: array'
           )
         )
       );
@@ -238,13 +239,6 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
       await assertServerError(
         project({ $trim: { input: '$s', chars: '$n' } }),
         loc(50700, exec("$trim requires 'chars' to be a string, got 5 (of type int) instead."))
-      );
-    });
-
-    it('$toString with an object', async () => {
-      await assertServerError(
-        project({ $toString: '$obj' }),
-        conversion('Unsupported conversion from object to string in $convert with no onError value')
       );
     });
 
@@ -307,7 +301,11 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
     it("$replaceOne with a non-string 'find' and a null input", async () => {
       await assertServerError(
         project({ $replaceOne: { input: '$nul', find: '$n', replacement: 'b' } }),
-        loc(10503901, exec("$replaceOne requires that 'find' be a string, found: 5"))
+        // 8.2: code 10503901 and 'a string'; 8.3 takes a regular expression too.
+        loc(
+          10503903,
+          exec("$replaceOne requires that 'find' be a string or regular expression, found: 5")
+        )
       );
     });
 
@@ -563,11 +561,19 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
       );
     });
 
+    // 8.2 said 'Did not consume any digits' here; 8.3 says 'Invalid number'.
     it('$toDouble with no digits', async () => {
       await assertServerError(
         project({ $toDouble: '$s' }),
+        conversion("Failed to parse number 'abc' in $convert with no onError value: Invalid number")
+      );
+    });
+
+    it('$toDouble with trailing garbage has no full stop (8.3)', async () => {
+      await assertServerError(
+        project({ $toDouble: '$ns' }),
         conversion(
-          "Failed to parse number 'abc' in $convert with no onError value: Did not consume any digits"
+          "Failed to parse number '12abc' in $convert with no onError value: Did not consume whole string"
         )
       );
     });
@@ -670,13 +676,6 @@ describe(`Operator errors: string, date, conversion (${getTestModeName()})`, () 
       await assertServerError(
         project({ $toObjectId: '$n' }),
         conversion('Unsupported conversion from int to objectId in $convert with no onError value')
-      );
-    });
-
-    it('$convert object to string', async () => {
-      await assertServerError(
-        project({ $convert: { input: '$obj', to: 'string' } }),
-        conversion('Unsupported conversion from object to string in $convert with no onError value')
       );
     });
 
