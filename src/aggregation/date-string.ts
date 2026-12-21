@@ -1,438 +1,956 @@
 /**
  * The one string-to-date parser: `$toDate`, `$convert {to: 'date'}` and `$dateFromString` (with no
- * `format`) all call `parseDateString`. `new Date(string)` was used before; V8 and the server
- * disagree both ways ('12' is 2001-12-01 in V8 and an error on the server, '20240102' and
- * '2024-W01' are dates on the server and NaN in V8).
+ * `format`) all call `parseDateString`. `new Date(string)` answered before; V8 and the server
+ * disagree both ways ('12' was 2001-12-01, the server's 241; '20240102', '2024-W01' and 'Jan 5
+ * 2024 +1 day' are dates on the server and Invalid Date in V8).
  *
- * The server hands the string to timelib, PHP's free-form date parser, and refuses a string that
- * has no complete date. This is a hand-written subset of that grammar, built from a corpus of
- * strings run through mongod 8.2.4 (`test/integration/aggregation/string-to-date.test.ts` holds it,
- * with the server's answer). The three entry points give the same answer for every string probed
- * (the error text and code included), so there is one parser and no per-operator switch.
+ * The server gives the string to timelib, PHP's free-form date scanner. This is that scanner, rule
+ * for rule: at each position every rule is tried, the LONGEST match wins and the earlier rule wins
+ * a tie, then the rule's handler updates one parse state (year/month/day, time, zone, relative
+ * offsets). Spaces, tabs, commas, dots and newlines between tokens are skipped; a character no
+ * rule matches is an error. What looks like a quirk is mostly this: '0304' after a date is the
+ * rule `gnunocolon` (hour, minute), '10000-01-01' is that rule on '1000' and then `gnudateshort`
+ * on '0-01-01' (year 2000), 'x' after a date is a military time zone, 'monday' after a time
+ * clears the time (UNHAVE_TIME), 'Jan 5T' is refused because the separator class of `datenoyear`
+ * is lower case only.
  *
- * A string is: [weekday] date [time] [zone] [weekday], or [time] [zone] date, with spaces, tabs or
- * newlines around and between the parts.
+ * The result is the state resolved in timelib's order: first/last day of, weekday, then the
+ * relative years, months, days, hours, minutes and seconds added, then first/last day of again,
+ * then business days (which share timelib's single 'special' slot with 'first monday of').
  *
- * DATES
- *   2024-01-02  2024-1-2  24-01-02 (two-digit year: 70-99 is 19xx, 00-69 is 20xx; one to four
- *               digits, three or four are literal)  +2024-01-02  -0001-01-01
- *   20240102                        2024-01  2024-5 (the first of the month)
- *   2024-W01  2024-W01-3  2024W013  (ISO week, day 0-7, 0 is the Sunday before; week 01-53)
- *   2024-001  2024001               (only 001-031 are read, as the day of January)
- *   2024/01/02  1/2/2024 (month first)  1/2/24
- *   31-12-2024  31.12.2024  2.1.2024 (day first, four-digit year)
- *   Jan 5 2024  Jan 5, 2024  Jan-05-2024  5 Jan 2024  5th January 2024  5-Jan-2024  2024-Jan-05
- *   Jan 2024  2024 Jan (the first of the month)  Jan 5 03:04:05 2024 (ctime)
- *   month names: full or three letters, any case, 'sept', an optional '.'
- *   @1700000000  @1700000000.5  (seconds since 1970, fraction truncated to milliseconds)
- * TIME (after the date, or before it)
- *   03:04  03:04:05  03:04:05.123 (any number of fraction digits, cut to milliseconds, a bare '.'
- *   is fine, ',' is not)  T03 (hour alone needs the T)  030405 (after a T or compact date)
- *   3pm  3:04 PM  12 am  3:04:05 p.m. (hour 1-12, no fraction)  separator T, t or spaces
- *   hour 0-23, minute 0-59, second 0-59 (24:00:00 and :60 are refused)
- * ZONE (applied, the result is UTC)
- *   Z  UTC  GMT  +01:00  +0100  +01  +1  +1:30  -0530 (hours up to 24, minutes up to 59)
- *   GMT+1 (upper case GMT only)  EST EDT CST CDT MST MDT PST PDT CET CEST BST JST (any case)
- * WEEKDAY: Mon / Monday before or after the date. A weekday that is not the date's moves the date
- *   forward to the next such day ('Mon, 05 Jan 2024', a Friday, is Jan 8), as on the server.
- * A calendar date that does not exist (Feb 30, month 13) is refused, as is anything else.
+ * Which of the server's two 241 texts a refused string gets is a rule, not a guess: a string the
+ * scan or the validity checks reject (a second date, time or zone, a time or date out of range,
+ * a word no rule knows) is "Error parsing date string '<s>'"; a string that scans and checks out
+ * but leaves the year, month or day unset ('2024', '3pm', 'tomorrow', 'Jan 5', 'noon') is "an
+ * incomplete date/time string has been found, with elements missing: "<s>"". Both texts are
+ * produced; timelib's per-character diagnostics after the first one are not. '@' seconds beyond
+ * 9223372036854, and a date beyond the server's 64-bit microsecond range (about +-292277 years),
+ * are code 159 (Overflow casting from a lower-precision duration to a higher-precision duration),
+ * which `onError` does not catch.
  *
- * NOT READ (the server accepts these; here they are a parse failure, a stricter answer): the
- * military zone letters ('2024-01-02x' is 11:00Z, a bare 'T' is 07:00Z), other zone names and
- * 'UTC+1', relative words ('tomorrow', '+1 week'), 'THHMM' (the server reads '0304' as 03:03:50),
- * ordinal days above 031, years of five digits and more, '@' timestamps beyond the date range
- * (the server raises 159 there), and the timelib quirks around them. Add a corpus row for any
- * string that matters and make this match it.
+ * Quirks of the server's arithmetic that are reproduced: 'hhmm' sets no microseconds, so the
+ * answer is 9.999999 s early ('0304' is 03:03:50.000) until a word that resets the time
+ * (tomorrow, monday, midnight, '@') has been read; the total in microseconds is cut to
+ * milliseconds toward zero (a ceiling before 1970); '@s.fraction' assigns the fraction while
+ * '@s' leaves an earlier '+1 msec'; 'ago' negates everything but the microseconds; a numeric
+ * '+2 friday' keeps the time of day and 'next friday' resets it; a CLF date ('10/Oct/2000:13:55:36
+ * -0700') does not mark its zone as read.
+ *
+ * The scanner covers: ISO dates (1-4 digit parts, +/- signs, 'YYYYMMDD', 'YYYY-MM', 'YYYY-DDD'
+ * as timelib reads it, ISO weeks), slash, dotted and dashed numeric dates, every month-name form
+ * (words, abbreviations, upper case roman numerals; also with a time right after), exif and CLF
+ * dates, times (24 and 12 hour, 'T' forms, fractions, 'hhmm' and 'hhmmss' without colons), zones
+ * (offsets including +hhmmss, 'GMT+1', the 144 abbreviations the server knows, military letters),
+ * weekday names, 'tomorrow' 'yesterday' 'today' 'now' 'midnight' 'noon', '@seconds', 'back of
+ * 7pm', and the relative forms: '+1 day', '2 weeks ago', 'next month', 'last friday', 'monday
+ * next week', 'first day of next month', 'third friday of next month', '+3 weekdays', and the
+ * ms/usec units.
+ *
+ * NOT READ: an instant outside what a JavaScript Date holds (+-8.64e15 ms, year 275760) but inside
+ * the server's range. The server answers a date for '+275761-01-01' and '@8640000000001'; a
+ * Date cannot hold it, so here it is the 241 parse failure. Named zones ('Europe/Paris') and zone
+ * words outside the table ('CHAST') are refused by the server too and are not a gap.
  */
+import { MongoServerError } from '../errors.ts';
 
-const MONTH_NAMES =
-  'january|february|march|april|may|june|july|august|september|october|november|december|' +
-  'jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec';
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-const WEEKDAY_NAMES =
-  'sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat';
-const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+/** Seconds east of UTC for the zone words the server knows (up to four letters, lower case). */
+const ZONES: Record<string, number> = Object.fromEntries(
+  (
+    'a:3600,acdt:37800,acst:34200,addt:-7200,adt:-10800,aedt:39600,aest:36000,ahdt:-32400,' +
+    'ahst:-36000,akdt:-28800,akst:-32400,amt:-13840,apt:-10800,ast:-14400,awdt:32400,awst:28800,' +
+    'awt:-10800,b:7200,bdst:7200,bdt:-36000,bmt:-14309,bst:3600,c:10800,cast:34200,cat:7200,' +
+    'cddt:-14400,cdt:-18000,cemt:10800,cest:7200,cet:3600,chst:36000,cmt:-15408,cpt:-18000,' +
+    'cst:-21600,cwt:-18000,d:14400,dmt:-1521,e:18000,eat:10800,eddt:-10800,edt:-14400,' +
+    'eest:10800,eet:7200,emt:-26248,ept:-14400,est:-18000,ewt:-14400,f:21600,ffmt:-14660,' +
+    'fmt:-4056,g:25200,gdt:39600,gmt:0,gst:36000,h:28800,hdt:-34200,hkst:32400,hkt:28800,' +
+    'hmt:-19776,hpt:-34200,hst:-36000,hwt:-34200,i:32400,iddt:14400,idt:10800,imt:25025,' +
+    'ist:7200,jdt:36000,jmt:8440,jst:32400,k:36000,kdt:36000,kmt:5736,kst:30600,l:39600,' +
+    'lst:9394,m:43200,mddt:-18000,mdst:16279,mdt:-21600,mest:7200,met:3600,mmt:9017,' +
+    'mpt:-21600,msd:14400,msk:10800,mst:-25200,mwt:-21600,n:-3600,nddt:-5400,ndt:-9052,' +
+    'npt:-9000,nst:-12600,nwt:-9000,nzdt:46800,nzmt:41400,nzst:43200,o:-7200,p:-10800,' +
+    'pddt:-21600,pdt:-25200,pkst:21600,pkt:18000,plmt:25590,pmt:-13236,ppmt:-17340,' +
+    'ppt:-25200,pst:-28800,pwt:-25200,q:-14400,qmt:-18840,r:-18000,rmt:5794,s:-21600,' +
+    'sast:7200,sdmt:-16800,sjmt:-20173,smt:-13884,sst:-39600,t:-25200,tbmt:10751,tmt:12344,' +
+    'u:-28800,uct:0,utc:0,v:-32400,w:-36000,wast:7200,wat:3600,wemt:7200,west:3600,wet:0,' +
+    'wib:25200,wit:32400,wita:28800,wmt:5040,x:-39600,y:-43200,yddt:-25200,ydt:-28800,' +
+    'ypt:-28800,yst:-32400,ywt:-28800,z:0'
+  )
+    .split(',')
+    .map((entry) => {
+      const [name, seconds] = entry.split(':');
+      return [name, Number(seconds)];
+    })
+);
 
-/** Offsets, in minutes east of UTC, of the zone abbreviations that are read. */
-const ZONE_ABBREVIATIONS: Record<string, number> = {
-  z: 0,
-  utc: 0,
-  gmt: 0,
-  est: -5 * 60,
-  edt: -4 * 60,
-  cst: -6 * 60,
-  cdt: -5 * 60,
-  mst: -7 * 60,
-  mdt: -6 * 60,
-  pst: -8 * 60,
-  pdt: -7 * 60,
-  cet: 60,
-  cest: 2 * 60,
-  bst: 60,
-  jst: 9 * 60,
+const UNSET = -9999999;
+/** Beyond this many seconds from 1970 the server's own arithmetic overflows (error 159). */
+const MAX_EPOCH_SECONDS = 9223372036854;
+
+// ---------------------------------------------------------------------------------------------
+// The parse state, as timelib's `timelib_time` and its `relative` part.
+
+interface Relative {
+  y: number;
+  m: number;
+  d: number;
+  h: number;
+  i: number;
+  s: number;
+  us: number;
+  /** 0-6 (Sunday = 0); negative once 'ago' has turned it round. */
+  weekday: number;
+  /** 0: the next such day after today, 1: today counts, 2: within the week of the date. */
+  weekdayBehavior: number;
+  haveWeekday: boolean;
+  /** 'first day of' = 1, 'last day of' = 2. */
+  firstLast: 0 | 1 | 2;
+  /** 'first monday of' = 1, 'last friday of' = 2. */
+  dayOfWeekInMonth: 0 | 1 | 2;
+  /** '+3 weekdays': business days to add, when given. */
+  weekdays?: number;
+}
+
+interface State {
+  y: number;
+  m: number;
+  d: number;
+  h: number;
+  i: number;
+  s: number;
+  us: number;
+  haveDate: boolean;
+  haveTime: number;
+  haveZone: number;
+  /** The time came from 'hhmm' (see the rule). */
+  hhmm: boolean;
+  /** Some word has reset the time (UNHAVE_TIME), which also sets its microseconds. */
+  unhaveSeen: boolean;
+  /** '@' seconds beyond the server's arithmetic: raised once the whole string has scanned. */
+  overflow: boolean;
+  /** Seconds east of UTC. */
+  zone: number;
+  rel: Relative;
+}
+
+/** A refusal: 'parse' for 'Error parsing date string', 'incomplete' for the other text. */
+class Refused extends Error {}
+
+const fail = (): never => {
+  throw new Refused();
 };
 
-const MONTH = `(${MONTH_NAMES})\\.?(?![a-z])`;
-const WEEKDAY = `(${WEEKDAY_NAMES})(?![a-z])`;
-const DAY_SUFFIX = '(?:st|nd|rd|th)?';
-
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-
-interface Ymd {
-  year: number;
-  month: number;
-  day: number;
-  /** Days to add after the date is built (an ISO week date or a weekday that disagrees). */
-  length: number;
+function haveDate(st: State): void {
+  if (st.haveDate) fail();
+  st.haveDate = true;
+}
+function haveTime(st: State): void {
+  if (st.haveTime) fail();
+  st.haveTime = 1;
+  st.h = st.i = st.s = st.us = 0;
+}
+function unhaveTime(st: State): void {
+  st.haveTime = 0;
+  st.hhmm = false;
+  st.unhaveSeen = true;
+  st.h = st.i = st.s = st.us = 0;
+}
+function unhaveDate(st: State): void {
+  st.haveDate = false;
+  st.y = st.m = st.d = UNSET;
+}
+function haveZone(st: State): void {
+  if (st.haveZone) fail();
+  st.haveZone = 1;
 }
 
-interface Clock {
-  hour: number;
-  minute: number;
-  second: number;
-  millisecond: number;
-  length: number;
+/** timelib's TIMELIB_PROCESS_YEAR: a year of fewer than four digits and under 100 is windowed. */
+function processYear(value: number, length: number): number {
+  if (length >= 4 || value >= 100) return value;
+  return value < 70 ? value + 2000 : value + 1900;
 }
 
-/** The year as written: one or two digits take the 70/69 pivot, three or four are literal. */
-function yearFrom(digits: string): number {
-  const n = Number(digits);
-  if (digits.length > 2) return n;
-  return n < 70 ? 2000 + n : 1900 + n;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const ROMAN_MONTHS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+const month = (name: string): number => {
+  const roman = ROMAN_MONTHS.indexOf(name);
+  return roman >= 0 ? roman + 1 : MONTHS.indexOf(name.toLowerCase().slice(0, 3)) + 1;
+};
+
+/** 'a.m.' / 'p.m.' added to an hour 1-12. */
+function meridian(hour: number, text: string): number {
+  const pm = text.toLowerCase().startsWith('p');
+  if (pm) return hour === 12 ? 12 : hour + 12;
+  return hour === 12 ? 0 : hour;
 }
 
-function monthNumber(name: string): number {
-  return MONTHS.indexOf(name.toLowerCase().slice(0, 3)) + 1;
+// ---------------------------------------------------------------------------------------------
+// Relative units.
+
+type Unit = 'us' | 's' | 'i' | 'h' | 'd' | 'm' | 'y' | 'weekday' | 'weekdays';
+const RELATIVE_UNITS: Record<string, [Unit, number]> = {};
+function unitNames(names: string[], unit: Unit, multiplier: number): void {
+  for (const name of names) RELATIVE_UNITS[name] = [unit, multiplier];
+}
+unitNames(['ms', 'msec', 'msecs', 'millisecond', 'milliseconds'], 'us', 1000);
+unitNames(
+  ['usec', 'usecs', '\u00b5s', '\u00b5sec', '\u00b5secs', 'microsecond', 'microseconds'],
+  'us',
+  1
+);
+unitNames(['sec', 'secs', 'second', 'seconds'], 's', 1);
+unitNames(['min', 'mins', 'minute', 'minutes'], 'i', 1);
+unitNames(['hour', 'hours'], 'h', 1);
+unitNames(['day', 'days'], 'd', 1);
+unitNames(['week', 'weeks'], 'd', 7);
+unitNames(['fortnight', 'fortnights', 'forthnight', 'forthnights'], 'd', 14);
+unitNames(['month', 'months'], 'm', 1);
+unitNames(['year', 'years'], 'y', 1);
+unitNames(['weekday', 'weekdays'], 'weekdays', 0);
+const FULL_DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+FULL_DAYS.forEach((name, index) => {
+  unitNames([name, name + 's', name.slice(0, 3)], 'weekday', index);
+});
+
+const RELATIVE_TEXT: Record<string, [number, number]> = {
+  first: [1, 0],
+  next: [1, 0],
+  second: [2, 0],
+  third: [3, 0],
+  fourth: [4, 0],
+  fifth: [5, 0],
+  sixth: [6, 0],
+  seventh: [7, 0],
+  eight: [8, 0],
+  eighth: [8, 0],
+  ninth: [9, 0],
+  tenth: [10, 0],
+  eleventh: [11, 0],
+  twelfth: [12, 0],
+  last: [-1, 0],
+  previous: [-1, 0],
+  this: [0, 1],
+};
+
+/** timelib_set_relative: add `amount` of the unit named `word` to the relative part. */
+function setRelative(
+  st: State,
+  word: string,
+  amount: number,
+  behavior: number,
+  keepTime = false
+): void {
+  const entry = RELATIVE_UNITS[word.toLowerCase()];
+  if (!entry) return fail();
+  const [unit, multiplier] = entry;
+  const rel = st.rel;
+  switch (unit) {
+    case 'us':
+      rel.us += amount * multiplier;
+      break;
+    case 's':
+      rel.s += amount * multiplier;
+      break;
+    case 'i':
+      rel.i += amount * multiplier;
+      break;
+    case 'h':
+      rel.h += amount * multiplier;
+      break;
+    case 'd':
+      rel.d += amount * multiplier;
+      break;
+    case 'm':
+      rel.m += amount * multiplier;
+      break;
+    case 'y':
+      rel.y += amount * multiplier;
+      break;
+    case 'weekday':
+      rel.haveWeekday = true;
+      // '+2 friday' keeps the time of day, 'next friday' resets it
+      if (!keepTime) unhaveTime(st);
+      rel.d += (amount > 0 ? amount - 1 : amount) * 7;
+      rel.weekday = multiplier;
+      rel.weekdayBehavior = behavior;
+      break;
+    case 'weekdays':
+      // timelib has one 'special' slot: '+3 weekdays' replaces 'first monday of' in it
+      rel.dayOfWeekInMonth = 0;
+      rel.weekdays = amount;
+      break;
+  }
 }
 
-function isLeap(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+// ---------------------------------------------------------------------------------------------
+// Rules.
+
+const SP = '[ \\t]+';
+const H24 = '(?:2[0-4]|[01]?[0-9])';
+const H24LZ = '(?:2[0-4]|[01][0-9])';
+const H12 = '(?:1[0-2]|0?[1-9])';
+const MIN = '[0-5]?[0-9]';
+const MINLZ = '[0-5][0-9]';
+const SEC = '(?:60|[0-5]?[0-9])';
+const SECLZ = '(?:60|[0-5][0-9])';
+const TZ_OFFSET = `[+-](?:${H24LZ}:${MINLZ}:${SECLZ}|${H24LZ}${MINLZ}${SECLZ}|${H24}(?::?(?:${MIN}))?)`;
+const MERIDIAN = '[ap]\\.?m\\.?(?=[ \\t]|$)';
+const MONTH = '(?:1[0-2]|0?[0-9])';
+const MONTHLZ = '(?:1[0-2]|0[0-9])';
+const DAY = '(?:3[01]|[0-2]?[0-9])(?:st|nd|rd|th)?';
+const DAYLZ = '(?:3[01]|[0-2][0-9])';
+const DAYOFYEAR = '(?:36[0-6]|3[0-5][0-9]|[12][0-9][0-9]|0[1-9][0-9]|00[1-9])';
+const WEEKOFYEAR = '(?:5[0-3]|[1-4][0-9]|0[1-9])';
+const MONTHFULL =
+  'january|february|march|april|may|june|july|august|september|october|november|december';
+const MONTHABBR = 'jan|feb|mar|apr|may|jun|jul|aug|sept|sep|oct|nov|dec';
+// Roman numerals are month names too, upper case only: '5 VI 2024' (the `ROMAN` placeholder is
+// expanded by `rule`, which compiles such rules without the 'i' flag)
+const ROMAN = '¤';
+const ROMAN_PATTERN = '(?:XII|XI|X|IX|VIII|VII|VI|V|IV|III|II|I)';
+const MONTHTEXT = `(?:${MONTHFULL}|${MONTHABBR}|${ROMAN})`;
+const DAYTEXT =
+  '(?:' + FULL_DAYS.map((d) => `${d}s|${d}|${d.slice(0, 3)}`).join('|') + '|weekdays|weekday)';
+const RELNUMBER_TEXT =
+  'first|second|third|fourth|fifth|sixth|seventh|eighth|eight|ninth|tenth|eleventh|twelfth';
+const RELTEXT_TEXT = 'next|last|previous|this';
+const RELUNIT =
+  '(?:(?:msec|millisecond|microsecond|usec|\u00b5sec|second|sec|minute|min|hour|day|fortnight|forthnight|month|year)s?|weeks|' +
+  DAYTEXT +
+  '|ms|\u00b5s)';
+const DAYSEP = '[ .\\t-]*';
+// timelib's separator class is a plain character class, so it matches lower case only ('Jan 5T' is
+// a refusal, 'Jan 5t' is not); the rules that use it are compiled with the letters expanded to
+// both cases by `ci` instead of the 'i' flag.
+const TIME_SEP = '§';
+const TIME_SEP_CLASS = '[,.stndrh\\t ]';
+/** Expand each bare letter of a pattern to [xX] (escapes, classes and the § placeholder stay). */
+function ci(pattern: string): string {
+  let out = '';
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      out += ch + pattern[++i];
+    } else if (ch === '[') {
+      inClass = true;
+      out += ch;
+    } else if (ch === ']') {
+      inClass = false;
+      out += ch;
+    } else if (!inClass && /[a-z]/i.test(ch)) {
+      out += `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return isLeap(year) ? 29 : 28;
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+type Match = RegExpExecArray;
+
+interface Rule {
+  re: RegExp;
+  handle: (m: Match, st: State) => void;
 }
 
-/** Midnight UTC of a calendar date (`Date.UTC` would read years 0-99 as 1900-1999). */
-function dayStart(year: number, month: number, day: number): number {
-  const d = new Date(0);
-  d.setUTCFullYear(year, month - 1, day);
-  return d.getTime();
+const rules: Rule[] = [];
+function rule(pattern: string, handle: (m: Match, st: State) => void, flags = 'iy'): void {
+  if (pattern.includes(TIME_SEP) || pattern.includes(ROMAN)) {
+    // `(?:...)` groups and the lookahead `(?=` of the pattern have no letters, so `ci` is safe.
+    pattern = ci(pattern).replaceAll(TIME_SEP, TIME_SEP_CLASS).replaceAll(ROMAN, ROMAN_PATTERN);
+    flags = 'y';
+  }
+  rules.push({ re: new RegExp(pattern, flags), handle });
 }
 
-/** The date at the start of `s` and how many characters it took, or null. */
-function matchDate(s: string): Ymd | null {
-  let m: RegExpExecArray | null;
+const num = (text: string): number => parseInt(text, 10);
 
-  // ISO week date: 2024-W01, 2024-W01-3, 2024W013
-  if ((m = /^(\d{4})-?w(\d{2})(?:-?([0-7]))?(?!\d)/i.exec(s))) {
-    const week = Number(m[2]);
-    if (week < 1 || week > 53) return null;
-    const year = Number(m[1]);
-    const jan4 = new Date(dayStart(year, 1, 4));
-    const mondayOfWeek1 = jan4.getTime() - ((jan4.getUTCDay() + 6) % 7) * MS_PER_DAY;
-    const isoDay = m[3] === undefined ? 1 : Number(m[3]);
-    const date = new Date(mondayOfWeek1 + ((week - 1) * 7 + isoDay - 1) * MS_PER_DAY);
-    return {
-      year: date.getUTCFullYear(),
-      month: date.getUTCMonth() + 1,
-      day: date.getUTCDate(),
-      length: m[0].length,
-    };
+// --- words
+rule('yesterday', (_m, st) => {
+  unhaveTime(st);
+  st.rel.d = -1;
+});
+rule('now', () => {});
+rule('noon', (_m, st) => {
+  unhaveTime(st);
+  haveTime(st);
+  st.h = 12;
+});
+rule('midnight|today', (_m, st) => unhaveTime(st));
+rule('tomorrow', (_m, st) => {
+  unhaveTime(st);
+  st.rel.d = 1;
+});
+
+// --- @seconds and @seconds.fraction
+function timestamp(seconds: number, microseconds: number | undefined, st: State): void {
+  if (Math.abs(seconds) > MAX_EPOCH_SECONDS) st.overflow = true;
+  unhaveDate(st);
+  unhaveTime(st);
+  haveZone(st);
+  st.y = 1970;
+  st.m = 1;
+  st.d = 1;
+  st.zone = 0;
+  st.rel.s += seconds;
+  // '@' assigns the fraction (an earlier '+1 msec' is dropped) and adds to the seconds
+  if (microseconds !== undefined) st.rel.us = microseconds;
+}
+rule('@(-?[0-9]+)\\.([0-9]{1,6})', (m, st) => {
+  const sign = m[1].startsWith('-') ? -1 : 1;
+  timestamp(num(m[1]), sign * num(m[2].padEnd(6, '0')), st);
+});
+rule('@(-?[0-9]+)', (m, st) => timestamp(num(m[1]), undefined, st));
+
+// --- first/last day of, back of / front of, weekday of
+rule('(first|last) day of', (m, st) => {
+  unhaveTime(st);
+  st.rel.firstLast = m[1].toLowerCase() === 'first' ? 1 : 2;
+});
+rule(`(back|front) of (${H24})(?:(?:${SP})?(${MERIDIAN}))?`, (m, st) => {
+  unhaveTime(st);
+  haveTime(st);
+  let hour = num(m[2]);
+  if (m[1].toLowerCase() === 'back') {
+    st.i = 15;
+  } else {
+    hour -= 1;
+    st.i = 45;
   }
-  // 20240102
-  if ((m = /^(\d{4})(\d{2})(\d{2})(?!\d)/.exec(s))) {
-    return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]), length: m[0].length };
+  st.h = m[3] ? meridian(hour, m[3]) : hour;
+});
+rule(
+  `(${RELNUMBER_TEXT}|${RELTEXT_TEXT})${SP}(${FULL_DAYS.map((d) => `${d}s|${d}|${d.slice(0, 3)}`).join('|')})${SP}of`,
+  (m, st) => {
+    const [amount] = RELATIVE_TEXT[m[1].toLowerCase()];
+    st.rel.dayOfWeekInMonth = amount > 0 ? 1 : 2;
+    st.rel.weekdays = undefined;
+    setRelative(st, m[2], amount, amount > 0 ? 1 : 0);
   }
-  // 2024001 and 2024-001: only 001-031 are read, as the day of January
-  if ((m = /^(\d{4})-?(0[0-3]\d)(?![\d-])/.exec(s))) {
-    return { year: Number(m[1]), month: 1, day: Number(m[2]), length: m[0].length };
+);
+
+// --- times
+function clock12(m: Match, st: State, offset: number): void {
+  haveTime(st);
+  const hour = num(m[offset]);
+  if (m[offset + 1]) st.i = num(m[offset + 1]);
+  if (m[offset + 2]) st.s = num(m[offset + 2]);
+  st.h = meridian(hour, m[offset + 3]);
+}
+rule(`(${H12})(?:${SP})?(${MERIDIAN})`, (m, st) => {
+  haveTime(st);
+  st.h = meridian(num(m[1]), m[2]);
+});
+rule(`(${H12})[:.](${MINLZ})()(?:${SP})?(${MERIDIAN})`, (m, st) => clock12(m, st, 1));
+rule(`(${H12})[:.](${MIN})[:.](${SECLZ})(?:${SP})?(${MERIDIAN})`, (m, st) => clock12(m, st, 1));
+
+function clock24(m: Match, st: State): void {
+  haveTime(st);
+  st.h = num(m[1]);
+  if (m[2] !== undefined) st.i = num(m[2]);
+  if (m[3] !== undefined) st.s = num(m[3]);
+  if (m[4] !== undefined) st.us = num(m[4].padEnd(6, '0').slice(0, 6));
+}
+rule(`t(${H24})`, clock24);
+rule(`t?(${H24})[:.](${MIN})`, clock24);
+rule(`t?(${H24})[:.](${MIN})[:.](${SEC})`, clock24);
+rule(`t?(${H24})[:.](${MIN})[:.](${SEC})\\.([0-9]+)`, clock24);
+
+// 'hhmm' (a time when none is set yet, otherwise the year) and 'hhmmss'
+rule(`t?(${H24LZ})(${MINLZ})`, (m, st) => {
+  if (st.haveTime === 0) {
+    st.haveTime = 1;
+    st.h = num(m[1]);
+    st.i = num(m[2]);
+    st.s = 0;
+    st.hhmm = true;
+  } else if (st.haveTime === 1) {
+    st.y = num(m[1] + m[2]);
+    st.haveTime++;
+  } else {
+    fail();
   }
-  // 31-12-2024, 31.12.2024 (day first, four-digit year)
-  if ((m = /^(\d{1,2})[-.](\d{1,2})[-.](\d{4})(?!\d)/.exec(s))) {
-    return { year: Number(m[3]), month: Number(m[2]), day: Number(m[1]), length: m[0].length };
+});
+rule(`t?(${H24LZ})(${MINLZ})(${SECLZ})`, (m, st) => {
+  haveTime(st);
+  st.h = num(m[1]);
+  st.i = num(m[2]);
+  st.s = num(m[3]);
+});
+
+// --- dates
+function ymd(st: State, y: number, m: number, d: number): void {
+  haveDate(st);
+  st.y = y;
+  st.m = m;
+  st.d = d;
+}
+const numeric =
+  (yearGroup: number, monthGroup: number, dayGroup: number, process = false) =>
+  (m: Match, st: State) => {
+    const yearText = m[yearGroup];
+    const year = process
+      ? processYear(num(yearText.replace(/^[+-]/, '')), yearText.length)
+      : num(yearText);
+    ymd(st, year, num(m[monthGroup]), num(m[dayGroup]));
+  };
+
+rule(`(${MONTH})/(${DAY})(?:/([0-9]{1,4}))?`, (m, st) => {
+  haveDate(st);
+  st.m = num(m[1]);
+  st.d = num(m[2]);
+  if (m[3] !== undefined) st.y = processYear(num(m[3]), m[3].length);
+});
+rule(`([+-]?[0-9]{4})-(${MONTHLZ})-(${DAYLZ})`, numeric(1, 2, 3));
+rule(`([0-9]{4})/(${MONTHLZ})/(${DAYLZ})/?`, numeric(1, 2, 3));
+rule(`([0-9]{4})/(${MONTH})/(${DAY})`, numeric(1, 2, 3));
+rule(`([0-9]{2})-(${MONTHLZ})-(${DAYLZ})`, numeric(1, 2, 3, true));
+rule(`([+-][0-9]{5,19})-(${MONTHLZ})-(${DAYLZ})`, numeric(1, 2, 3));
+rule(`([0-9]{4})-(${MONTH})`, (m, st) => ymd(st, num(m[1]), num(m[2]), 1));
+rule(`([0-9]{1,4})-(${MONTH})-(${DAY})`, numeric(1, 2, 3, true));
+rule(`(${DAY})${DAYSEP}(${MONTHTEXT})${DAYSEP}([0-9]{1,4})`, (m, st) =>
+  ymd(st, processYear(num(m[3]), m[3].length), month(m[2]), num(m[1]))
+);
+rule(`(${DAY})[.\\t-](${MONTH})[.-]([0-9]{4})`, (m, st) =>
+  ymd(st, num(m[3]), num(m[2]), num(m[1]))
+);
+rule(`(${DAY})[.\\t](${MONTH})\\.([0-9]{2})`, (m, st) =>
+  ymd(st, processYear(num(m[3]), 2), num(m[2]), num(m[1]))
+);
+rule(`(${MONTHTEXT})${DAYSEP}([0-9]{4})`, (m, st) => ymd(st, num(m[2]), month(m[1]), 1));
+rule(`([0-9]{4})${DAYSEP}(${MONTHTEXT})`, (m, st) => ymd(st, num(m[1]), month(m[2]), 1));
+rule(`(${MONTHTEXT})${DAYSEP}(${DAY})${TIME_SEP}+([0-9]{1,4})`, (m, st) =>
+  ymd(st, processYear(num(m[3]), m[3].length), month(m[1]), num(m[2]))
+);
+rule(`(${MONTHTEXT})${DAYSEP}(${DAY})(?:${TIME_SEP}+|$)`, (m, st) => {
+  haveDate(st);
+  st.m = month(m[1]);
+  st.d = num(m[2]);
+  // The server's answer after '@0 Jan 5' is the incomplete one: this rule leaves no year.
+  st.y = UNSET;
+});
+rule(`(${DAY})${DAYSEP}(${MONTHTEXT})`, (m, st) => {
+  haveDate(st);
+  st.m = month(m[2]);
+  st.d = num(m[1]);
+});
+rule(`([0-9]{4})(${MONTHLZ})(${DAYLZ})`, numeric(1, 2, 3));
+// 'YYYY-DDD' and 'YYYYDDD': timelib sets month 1 and the day to the day of the year, so only
+// 001-031 survive the validity check, as on the server.
+rule(`([0-9]{4})[.-]?(${DAYOFYEAR})`, (m, st) => ymd(st, num(m[1]), 1, num(m[2])));
+
+function isoWeek(m: Match, st: State): void {
+  haveDate(st);
+  const year = num(m[1]);
+  const week = num(m[2]);
+  const day = m[3] === undefined ? 1 : num(m[3]);
+  st.y = year;
+  st.m = 1;
+  st.d = 1;
+  const jan1 = new Date(0);
+  jan1.setUTCFullYear(year, 0, 1);
+  const dow = jan1.getUTCDay();
+  st.rel.d = -(dow > 4 ? dow - 7 : dow) + (week - 1) * 7 + day;
+}
+rule(`([0-9]{4})-?W(${WEEKOFYEAR})-?([0-7])`, isoWeek);
+rule(`([0-9]{4})-?W(${WEEKOFYEAR})`, isoWeek);
+rule(`(${MONTHABBR})-(${DAYLZ})-([0-9]{1,4})`, (m, st) =>
+  ymd(st, processYear(num(m[3]), m[3].length), month(m[1]), num(m[2]))
+);
+rule(`([0-9]{1,4})-(${MONTHABBR})-(${DAYLZ})`, (m, st) =>
+  ymd(st, processYear(num(m[1]), m[1].length), month(m[2]), num(m[3]))
+);
+rule('([0-9]{4})', (m, st) => {
+  st.y = num(m[1]);
+});
+
+// --- 'Jan 5 03:04' read as one token (the date has no year; 'Jan 5 03:04:05 2024' gets it after)
+const dateNoYear = `(${MONTHTEXT})${DAYSEP}(${DAY})${TIME_SEP}+`;
+function dateWithTime(m: Match, st: State, twelve: boolean): void {
+  haveDate(st);
+  st.m = month(m[1]);
+  st.d = num(m[2]);
+  haveTime(st);
+  const hour = num(m[3]);
+  st.i = num(m[4]);
+  if (m[5]) st.s = num(m[5]);
+  st.h = twelve ? meridian(hour, m[6]) : hour;
+}
+rule(`${dateNoYear}(${H12})[:.](${MINLZ})()(?:${SP})?(${MERIDIAN})`, (m, st) =>
+  dateWithTime(m, st, true)
+);
+rule(`${dateNoYear}(${H12})[:.](${MIN})[:.](${SECLZ})(?:${SP})?(${MERIDIAN})`, (m, st) =>
+  dateWithTime(m, st, true)
+);
+rule(`${dateNoYear}t?(${H24})[:.](${MIN})`, (m, st) => dateWithTime(m, st, false));
+rule(`${dateNoYear}t?(${H24})[:.](${MIN})[:.](${SEC})`, (m, st) => dateWithTime(m, st, false));
+
+// --- 'ago', weekday names, relative text
+rule('ago', (_m, st) => {
+  const rel = st.rel;
+  rel.y = -rel.y;
+  rel.m = -rel.m;
+  rel.d = -rel.d;
+  rel.h = -rel.h;
+  rel.i = -rel.i;
+  rel.s = -rel.s;
+  rel.weekday = -rel.weekday;
+  if (rel.weekday === 0) rel.weekday = -7;
+  if (rel.weekdays !== undefined) rel.weekdays = -rel.weekdays;
+});
+rule(DAYTEXT, (m, st) => {
+  const entry = RELATIVE_UNITS[m[0].toLowerCase()];
+  if (!entry) return fail();
+  unhaveTime(st);
+  st.rel.haveWeekday = true;
+  // The word 'weekday(s)' on its own sets the weekday number 1 on the server: it acts as 'monday'.
+  st.rel.weekday = entry[0] === 'weekday' ? entry[1] : 1;
+  if (st.rel.weekdayBehavior !== 2) st.rel.weekdayBehavior = 1;
+});
+rule(`(${RELTEXT_TEXT})${SP}week`, (m, st) => {
+  const [amount] = RELATIVE_TEXT[m[1].toLowerCase()];
+  st.rel.d += amount * 7;
+  st.rel.weekdayBehavior = 2;
+  if (!st.rel.haveWeekday) {
+    st.rel.haveWeekday = true;
+    st.rel.weekday = 1;
   }
-  // 2024-01-02, 24-01-02, +2024-01-02, -0001-01-01
-  if ((m = /^([+-]?)(\d{1,4})-(\d{1,2})-(\d{1,2})(?!\d)/.exec(s))) {
-    if (m[1] !== '' && m[2].length !== 4) return null;
-    const year = m[1] === '' ? yearFrom(m[2]) : Number(m[1] + m[2]);
-    return { year, month: Number(m[3]), day: Number(m[4]), length: m[0].length };
+});
+rule(`(${RELNUMBER_TEXT}|${RELTEXT_TEXT})${SP}(${RELUNIT})`, (m, st) => {
+  const [amount, behavior] = RELATIVE_TEXT[m[1].toLowerCase()];
+  setRelative(st, m[2], amount, behavior);
+});
+rule(`(${MONTHFULL}|${MONTHABBR})`, (m, st) => {
+  haveDate(st);
+  st.m = month(m[1]);
+});
+
+// --- exif 'YYYY:MM:DD HH:MM:SS' and the common log format '10/Oct/2000:13:55:36 -0700'
+rule(`([0-9]{4}):(${MONTHLZ}):(${DAYLZ}) (${H24LZ}):(${MINLZ}):(${SECLZ})`, (m, st) => {
+  ymd(st, num(m[1]), num(m[2]), num(m[3]));
+  haveTime(st);
+  st.h = num(m[4]);
+  st.i = num(m[5]);
+  st.s = num(m[6]);
+});
+rule(
+  `(${DAY})/(${MONTHABBR})/([0-9]{4}):(${H24LZ}):(${MINLZ}):(${SECLZ}) (${TZ_OFFSET})`,
+  (m, st) => {
+    ymd(st, num(m[3]), month(m[2]), num(m[1]));
+    haveTime(st);
+    st.h = num(m[4]);
+    st.i = num(m[5]);
+    st.s = num(m[6]);
+    // timelib does not mark a zone as read here, so another zone may follow or precede it
+    st.zone = offsetSeconds(m[7]);
   }
-  // 2024-01, 2024-5
-  if ((m = /^(\d{4})-(\d{1,2})(?![\d-])/.exec(s))) {
-    return { year: Number(m[1]), month: Number(m[2]), day: 1, length: m[0].length };
+);
+
+// --- zones
+/** timelib's offset reading: 'H', 'HH', 'H:MM', 'HH:M', 'HH:MM', 'HHMM' and 'HMM' after a sign. */
+function offsetSeconds(text: string): number {
+  const unprefixed = text.replace(/^GMT/, '');
+  const sign = unprefixed.startsWith('-') ? -1 : 1;
+  const body = unprefixed.replace(/^[+-]/, '');
+  let hours: number;
+  let minutes = 0;
+  let seconds = 0;
+  if (body.includes(':')) {
+    const [h, m, sec] = body.split(':');
+    hours = num(h);
+    minutes = m === '' || m === undefined ? 0 : num(m);
+    seconds = sec === undefined ? 0 : num(sec);
+  } else if (body.length <= 2) {
+    hours = num(body);
+  } else if (body.length === 6) {
+    hours = num(body.slice(0, 2));
+    minutes = num(body.slice(2, 4));
+    seconds = num(body.slice(4));
+  } else {
+    const value = num(body);
+    hours = Math.floor(value / 100);
+    minutes = value % 100;
   }
-  // 2024/01/02
-  if ((m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?!\d)/.exec(s))) {
-    return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]), length: m[0].length };
+  return sign * (hours * 3600 + minutes * 60 + seconds);
+}
+rule(
+  `(?:GMT)?${TZ_OFFSET}`,
+  (m, st) => {
+    haveZone(st);
+    st.zone = offsetSeconds(m[0]);
+  },
+  'y'
+);
+rule('\\(?([a-z]{1,6})\\)?', (m, st) => {
+  haveZone(st);
+  const seconds = ZONES[m[1].toLowerCase()];
+  if (seconds === undefined) return fail();
+  st.zone = seconds;
+});
+
+// 'Jan 5 03:04'-style tokens above are listed after the plain date rules on purpose: the longest
+// match decides, and on a tie the earlier rule (the time rules, then the dates) wins.
+
+rule(`([+-]*${'[ \\t]*'}[0-9]{1,13})[ \\t]*(${RELUNIT}|week)`, (m, st) => {
+  const digits = m[1].replace(/[ \t]/g, '');
+  const signs = digits.match(/[+-]/g) ?? [];
+  const negative = signs.filter((s) => s === '-').length % 2 === 1;
+  const amount = num(digits.replace(/[+-]/g, '')) * (negative ? -1 : 1);
+  setRelative(st, m[2], amount, 1, true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Resolving the state to an instant.
+
+function daysInMonth(year: number, monthNumber: number): number {
+  if (monthNumber === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
   }
-  // 1/2/2024 (month first)
-  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{1,4})(?!\d)/.exec(s))) {
-    return { year: yearFrom(m[3]), month: Number(m[1]), day: Number(m[2]), length: m[0].length };
+  return [4, 6, 9, 11].includes(monthNumber) ? 30 : 31;
+}
+
+/** timelib's do_adjust_for_weekday, on the date before the relative offsets are added. */
+function adjustForWeekday(date: { y: number; m: number; d: number }, rel: Relative): void {
+  const normalized = new Date(0);
+  normalized.setUTCFullYear(date.y, date.m - 1, date.d);
+  date.y = normalized.getUTCFullYear();
+  date.m = normalized.getUTCMonth() + 1;
+  date.d = normalized.getUTCDate();
+  const current = normalized.getUTCDay();
+  let weekday = rel.weekday;
+  if (rel.weekdayBehavior === 2) {
+    if (current === 0 && weekday !== 0) weekday -= 7;
+    if (weekday === 0 && current !== 0) weekday = 7;
+    date.d += weekday - current;
+    return;
   }
-  // Jan 5 2024, Jan 5, 2024, Jan-05-2024, Jan 5th 24
-  if (
-    (m = new RegExp(
-      `^${MONTH}[ \\t.-]*(\\d{1,2})(?!\\d)${DAY_SUFFIX}(?:[,.-][ \\t]*|[ \\t]+)(\\d{4}|\\d{2})(?!\\d)`,
-      'i'
-    ).exec(s))
-  ) {
-    return {
-      year: yearFrom(m[3]),
-      month: monthNumber(m[1]),
-      day: Number(m[2]),
-      length: m[0].length,
-    };
+  let difference = weekday - current;
+  if ((rel.d < 0 && difference < 0) || (rel.d >= 0 && difference <= -rel.weekdayBehavior)) {
+    difference += 7;
   }
-  // 5 Jan 2024, 5th January 2024, 5-Jan-2024, 05-Jan-24
-  if (
-    (m = new RegExp(
-      `^(\\d{1,2})${DAY_SUFFIX}[ \\t.-]*${MONTH}[ \\t.,-]*(\\d{4}|\\d{2})(?!\\d)`,
-      'i'
-    ).exec(s))
-  ) {
-    return {
-      year: yearFrom(m[3]),
-      month: monthNumber(m[2]),
-      day: Number(m[1]),
-      length: m[0].length,
-    };
+  if (weekday >= 0) {
+    date.d += difference;
+  } else {
+    date.d -= 7 - (Math.abs(weekday) - current);
   }
-  // 2024-Jan-05
-  if ((m = new RegExp(`^(\\d{4})-${MONTH}-(\\d{1,2})(?!\\d)`, 'i').exec(s))) {
-    return {
-      year: Number(m[1]),
-      month: monthNumber(m[2]),
-      day: Number(m[3]),
-      length: m[0].length,
-    };
-  }
-  // Jan 2024
-  if ((m = new RegExp(`^${MONTH}[ \\t]+(\\d{4})(?!\\d)`, 'i').exec(s))) {
-    return { year: Number(m[2]), month: monthNumber(m[1]), day: 1, length: m[0].length };
-  }
-  // 2024 Jan
-  if ((m = new RegExp(`^(\\d{4})[ \\t]+${MONTH}`, 'i').exec(s))) {
-    return { year: Number(m[1]), month: monthNumber(m[2]), day: 1, length: m[0].length };
-  }
-  return null;
 }
 
 /**
- * A time of day at the start of `s`. An hour alone needs the `T` (`afterT`) or a meridian; six
- * digits (hhmmss) need the `T` or `compact`.
+ * timelib's do_adjust_special_weekday: the days to move for `count` business days from `day`.
+ * Whole groups of five are a week; the rest skips the weekend it would cross, and a start on a
+ * weekend counts as the nearest end of it.
  */
-function matchTime(s: string, afterT: boolean, compact: boolean): Clock | null {
-  const meridian = /^[ \t]*([ap])\.?m\.?(?![a-z])/i;
-  let m: RegExpExecArray | null;
-  if ((m = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d*))?)?(?![\d:.,])/.exec(s))) {
-    let hour = Number(m[1]);
-    const minute = Number(m[2]);
-    const second = m[3] === undefined ? 0 : Number(m[3]);
-    let length = m[0].length;
-    const mer = meridian.exec(s.slice(length));
-    if (mer) {
-      if (m[4] !== undefined || hour < 1 || hour > 12) return null;
-      hour = (hour % 12) + (mer[1].toLowerCase() === 'p' ? 12 : 0);
-      length += mer[0].length;
+function businessDays(day: Date, count: number): number {
+  const dow = day.getUTCDay();
+  let move = Math.trunc(count / 5) * 7;
+  const rem = count % 5;
+  if (count > 0) {
+    if (rem === 0) {
+      if (dow === 0) move -= 2;
+      else if (dow === 6) move -= 1;
+    } else if (dow === 6) {
+      move += 1;
+    } else if (dow + rem > 5) {
+      move += 2;
     }
-    if (hour > 23 || minute > 59 || second > 59) return null;
-    const millisecond = m[4] ? Number(m[4].slice(0, 3).padEnd(3, '0')) : 0;
-    return { hour, minute, second, millisecond, length };
+  } else if (rem === 0) {
+    if (dow === 6) move += 2;
+    else if (dow === 0) move += 1;
+  } else if (dow === 0) {
+    move -= 1;
+  } else if (dow + rem < 1) {
+    move -= 2;
   }
-  // 3pm, 12 am
-  if ((m = /^(\d{1,2})(?![\d:.,])/.exec(s))) {
-    const mer = meridian.exec(s.slice(m[0].length));
-    let hour = Number(m[1]);
-    if (mer) {
-      if (hour < 1 || hour > 12) return null;
-      hour = (hour % 12) + (mer[1].toLowerCase() === 'p' ? 12 : 0);
-      return { hour, minute: 0, second: 0, millisecond: 0, length: m[0].length + mer[0].length };
-    }
-    if (!afterT || hour > 23) return null;
-    return { hour, minute: 0, second: 0, millisecond: 0, length: m[0].length };
-  }
-  if ((afterT || compact) && (m = /^(\d{2})(\d{2})(\d{2})(?!\d)/.exec(s))) {
-    const [hour, minute, second] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    if (hour > 23 || minute > 59 || second > 59) return null;
-    return { hour, minute, second, millisecond: 0, length: m[0].length };
-  }
-  return null;
+  return move + rem;
 }
 
-/** An offset like +01:00, +0100, +01, +1, +1:30, +123 in minutes east, with its length. */
-function matchOffset(s: string): { minutes: number; length: number } | null {
-  const m = /^([+-])(?:(\d{1,2}):(\d{1,2})|(\d{2})(\d{2})|(\d)(\d{2})|(\d{1,2}))(?![\d:])/.exec(s);
-  if (!m) return null;
-  const hours = Number(m[2] ?? m[4] ?? m[6] ?? m[8]);
-  const minutes = Number(m[3] ?? m[5] ?? m[7] ?? 0);
-  if (hours > 24 || minutes > 59) return null;
-  return { minutes: (m[1] === '-' ? -1 : 1) * (hours * 60 + minutes), length: m[0].length };
+function firstLastDayOf(date: { y: number; m: number; d: number }, which: 1 | 2): void {
+  if (which === 1) {
+    date.d = 1;
+  } else {
+    date.d = 0;
+    date.m += 1;
+  }
+  normalizeDate(date);
 }
 
-/** A zone at the start of `s`, in minutes east of UTC, with its length. */
-function matchZone(s: string): { minutes: number; length: number } | null {
-  const named = /^([a-z]+)(?![a-z])/i.exec(s);
-  if (named) {
-    const name = named[1].toLowerCase();
-    if (!(name in ZONE_ABBREVIATIONS)) return null;
-    let length = named[0].length;
-    let minutes = ZONE_ABBREVIATIONS[name];
-    if (named[1] === 'GMT') {
-      const offset = matchOffset(s.slice(length));
-      if (offset) {
-        minutes = offset.minutes;
-        length += offset.length;
-      }
-    }
-    return { minutes, length };
-  }
-  return matchOffset(s);
+function normalizeDate(date: { y: number; m: number; d: number }): void {
+  const normalized = new Date(0);
+  normalized.setUTCFullYear(date.y, date.m - 1, date.d);
+  date.y = normalized.getUTCFullYear();
+  date.m = normalized.getUTCMonth() + 1;
+  date.d = normalized.getUTCDate();
 }
 
-/** What follows a date (or precedes it): optional time and zone, then optionally a weekday. */
-interface Tail {
-  clock?: Clock;
-  zone?: number;
-  weekday?: number;
-}
-
-/**
- * Read `[sep] time [zone]`, `[sep] zone` and a trailing weekday up to the end of `s`.
- * @param compact the date was written 20240102, so 'hhmmss' may follow a space
- */
-function parseTail(s: string, compact: boolean): Tail | null {
-  const tail: Tail = {};
-  let rest = s;
-  const sep = /^(?:[ \t]*t(?=[ \t]*\d)[ \t]*|,?[ \t]+)/i.exec(rest);
-  let afterT = false;
-  if (sep) {
-    afterT = /t/i.test(sep[0]);
-    rest = rest.slice(sep[0].length);
-  }
-  if (rest === '') return sep && afterT ? null : tail;
-  const clock = matchTime(rest, afterT, compact);
-  if (clock) {
-    tail.clock = clock;
-    rest = rest.slice(clock.length);
-  } else if (afterT) {
-    return null;
-  }
-  const spaced = /^[ \t]*/.exec(rest) as RegExpExecArray;
-  const zone = matchZone(rest.slice(spaced[0].length));
-  if (zone) {
-    tail.zone = zone.minutes;
-    rest = rest.slice(spaced[0].length + zone.length);
-  }
-  const trailing = new RegExp(`^[ \\t,]*${WEEKDAY}$`, 'i').exec(rest);
-  if (trailing) {
-    tail.weekday = WEEKDAYS.indexOf(trailing[1].toLowerCase().slice(0, 3));
-    return tail;
-  }
-  return rest === '' ? tail : null;
-}
-
-function build(date: Ymd, tail: Tail, weekday: number | undefined): Date | null {
-  const { year, month, day } = date;
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
-  let ms = dayStart(year, month, day);
-  const wanted = tail.weekday ?? weekday;
-  if (wanted !== undefined) {
-    const current = new Date(ms).getUTCDay();
-    ms += ((wanted - current + 7) % 7) * MS_PER_DAY;
-  }
-  const c = tail.clock;
-  if (c) ms += ((c.hour * 60 + c.minute) * 60 + c.second) * 1000 + c.millisecond;
-  if (tail.zone !== undefined) ms -= tail.zone * 60 * 1000;
-  const result = new Date(ms);
-  return isNaN(result.getTime()) ? null : result;
-}
-
-/**
- * Parse a date string as the server does; null when the server refuses it (or, for the forms
- * listed above as not read, when it would accept it).
- */
-export function parseDateString(input: string): Date | null {
-  let s = input.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
-  if (s === '') return null;
-
-  // @1700000000, @1700000000.5
-  const epoch = /^@(-?)(\d+)(?:\.(\d*))?$/.exec(s);
-  if (epoch) {
-    const seconds = Number(epoch[2]);
-    const fraction = epoch[3] ? Number(epoch[3].slice(0, 3).padEnd(3, '0')) : 0;
-    if (epoch[1] === '-' && fraction !== 0) return null;
-    const result = new Date((epoch[1] === '-' ? -seconds : seconds) * 1000 + fraction);
-    return isNaN(result.getTime()) ? null : result;
-  }
-
-  // A leading weekday: 'Fri, 05 Jan 2024', 'Monday 2024-01-05'
-  let weekday: number | undefined;
-  const lead = new RegExp(`^${WEEKDAY}[ \\t]*,?[ \\t]*`, 'i').exec(s);
-  if (lead) {
-    weekday = WEEKDAYS.indexOf(lead[1].toLowerCase().slice(0, 3));
-    s = s.slice(lead[0].length);
-  }
-
-  // ctime: 'Jan 5 03:04:05 2024' is 'Jan 5 2024 03:04:05'
-  s = s.replace(
-    new RegExp(
-      `^(${MONTH_NAMES})\\.?([ \\t]+\\d{1,2})([ \\t]+\\d{1,2}:\\d{2}(?::\\d{2})?)[ \\t]+(\\d{4})(?!\\d)`,
-      'i'
-    ),
-    '$1$2 $4$3'
+const overflow = (): MongoServerError =>
+  new MongoServerError(
+    'Overflow casting from a lower-precision duration to a higher-precision duration',
+    159
   );
 
-  const date = matchDate(s);
-  if (date) {
-    const tail = parseTail(s.slice(date.length), /^\d{8}/.test(s));
-    return tail ? build(date, tail, weekday) : null;
-  }
+/** Seconds from 1970 for a proleptic Gregorian date, in plain arithmetic (no Date range limit). */
+function approximateEpochSeconds(year: number, monthNumber: number, day: number): number {
+  const y = year + Math.floor((monthNumber - 1) / 12);
+  const mo = (((monthNumber - 1) % 12) + 12) % 12;
+  const shifted = mo < 2 ? y - 1 : y;
+  const era = Math.floor(shifted / 400);
+  const yoe = shifted - era * 400;
+  const doy = Math.floor((153 * (mo < 2 ? mo + 10 : mo - 2) + 2) / 5);
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return (era * 146097 + doe - 719468 + day - 1) * 86400;
+}
 
-  // Time first: '03:04:05 2024-01-02', 'T03:04 Jan 5 2024'
-  const lead2 = /^t?[ \t]*/i.exec(s) as RegExpExecArray;
-  const clock = matchTime(s.slice(lead2[0].length), /^t/i.test(s), false);
-  if (!clock) return null;
-  let rest = s.slice(lead2[0].length + clock.length);
-  const spaced = /^[ \t]*/.exec(rest) as RegExpExecArray;
-  const zone = matchZone(rest.slice(spaced[0].length));
-  const tail: Tail = { clock };
-  if (zone) {
-    tail.zone = zone.minutes;
-    rest = rest.slice(spaced[0].length + zone.length);
+function resolve(st: State): Date | null {
+  const rel = st.rel;
+  const date = { y: st.y, m: st.m, d: st.d };
+  // 'first monday of' / 'last friday of': the month is fixed first, the weekday is found in it
+  if (rel.dayOfWeekInMonth === 1) {
+    date.d = 1;
+    date.m += rel.m;
+    rel.m = 0;
+  } else if (rel.dayOfWeekInMonth === 2) {
+    date.d = 1;
+    date.m += rel.m + 1;
+    rel.m = 0;
   }
-  rest = rest.replace(/^[ \t]+/, '');
-  const wd = new RegExp(`^${WEEKDAY}[ \\t]*,?[ \\t]*`, 'i').exec(rest);
-  if (wd) {
-    weekday = WEEKDAYS.indexOf(wd[1].toLowerCase().slice(0, 3));
-    rest = rest.slice(wd[0].length);
+  // timelib applies first/last day of before the weekday and again after the offsets
+  if (rel.firstLast !== 0) firstLastDayOf(date, rel.firstLast);
+  if (rel.haveWeekday) {
+    adjustForWeekday(date, rel);
+    normalizeDate(date);
   }
-  const dateAfter = matchDate(rest);
-  if (!dateAfter || dateAfter.length !== rest.length) return null;
-  return build(dateAfter, tail, weekday);
+  const y = date.y + rel.y;
+  let m = date.m + rel.m;
+  let d = date.d + rel.d;
+  if (rel.firstLast === 1) {
+    d = 1;
+  } else if (rel.firstLast === 2) {
+    d = 0;
+    m += 1;
+  }
+  const day = new Date(0);
+  day.setUTCFullYear(y, m - 1, d);
+  const clock = ((st.h + rel.h) * 3600 + (st.i + rel.i) * 60 + (st.s + rel.s) - st.zone) * 1000;
+  // 'hhmm' sets no microseconds, so they stay at timelib's UNSET value of -9999999 until some word
+  // resets the time: '0304' is 03:04:00 minus 9.999999 s ('0304' is 03:03:50.000, and 03:03:50.001
+  // in year 0304).
+  const micro = st.us + rel.us - (st.hhmm && !st.unhaveSeen ? 9999999 : 0);
+  const carry = Math.floor(micro / 1000);
+  const remainder = micro - carry * 1000;
+  let ms = day.getTime() + clock + carry;
+  if (Number.isNaN(ms)) {
+    // Past what a JavaScript Date holds: the server still answers up to its own 64-bit limit
+    const seconds = approximateEpochSeconds(y, m, d) + clock / 1000;
+    if (Math.abs(seconds) > MAX_EPOCH_SECONDS) throw overflow();
+    return null;
+  }
+  // Business days count from the date the offsets above (hours and seconds too) land on
+  if (rel.weekdays !== undefined)
+    ms += businessDays(new Date(ms + st.zone * 1000), rel.weekdays) * 86400000;
+  // The server cuts the total in microseconds to milliseconds toward zero: a floor after 1970 and
+  // a ceiling before it ('0060-01-01 00:00:00.000001' is .001).
+  if (ms < 0 && remainder > 0) ms += 1;
+  const result = new Date(ms);
+  return Number.isNaN(result.getTime()) ? null : result;
+}
+
+function scan(input: string): State {
+  const st: State = {
+    y: UNSET,
+    m: UNSET,
+    d: UNSET,
+    h: 0,
+    i: 0,
+    s: 0,
+    us: 0,
+    haveDate: false,
+    haveTime: 0,
+    haveZone: 0,
+    hhmm: false,
+    unhaveSeen: false,
+    overflow: false,
+    zone: 0,
+    rel: {
+      y: 0,
+      m: 0,
+      d: 0,
+      h: 0,
+      i: 0,
+      s: 0,
+      us: 0,
+      weekday: 0,
+      weekdayBehavior: 0,
+      haveWeekday: false,
+      firstLast: 0,
+      dayOfWeekInMonth: 0,
+    },
+  };
+  let position = 0;
+  const text = input;
+  while (position < text.length) {
+    if (/[ .,\t\n]/.test(text[position])) {
+      position++;
+      continue;
+    }
+    let best: Rule | undefined;
+    let bestMatch: Match | undefined;
+    for (const candidate of rules) {
+      candidate.re.lastIndex = position;
+      const match = candidate.re.exec(text);
+      if (match && (!bestMatch || match[0].length > bestMatch[0].length)) {
+        best = candidate;
+        bestMatch = match;
+      }
+    }
+    if (!best || !bestMatch || bestMatch[0].length === 0) return fail();
+    best.handle(bestMatch, st);
+    position += bestMatch[0].length;
+  }
+  // What timelib only warns about, the server refuses
+  if (st.haveTime && (st.h < 0 || st.h > 23 || st.i < 0 || st.i > 59 || st.s < 0 || st.s > 59)) {
+    return fail();
+  }
+  if (st.haveDate) {
+    const year = st.y;
+    if (st.m < 1 || st.m > 12 || st.d < 1 || st.d > daysInMonth(year, st.m)) return fail();
+  }
+  return st;
+}
+
+/** True when the string scanned but names no whole date: 'today', '3pm', '2024', 'Jan 5'. */
+function isIncomplete(st: State): boolean {
+  return st.y === UNSET || st.m === UNSET || st.d === UNSET;
 }
 
 /**
- * The server's text for a string it cannot read. When timelib finds no error but not a whole date
- * either ('2024', '3:04', 'today', 'Jan 5', '1/2'), the message says the date is incomplete;
- * otherwise it is 'Error parsing date string', to which the server adds timelib's per-character
- * diagnostics (not reproduced here).
+ * Parse a date string as the server does. Throws the server's 241 ConversionFailure for a string
+ * it refuses (the text that goes with it: "Error parsing date string" or "an incomplete
+ * date/time string"), and its 159 for '@' seconds out of range.
  */
-export function dateStringError(input: string): string {
-  const s = input.trim();
-  const incomplete =
-    (input !== '' && s === '') ||
-    /^[tT]?\d{1,2}[:.]\d{1,2}(?:[:.]\d{1,2})?(?:[ \t]*(?:z|utc|gmt|[+-]\d{1,2}(?::?\d{2})?))?$/i.test(
-      s
-    ) ||
-    /^\d{4}$/.test(s) ||
-    /^([01]\d|2[0-3])[0-5]\d([0-5]\d)$/.test(s) ||
-    /^[+-]\d{1,4}$/.test(s) ||
-    new RegExp(`^(today|now|tomorrow|yesterday|midnight|noon|${WEEKDAY_NAMES})$`, 'i').test(s) ||
-    new RegExp(`^(${MONTH_NAMES})\\.?[ \\t]+\\d{1,2}${DAY_SUFFIX}$`, 'i').test(s) ||
-    /^\d{1,2}\/\d{1,2}$/.test(s);
-  return incomplete
-    ? `an incomplete date/time string has been found, with elements missing: "${input}"`
-    : `Error parsing date string '${input}'`;
+export function parseDateString(input: string): Date {
+  const text = input.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  let outcome: 'refused' | 'incomplete' = 'refused';
+  if (text !== '') {
+    try {
+      const st = scan(text);
+      if (st.overflow) throw overflow();
+      if (isIncomplete(st)) {
+        outcome = 'incomplete';
+      } else {
+        const date = resolve(st);
+        if (date) return date;
+      }
+    } catch (err) {
+      if (!(err instanceof Refused)) throw err;
+    }
+  } else if (input !== '') {
+    outcome = 'incomplete';
+  }
+  // The server appends timelib's per-character diagnostics after the first text; not reproduced.
+  throw new MongoServerError(
+    outcome === 'incomplete'
+      ? `an incomplete date/time string has been found, with elements missing: "${input}"`
+      : `Error parsing date string '${input}'`,
+    241
+  );
 }

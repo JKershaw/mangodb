@@ -14,7 +14,7 @@ import {
   weekOfYear,
   type TimeUnit,
 } from '../date-utils.ts';
-import { dateStringError, parseDateString } from '../date-string.ts';
+import { parseDateString } from '../date-string.ts';
 import { renderValue } from './string.ts';
 
 /**
@@ -727,15 +727,13 @@ export function evalDateFromString(
     );
   }
 
-  const date = parseDateString(dateString);
-
-  if (date === null) {
-    if (spec.onError !== undefined) {
+  try {
+    return parseDateString(dateString);
+  } catch (err) {
+    // onError catches the parse failure (241) only, not the '@' overflow (159)
+    if (spec.onError !== undefined && err instanceof MongoServerError && err.code === 241) {
       return evaluate(spec.onError, doc, vars) as Date | null;
     }
-    // The server appends timelib's parse diagnostics, which are not reproduced.
-    throw new MongoServerError(dateStringError(dateString), 241);
+    throw err;
   }
-
-  return date;
 }
