@@ -39,6 +39,7 @@ import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
 import { operators } from './operators/index.ts';
 import {
   dependencyDocument,
+  EMPTY_FIELD_PATH,
   executorError,
   finalError,
   formatBson,
@@ -131,8 +132,6 @@ const MERGE_WHEN_NOT_MATCHED = ['insert', 'discard', 'fail'];
 function stageName(stage: unknown): string | undefined {
   return isPlainObject(stage) ? Object.keys(stage)[0] : undefined;
 }
-
-const EMPTY_FIELD_PATH = 'FieldPath cannot be constructed with empty string';
 
 /**
  * Specification for $geoNear aggregation stage.

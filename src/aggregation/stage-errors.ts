@@ -43,6 +43,9 @@ export function formatValue(value: unknown): string {
   return `{${entries.map(([k, v]) => `${k}: ${formatValue(v)}`).join(', ')}}`;
 }
 
+/** The server's message for an empty field path (code 40352). */
+export const EMPTY_FIELD_PATH = 'FieldPath cannot be constructed with empty string';
+
 /** BSON type name as the server prints it in error messages. */
 export function typeName(value: unknown): string {
   return getBSONTypeName(value);
