@@ -166,6 +166,38 @@ describe('streamJsonArrayEntries', () => {
   });
 });
 
+describe('early termination', () => {
+  it('stops at the first entries without reading a corrupt tail', async () => {
+    // Valid documents, then a file cut off mid-document. A full read throws;
+    // taking two entries and returning must not, because the scanner never
+    // reaches the damage.
+    const docs = Array.from({ length: 3 }, (_, i) => ({ i }));
+    const whole = asWritten(docs);
+    await writeFile(
+      file,
+      `${whole.slice(0, whole.lastIndexOf('\n]'))},\n  {"i": 3, "tail": "never fini`
+    );
+    await assert.rejects(() => readJsonArray(file), SyntaxError);
+
+    const taken: unknown[] = [];
+    for await (const entry of streamJsonArrayEntries(file, 8)) {
+      taken.push(JSON.parse(entry));
+      if (taken.length === 2) break;
+    }
+    assert.deepStrictEqual(taken, [{ i: 0 }, { i: 1 }]);
+  });
+
+  it('releases the file when the consumer stops early', async () => {
+    await writeFile(file, asWritten(Array.from({ length: 50 }, (_, i) => ({ i }))));
+    const gen = streamJsonArrayEntries(file, 8);
+    await gen.next();
+    const done = await gen.return(undefined);
+    assert.strictEqual(done.done, true);
+    // The generator is finished: nothing further is produced.
+    assert.deepStrictEqual(await gen.next(), { value: undefined, done: true });
+  });
+});
+
 describe('countJsonArray', () => {
   it('counts without retaining documents', async () => {
     const docs = Array.from({ length: 123 }, (_, i) => ({ i }));

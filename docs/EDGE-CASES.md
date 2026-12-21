@@ -332,6 +332,58 @@ rewritten whole on every write, while GridFS bytes are plain files beside them.
 
 ---
 
+## Large collections and cursor iteration
+
+Each collection is one JSON file, and every write rewrites it, so the whole
+collection is in memory whenever it is written. Reads can do better.
+
+### Which reads stream
+
+A cursor that is **iterated** (`for await`, `next()`, `hasNext()`, `forEach()`,
+`stream()`) reads the file as it goes, holding one document at a time, and
+stops reading as soon as it has `skip + limit` matches. `findOne()` without a
+`sort` does the same, stopping at the first match. `countDocuments()`,
+`distinct()`, `estimatedDocumentCount()` and `collection.stats()` count or
+collect without building the collection as an array.
+
+These need the whole collection and load it, though iterating them still works
+(the cursor runs the query once, then hands out the results):
+
+- any `sort()`, and `hint({ $natural: -1 })`
+- `$text` and `$near` / `$nearSphere`
+- any filter an index can serve. `_id` is always indexed, so `findOne({ _id })`
+  on a huge collection still loads it. The in-memory index is built from the
+  whole collection; closing this needs a different storage format.
+- `toArray()` always loads everything, as do `aggregate()` and every update,
+  replace, delete and insert.
+
+Results are the same either way; only memory and early exit differ.
+
+### An iterating cursor sees a snapshot
+
+An iterating cursor holds no lock, so a slow consumer never blocks writes.
+Writes replace the file by renaming a new one over it, so a cursor that has
+opened the file keeps reading the version it opened. It sees the collection as
+of its first read (the first `next()`), not as of `find()`, and never a
+half-written file or later writes. MongoDB cursors are not snapshots in the
+same way; a read that must see another call's write should start after it.
+
+### Close what you abandon
+
+Reaching the end, `break` out of `for await`, hitting the `limit`,
+`close()` and destroying `stream()` all close the cursor and its file. A cursor
+you stop reading without doing any of these keeps its file open until the
+process exits, as an abandoned driver cursor holds its server cursor.
+
+### Small deviations
+
+- `toArray()` on a cursor that has not been iterated can be called again and
+  returns the documents again; the driver returns `[]` the second time.
+- After `close()`, a started cursor returns nothing more. The driver keeps
+  handing out documents it had already received in its first batch.
+- `sort`, `limit`, `skip` and `hint` throw `MongoCursorInUseError` (`Cursor is
+  already initialized`) once reading has begun, as on the driver.
+
 ## Geospatial Gotchas
 
 ### Coordinate Order

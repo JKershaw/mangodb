@@ -16,6 +16,7 @@ import {
   AggregationCursor,
 } from '@jkershaw/mangodb';
 import type { ObjectId } from 'bson';
+import type { Readable } from 'node:stream';
 
 // =============================================================================
 // Test Document Types
@@ -924,6 +925,32 @@ async function testCombinedUpdateOperators() {
 
 // =============================================================================
 // MAN-31: Cursor Type Tests
+
+// =============================================================================
+// MangoCursor - iteration (MAN-21)
+// =============================================================================
+
+async function testCursorIteration(users: MangoCollection<User>) {
+  const cursor = users.find({ age: { $gte: 18 } });
+
+  for await (const user of cursor) {
+    expectType<User>(user);
+  }
+
+  expectType<User | null>(await cursor.next());
+  expectType<boolean>(await cursor.hasNext());
+  expectType<boolean>(cursor.closed);
+  expectType<void>(await cursor.close());
+  expectType<void>(
+    await cursor.forEach((user) => {
+      expectType<User>(user);
+      return false;
+    })
+  );
+  expectType<Readable>(cursor.stream());
+  expectType<MangoCursor<User>>(cursor.limit(1));
+}
+
 // =============================================================================
 
 // -----------------------------------------------------------------------------

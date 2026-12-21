@@ -297,7 +297,7 @@ These are fundamental differences from MongoDB's architecture:
 | Query execution | Index-optimized | Full collection scan |
 | Concurrency | Multi-process safe | Single process only |
 | Atomicity | Multi-document transactions | Single-document only |
-| Memory | Streams large results | Loads all documents |
+| Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts); sorted, indexed, `$text` and geo queries and every write load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
 | Authentication | Built-in auth | Filesystem permissions |
 
 ---

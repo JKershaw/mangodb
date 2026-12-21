@@ -6,7 +6,8 @@ import {
   projectionMode,
   type ProjectionSpec,
 } from './utils.ts';
-import { MongoServerError } from './errors.ts';
+import { Readable } from 'node:stream';
+import { MongoServerError, MongoCursorInUseError, MongoInvalidArgumentError } from './errors.ts';
 import { GeoIndexRequiredError } from './geo/errors.ts';
 import type { IndexInfo } from './types.ts';
 
@@ -118,6 +119,14 @@ export interface CursorOptions {
   namespace?: string;
   /** The find filter, used in planner error messages */
   filter?: Record<string, unknown>;
+  /**
+   * Where iteration reads the filtered documents from without materializing
+   * the collection. Yields the documents matching the filter, unsorted and in
+   * file order, as the cursor is pulled. Resolves null when this query cannot
+   * be streamed (an index plan applies, `$text`): the cursor then runs the
+   * ordinary materialized pipeline once and iterates the result.
+   */
+  streamSource?: () => Promise<AsyncGenerator<unknown> | null>;
 }
 
 export class MangoCursor<T extends Document = Document> {
@@ -131,6 +140,22 @@ export class MangoCursor<T extends Document = Document> {
   private readonly geoSorted: boolean = false;
   private readonly namespace?: string;
   private readonly filter?: Record<string, unknown>;
+  private readonly streamSource?: () => Promise<AsyncGenerator<unknown> | null>;
+
+  // ---- Iteration state. Nothing here is touched by a plain toArray(). ----
+  /** True from the first next()/hasNext()/iteration; modifiers are refused after. */
+  private started = false;
+  private closedFlag = false;
+  private opening: Promise<void> | null = null;
+  /** The open stream of matching documents, when this query streams. */
+  private source: AsyncGenerator<unknown> | null = null;
+  /** The materialized result, when it does not stream, and the read position in it. */
+  private buffered: T[] | null = null;
+  private bufferedPos = 0;
+  /** A document read by hasNext() and not yet handed out by next(). */
+  private peeked: T | null = null;
+  private skipLeft = 0;
+  private emitted = 0;
 
   /**
    * Creates a new MangoCursor instance.
@@ -152,6 +177,14 @@ export class MangoCursor<T extends Document = Document> {
     this.geoSorted = options?.geoSorted ?? false;
     this.namespace = options?.namespace;
     this.filter = options?.filter;
+    this.streamSource = options?.streamSource;
+  }
+
+  /** Sort, limit, skip and hint cannot change a cursor that has begun to be read. */
+  private assertNotStarted(): void {
+    if (this.started) {
+      throw new MongoCursorInUseError();
+    }
   }
 
   /**
@@ -175,6 +208,7 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   sort(spec: SortSpec): MangoCursor<T> {
+    this.assertNotStarted();
     this.sortSpec = spec;
     return this;
   }
@@ -201,6 +235,7 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   limit(n: number): MangoCursor<T> {
+    this.assertNotStarted();
     const absN = Math.abs(n);
     // limit(0) means no limit in MongoDB
     this.limitValue = absN === 0 ? null : absN;
@@ -229,6 +264,7 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   skip(n: number): MangoCursor<T> {
+    this.assertNotStarted();
     this.skipValue = n;
     return this;
   }
@@ -255,6 +291,7 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   hint(indexHint: string | Record<string, unknown>): MangoCursor<T> {
+    this.assertNotStarted();
     this.hintSpec = indexHint;
     return this;
   }
@@ -295,6 +332,20 @@ export class MangoCursor<T extends Document = Document> {
    * ```
    */
   async toArray(): Promise<T[]> {
+    // Once iteration has begun (or the cursor was closed) this is the rest of
+    // the iteration, as on the driver; a cursor never iterated just runs.
+    if (this.started || this.closedFlag) {
+      return this.drain();
+    }
+    await this.validate();
+    return this.materialize();
+  }
+
+  /**
+   * Checks that can fail a query before it reads anything: negative skip, a
+   * mixed projection, an unknown hint. Run at the first read, as on the server.
+   */
+  private async validate(): Promise<void> {
     if (this.skipValue !== null && this.skipValue < 0) {
       throw new MongoServerError(
         `BSON field 'skip' value must be >= 0, actual value '${this.skipValue}'`,
@@ -322,7 +373,14 @@ export class MangoCursor<T extends Document = Document> {
         }
       }
     }
+  }
 
+  /**
+   * The materialized pipeline: fetch every candidate document, then hint,
+   * sort, skip, limit and project them. Always correct; the streaming path
+   * must produce exactly what this does.
+   */
+  private async materialize(): Promise<T[]> {
     let docs: T[];
     try {
       docs = await this.fetchDocuments();
@@ -384,19 +442,204 @@ export class MangoCursor<T extends Document = Document> {
       docs = docs.slice(0, this.limitValue);
     }
 
-    // Apply projection, passing text scores as metadata
-    if (this.projectionSpec) {
-      docs = docs.map((doc) => {
-        const textScore = getTextScore(doc);
-        return applyProjection(
-          doc,
-          this.projectionSpec!,
-          textScore !== undefined ? { textScore } : undefined
-        );
+    return docs.map((doc) => this.project(doc));
+  }
+
+  /** Apply the projection, passing the text score as metadata. */
+  private project(doc: T): T {
+    if (!this.projectionSpec) return doc;
+    const textScore = getTextScore(doc);
+    return applyProjection(
+      doc,
+      this.projectionSpec,
+      textScore !== undefined ? { textScore } : undefined
+    );
+  }
+
+  // ==================== Iteration ====================
+
+  /** Whether this cursor's query may read from the stream rather than the array. */
+  private canStream(): boolean {
+    if (!this.streamSource || this.sortSpec || this.geoSorted) return false;
+    const natural =
+      this.hintSpec && typeof this.hintSpec === 'object' && '$natural' in this.hintSpec
+        ? this.hintSpec.$natural
+        : null;
+    return natural !== -1;
+  }
+
+  /**
+   * First read: validate, then either open the stream or materialize. Runs once.
+   * Validation errors surface here, at the first next(), as they do at toArray().
+   */
+  private ensureOpen(): Promise<void> {
+    if (!this.opening) {
+      this.opening = this.open().catch((err: unknown) => {
+        this.opening = null;
+        throw err;
       });
     }
+    return this.opening;
+  }
 
-    return docs;
+  private async open(): Promise<void> {
+    await this.validate();
+    if (this.canStream()) {
+      const source = await this.streamSource!();
+      if (source) {
+        this.source = source;
+        this.skipLeft = this.skipValue ?? 0;
+        return;
+      }
+    }
+    this.buffered = await this.materialize();
+    this.bufferedPos = 0;
+  }
+
+  /** Release the stream (and with it the file handle) and end the cursor. */
+  private async finish(): Promise<void> {
+    this.closedFlag = true;
+    this.peeked = null;
+    this.buffered = null;
+    const source = this.source;
+    this.source = null;
+    if (source) {
+      await source.return(undefined);
+    }
+  }
+
+  private async pull(): Promise<T | null> {
+    if (this.closedFlag) return null;
+    this.started = true;
+    await this.ensureOpen();
+    if (this.closedFlag) return null; // closed while opening
+
+    if (this.buffered) {
+      if (this.bufferedPos < this.buffered.length) {
+        return this.buffered[this.bufferedPos++]!;
+      }
+      await this.finish();
+      return null;
+    }
+
+    const source = this.source!;
+    try {
+      for (;;) {
+        const result = await source.next();
+        if (result.done) {
+          await this.finish();
+          return null;
+        }
+        if (this.skipLeft > 0) {
+          this.skipLeft--;
+          continue;
+        }
+        this.emitted++;
+        const doc = this.project(result.value as T);
+        // Stop reading the file the moment the limit is met, not on the next pull.
+        if (this.limitValue !== null && this.emitted >= this.limitValue) {
+          await this.finish();
+        }
+        return doc;
+      }
+    } catch (err) {
+      await this.finish().catch(() => undefined);
+      throw err;
+    }
+  }
+
+  private async drain(): Promise<T[]> {
+    const out: T[] = [];
+    for (let doc = await this.next(); doc !== null; doc = await this.next()) {
+      out.push(doc);
+    }
+    return out;
+  }
+
+  /**
+   * The next document, or null when there are no more.
+   *
+   * Unlike toArray(), this reads the file as it goes. A plain scan (no sort,
+   * no index plan, no `$text`, not geo) holds one document at a time and stops
+   * reading once `skip + limit` matches are found. Everything else is
+   * materialized by the first call and handed out from the array.
+   *
+   * No lock is held between calls. The cursor reads the collection as it was
+   * when the first document was read; later writes are not seen.
+   */
+  async next(): Promise<T | null> {
+    if (this.peeked !== null) {
+      const doc = this.peeked;
+      this.peeked = null;
+      return doc;
+    }
+    return this.pull();
+  }
+
+  /** Whether another document is available. Reads one ahead; does not consume it. */
+  async hasNext(): Promise<boolean> {
+    if (this.peeked !== null) return true;
+    const doc = await this.pull();
+    if (doc === null) return false;
+    this.peeked = doc;
+    return true;
+  }
+
+  /** True once the cursor is exhausted, has met its limit, or was closed. */
+  get closed(): boolean {
+    return this.closedFlag;
+  }
+
+  /**
+   * Stop reading and release the file handle. Safe to call more than once, or
+   * before the first read; after it next() returns null and iteration yields
+   * nothing. Breaking out of `for await`, reaching the end, reaching the
+   * limit and destroying stream() all close the cursor; a cursor abandoned
+   * part-way without any of these keeps its file handle open until the
+   * process exits.
+   */
+  async close(): Promise<void> {
+    if (this.opening) {
+      await this.opening.catch(() => undefined);
+    }
+    await this.finish();
+  }
+
+  /**
+   * Call `iterator` for each remaining document. Returning `false` from it
+   * stops the loop (and closes the cursor).
+   */
+  async forEach(iterator: (doc: T) => boolean | void | Promise<boolean | void>): Promise<void> {
+    if (typeof iterator !== 'function') {
+      throw new MongoInvalidArgumentError('Argument "iterator" must be a function');
+    }
+    for await (const doc of this) {
+      if ((await iterator(doc)) === false) break;
+    }
+  }
+
+  /**
+   * The remaining documents as an object-mode Readable. The consumer's pace
+   * sets the read pace (the stream's high-water mark is one document), and
+   * destroying the stream closes the cursor.
+   */
+  stream(): Readable {
+    const readable = Readable.from(this);
+    readable.once('close', () => {
+      void this.close();
+    });
+    return readable;
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<T, void, undefined> {
+    if (this.closedFlag) return;
+    try {
+      for (let doc = await this.next(); doc !== null; doc = await this.next()) {
+        yield doc;
+      }
+    } finally {
+      if (!this.closedFlag) await this.close();
+    }
   }
 
   /**
