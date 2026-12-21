@@ -10,11 +10,13 @@
 
 import * as fc from 'fast-check';
 import { MongoClient } from 'mongodb';
+// bson's own ObjectId (the copy MangoDB uses); the driver accepts it by its _bsontype tag.
+import { ObjectId } from 'bson';
 import { MangoClient } from '../../src/index.ts';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { FUZZ_CONFIG, getNumRuns } from './config.ts';
+import { FUZZ_CONFIG, getNumRuns, getFuzzSeed, dualTargetPolicy } from './config.ts';
 import {
   createTestClient,
   isMongoDBMode,
@@ -148,8 +150,9 @@ export function deepBsonEqual(a: unknown, b: unknown): boolean {
 
   const objA = a as Record<string, unknown>;
   const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA).sort();
-  const keysB = Object.keys(objB).sort();
+  // Key order is part of a document's identity in MongoDB, so it is compared too.
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
 
   if (keysA.length !== keysB.length) return false;
   if (!keysA.every((key, index) => key === keysB[index])) return false;
@@ -186,9 +189,10 @@ export function compareResults(
 ): ComparisonResult {
   const differences: string[] = [];
 
-  // Normalize results - strip _id for comparison if needed
-  const normalizedMango = normalizeResult(mangoResult);
-  const normalizedMongo = normalizeResult(mongoResult);
+  // Nothing is stripped or reordered: `_id` is output (a `$group` key, a document's id) and
+  // key order is part of a document. Inserts share their ids (insertIntoBoth), so ids agree.
+  const normalizedMango = mangoResult;
+  const normalizedMongo = mongoResult;
 
   const equal = deepBsonEqual(normalizedMango, normalizedMongo);
 
@@ -214,27 +218,29 @@ export function compareResults(
 }
 
 /**
- * Normalize a result for comparison.
- * Removes _id fields since they differ between databases.
+ * Insert the same documents, with the same `_id`s, into both collections. Without this each
+ * side generates its own ObjectIds, which is why results used to be compared with `_id`
+ * stripped. Returns nothing; the caller's documents are not modified.
  */
-function normalizeResult(result: unknown): unknown {
-  if (result === null || result === undefined) return result;
-  if (typeof result !== 'object') return result;
+export async function insertIntoBoth(
+  mangoCollection: { insertMany(docs: Document[]): Promise<unknown> },
+  mongoCollection: { insertMany(docs: Document[]): Promise<unknown> },
+  documents: Document[]
+): Promise<void> {
+  if (documents.length === 0) return;
+  const shared = documents.map((d) => ({ _id: new ObjectId(), ...d }));
+  await Promise.all([
+    mangoCollection.insertMany(shared.map((d) => ({ ...d }))),
+    mongoCollection.insertMany(shared.map((d) => ({ ...d }))),
+  ]);
+}
 
-  if (Array.isArray(result)) {
-    return result.map(normalizeResult);
-  }
-
-  const obj = result as Record<string, unknown>;
-  const normalized: Record<string, unknown> = {};
-
-  for (const key of Object.keys(obj)) {
-    // Skip _id for comparison since they differ
-    if (key === '_id') continue;
-    normalized[key] = normalizeResult(obj[key]);
-  }
-
-  return normalized;
+/**
+ * Whether an error is one the fuzz tests treat as expected: a server-style error carrying a
+ * numeric `code`. A string code such as a filesystem `ENOENT` is a crash, not a MongoDB error.
+ */
+export function hasNumericErrorCode(e: unknown): boolean {
+  return typeof (e as { code?: unknown } | null)?.code === 'number';
 }
 
 /**
@@ -335,7 +341,7 @@ export async function runFuzz<T>(
     }),
     {
       numRuns: getNumRuns(),
-      seed: FUZZ_CONFIG.seed,
+      seed: getFuzzSeed(),
       verbose: FUZZ_CONFIG.verbose,
     }
   );
@@ -343,7 +349,8 @@ export async function runFuzz<T>(
 
 /**
  * Run a dual-target fuzz test that compares MangoDB and MongoDB behavior.
- * Requires MONGODB_URI to be set.
+ * Requires MONGODB_URI to be set: it throws without one. Give each test
+ * `dualTargetTestOptions()` so it is skipped, and reported as skipped.
  *
  * @param name - Name of the test (for reporting)
  * @param arb - fast-check arbitrary to generate test inputs
@@ -354,9 +361,11 @@ export async function runDualTargetFuzz<T>(
   arb: fc.Arbitrary<T>,
   testFn: (input: T, ctx: DualTargetContext) => Promise<ComparisonResult>
 ): Promise<void> {
-  if (!isMongoDBAvailable()) {
-    console.log(`Skipping dual-target fuzz test "${name}" - MONGODB_URI not set`);
-    return;
+  // A test given dualTargetTestOptions() is skipped (and reported so) when it cannot
+  // compare, so reaching here without a URI means CI=true without the opt-out: fail.
+  const policy = dualTargetPolicy(process.env);
+  if (policy.mode !== 'run') {
+    throw new Error(`Dual-target fuzz test "${name}" cannot compare: ${policy.reason}`);
   }
 
   await fc.assert(
@@ -375,7 +384,7 @@ export async function runDualTargetFuzz<T>(
     }),
     {
       numRuns: getNumRuns(),
-      seed: FUZZ_CONFIG.seed,
+      seed: getFuzzSeed(),
       verbose: FUZZ_CONFIG.verbose,
     }
   );
@@ -394,9 +403,7 @@ export async function compareQueryResults(
   const mongoCollection = ctx.mongoClient.db(ctx.dbName).collection(collectionName);
 
   // Insert same documents into both
-  if (documents.length > 0) {
-    await Promise.all([mangoCollection.insertMany(documents), mongoCollection.insertMany(documents)]);
-  }
+  await insertIntoBoth(mangoCollection, mongoCollection, documents);
 
   // Run query on both
   let mangoResult: unknown;
@@ -438,9 +445,7 @@ export async function compareUpdateResults(
   const mongoCollection = ctx.mongoClient.db(ctx.dbName).collection(collectionName);
 
   // Insert same documents into both
-  if (documents.length > 0) {
-    await Promise.all([mangoCollection.insertMany(documents), mongoCollection.insertMany(documents)]);
-  }
+  await insertIntoBoth(mangoCollection, mongoCollection, documents);
 
   // Run update on both
   let mangoError: Error | null = null;
@@ -496,8 +501,7 @@ export async function testQuery(
   } catch (e) {
     // Log the error for debugging but return true if it's an expected MongoDB error
     // (the fuzz test is checking that we don't crash unexpectedly)
-    const error = e as Error & { code?: number };
-    if (error.code) {
+    if (hasNumericErrorCode(e)) {
       // Known MongoDB error codes are expected behavior
       return true;
     }
@@ -526,8 +530,7 @@ export async function testUpdate(
     await collection.updateMany(filter, update);
     return true;
   } catch (e) {
-    const error = e as Error & { code?: number };
-    if (error.code) {
+    if (hasNumericErrorCode(e)) {
       return true;
     }
     console.error(`Unexpected error in update fuzz test:`, e);
@@ -554,8 +557,7 @@ export async function testAggregation(
     await collection.aggregate(pipeline).toArray();
     return true;
   } catch (e) {
-    const error = e as Error & { code?: number };
-    if (error.code) {
+    if (hasNumericErrorCode(e)) {
       return true;
     }
     console.error(`Unexpected error in aggregation fuzz test:`, e);

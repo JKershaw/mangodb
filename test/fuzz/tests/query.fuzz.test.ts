@@ -25,6 +25,7 @@ import {
   edgeCaseDocument,
 } from '../arbitraries/documents.ts';
 import { bsonNumber, bsonString, jsonSafeBsonValue } from '../arbitraries/values.ts';
+import { dualTargetTestOptions } from '../config.ts';
 
 describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
   // ============================================================================
@@ -187,20 +188,24 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
   // ============================================================================
 
   describe('Dual-target: Comparison Tests', () => {
-    it('should match MongoDB behavior for $eq with various types', async () => {
-      await runDualTargetFuzz(
-        '$eq-comparison',
-        fc.record({
-          docs: fc.array(simpleDocument, { minLength: 1, maxLength: 10 }),
-          queryValue: jsonSafeBsonValue,
-        }),
-        async ({ docs, queryValue }, ctx) => {
-          return compareQueryResults(ctx, 'fuzz_eq', docs, { value: queryValue });
-        }
-      );
-    });
+    it(
+      'should match MongoDB behavior for $eq with various types',
+      dualTargetTestOptions(),
+      async () => {
+        await runDualTargetFuzz(
+          '$eq-comparison',
+          fc.record({
+            docs: fc.array(simpleDocument, { minLength: 1, maxLength: 10 }),
+            queryValue: jsonSafeBsonValue,
+          }),
+          async ({ docs, queryValue }, ctx) => {
+            return compareQueryResults(ctx, 'fuzz_eq', docs, { value: queryValue });
+          }
+        );
+      }
+    );
 
-    it('should match MongoDB behavior for null matching', async () => {
+    it('should match MongoDB behavior for null matching', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         'null-matching-comparison',
         fc.record({
@@ -212,7 +217,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $ne: null', async () => {
+    it('should match MongoDB behavior for $ne: null', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$ne-null-comparison',
         fc.record({
@@ -224,7 +229,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $exists', async () => {
+    it('should match MongoDB behavior for $exists', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$exists-comparison',
         fc.record({
@@ -237,7 +242,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $size', async () => {
+    it('should match MongoDB behavior for $size', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$size-comparison',
         fc.record({
@@ -250,7 +255,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $all', async () => {
+    it('should match MongoDB behavior for $all', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$all-comparison',
         fc.record({
@@ -263,20 +268,24 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for scalar query on array', async () => {
-      await runDualTargetFuzz(
-        'scalar-on-array-comparison',
-        fc.record({
-          docs: fc.array(documentWithArrays, { minLength: 1, maxLength: 10 }),
-          value: bsonNumber,
-        }),
-        async ({ docs, value }, ctx) => {
-          return compareQueryResults(ctx, 'fuzz_scalar_array', docs, { scores: value });
-        }
-      );
-    });
+    it(
+      'should match MongoDB behavior for scalar query on array',
+      dualTargetTestOptions(),
+      async () => {
+        await runDualTargetFuzz(
+          'scalar-on-array-comparison',
+          fc.record({
+            docs: fc.array(documentWithArrays, { minLength: 1, maxLength: 10 }),
+            value: bsonNumber,
+          }),
+          async ({ docs, value }, ctx) => {
+            return compareQueryResults(ctx, 'fuzz_scalar_array', docs, { scores: value });
+          }
+        );
+      }
+    );
 
-    it('should match MongoDB behavior for $in with null', async () => {
+    it('should match MongoDB behavior for $in with null', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$in-with-null-comparison',
         fc.record({
@@ -298,7 +307,7 @@ describe(`Query Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for empty array query', async () => {
+    it('should match MongoDB behavior for empty array query', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         'empty-array-comparison',
         fc.record({

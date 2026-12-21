@@ -3,9 +3,10 @@
  *
  * The index path may only narrow the candidates; the rows (and their order)
  * must equal a scan's for every index shape and query. Each check runs the
- * filter as written and wrapped in `$and: [filter]`, which the query analyzer
- * never plans onto an index (it skips `$`-prefixed keys), so that form is a
- * full scan. On MongoDB the two forms mean the same thing.
+ * filter on the collection and on an unindexed twin of it (`scan-baseline.ts`),
+ * which is a full scan whatever the query analyzer plans (it used to be the
+ * filter wrapped in `$and`, which only scanned while the analyzer skipped
+ * `$`-keys). On MongoDB the twin is an unindexed collection, which scans too.
  *
  * Two parts:
  * 1. Named regressions: the bugs the generator found or the ticket reported,
@@ -30,6 +31,7 @@ import {
   type TestClient,
   type TestCollection,
 } from '../../test-harness.ts';
+import { ScanBaseline, scanOnTwin } from './scan-baseline.ts';
 
 type Doc = { _id: unknown; [field: string]: unknown };
 type Filter = Record<string, unknown>;
@@ -65,6 +67,9 @@ function lookupCount(collection: TestCollection<Doc>): number | null {
     .indexLookupCount;
 }
 
+/** Set in `before`: the twin factory for this run's database. */
+let baseline: ScanBaseline;
+
 type Expect = 'index' | 'scan' | 'either';
 
 /**
@@ -82,7 +87,8 @@ async function assertSameAsScan(
   const before = lookupCount(collection);
   const indexed = await run(collection, filter, options);
   const after = lookupCount(collection);
-  const scanned = await run(collection, { $and: [filter] }, options);
+  const twin = await baseline.scanOf(collection);
+  const scanned = await scanOnTwin(twin, filter, label, () => run(twin, filter, options));
   if (isMongoDBMode()) {
     assert.deepStrictEqual(
       options.sort ? indexed : [...indexed].sort(),
@@ -313,6 +319,7 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
     cleanup = result.cleanup;
     dbName = result.dbName;
     await client.connect();
+    baseline = new ScanBaseline(client.db(dbName));
     peer = result.openPeerClient();
     await peer.connect();
   });
@@ -491,7 +498,8 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
         await assertSameAsScan(c, filter, { limit: 2 }, 'index');
         await assertSameAsScan(c, filter, { skip: 2, limit: 2 }, 'index');
         const indexed = await c.findOne(filter as Partial<Doc>);
-        const scanned = await c.findOne({ $and: [filter] } as Partial<Doc>);
+        const twin = await baseline.scanOf(c);
+        const scanned = await twin.findOne(filter as Partial<Doc>);
         assert.strictEqual(indexed?._id, scanned?._id);
         assert.strictEqual(indexed?._id, 'a');
       }
@@ -591,6 +599,8 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
         if (before) await create();
         await c.insertMany(docs);
         if (!before) await create();
+        // The data does not change during a scenario: copy it to the scan twin once
+        await baseline.pin(c);
 
         const docsLabel = JSON.stringify(docs, (_k, v) =>
           typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v
@@ -623,7 +633,8 @@ describe(`Index results match a scan (${getTestModeName()})`, () => {
             );
             await assertSameAsScan(c, filter, { skip: gen.int(4) }, 'either', `${label} (skip)`);
             const indexedOne = await c.findOne(filter as Partial<Doc>);
-            const scannedOne = await c.findOne({ $and: [filter] } as Partial<Doc>);
+            const twin = await baseline.scanOf(c);
+            const scannedOne = await twin.findOne(filter as Partial<Doc>);
             assert.deepStrictEqual(
               indexedOne === null ? null : idKey(indexedOne._id),
               scannedOne === null ? null : idKey(scannedOne._id),

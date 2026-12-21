@@ -15,10 +15,12 @@ import {
   runDualTargetFuzz,
   testAggregation,
   compareResults,
+  insertIntoBoth,
   getTestModeName,
   type DualTargetContext,
   type ComparisonResult,
 } from '../fuzz-harness.ts';
+import { dualTargetTestOptions } from '../config.ts';
 import { simpleDocument } from '../arbitraries/documents.ts';
 import { bsonNumber, bsonString } from '../arbitraries/values.ts';
 
@@ -34,12 +36,7 @@ async function compareAggregationResults(
   const mangoCollection = ctx.mangoClient.db(ctx.dbName).collection(collectionName);
   const mongoCollection = ctx.mongoClient.db(ctx.dbName).collection(collectionName);
 
-  if (documents.length > 0) {
-    await Promise.all([
-      mangoCollection.insertMany(documents),
-      mongoCollection.insertMany(documents),
-    ]);
-  }
+  await insertIntoBoth(mangoCollection, mongoCollection, documents);
 
   let mangoResult: unknown;
   let mongoResult: unknown;
@@ -249,7 +246,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
   // ============================================================================
 
   describe('Dual-target: Comparison Tests', () => {
-    it('should match MongoDB behavior for $match', async () => {
+    it('should match MongoDB behavior for $match', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$match-comparison',
         fc.record({
@@ -264,7 +261,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $group with $sum', async () => {
+    it('should match MongoDB behavior for $group with $sum', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$group-sum-comparison',
         fc.record({
@@ -285,7 +282,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $group with $avg', async () => {
+    it('should match MongoDB behavior for $group with $avg', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$group-avg-comparison',
         fc.record({
@@ -306,7 +303,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $sort', async () => {
+    it('should match MongoDB behavior for $sort', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$sort-comparison',
         fc.record({
@@ -324,7 +321,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $limit', async () => {
+    it('should match MongoDB behavior for $limit', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$limit-comparison',
         fc.record({
@@ -342,7 +339,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $ifNull', async () => {
+    it('should match MongoDB behavior for $ifNull', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$ifNull-comparison',
         fc.record({
@@ -364,7 +361,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for comparison operators', async () => {
+    it('should match MongoDB behavior for comparison operators', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         'comparison-ops-comparison',
         fc.record({
@@ -388,7 +385,7 @@ describe(`Aggregation Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $unwind with preserveNullAndEmptyArrays', async () => {
+    it('should match MongoDB behavior for $unwind with preserveNullAndEmptyArrays', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$unwind-preserve-comparison',
         fc.record({
