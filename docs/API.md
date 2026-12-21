@@ -13,6 +13,33 @@ const db = client.db('databaseName');
 await client.close();
 ```
 
+The client and database have a small API. Everything else on the driver's `MongoClient` and `Db` is listed as missing under [COMPATIBILITY.md, API surface](./COMPATIBILITY.md#api-surface).
+
+```typescript
+new MangoClient(dataDir)                // dataDir: string, the data directory (the driver takes a URI)
+await client.connect();                 // creates dataDir if needed; resolves to the client
+const db = client.db('name');           // name is required; the same object for the same name
+await client.close();
+```
+
+## Database Methods
+
+```typescript
+import type { PipelineStage } from '@jkershaw/mangodb';
+
+db.collection('users');                 // MangoCollection<Document>; db.collection<User>('users') for a type
+db.databaseName;                        // the name
+await db.listCollections().toArray();   // [{ name, type: 'collection', options, info }]
+await db.listCollections({}, { nameOnly: true }).toArray();
+await db.stats();                       // { db, collections, views, objects, dataSize, storageSize, indexes, indexSize, ok }
+await db.dropDatabase();                // deletes every collection of the database
+// Database-level aggregate: it has no collection, so it starts from $documents. `PipelineStage`
+// does not list $documents yet, so cast the stage (the server accepts it as written).
+db.aggregate([{ $documents: [{ a: 1 }] } as unknown as PipelineStage]).toArray();
+```
+
+A collection exists once it has a document: `listCollections()` does not list one that was only given an index, and there is no `createCollection`.
+
 ## Collection Methods
 
 ### Insert
@@ -39,12 +66,12 @@ await collection.find({ status: 'active' }).toArray();
 // Returns: Document[]
 
 // With options
-await collection.find({ status: 'active' })
+await collection.find({ status: 'active' }, { projection: { password: 0 } })
   .sort({ createdAt: -1 })
   .skip(10)
   .limit(5)
-  .project({ password: 0 })
   .toArray();
+// There is no .project() on the cursor; pass `projection` to find() (see COMPATIBILITY.md)
 
 // Iterate without building the whole result (see EDGE-CASES.md)
 for await (const doc of collection.find({ status: 'active' }).limit(100)) {
@@ -180,7 +207,7 @@ await collection.dropIndexes();  // Drop all except _id
 ```typescript
 await collection.drop();           // Delete collection
 await collection.rename('newName');
-await collection.stats();          // Collection statistics
+await collection.stats();          // MangoDB only: the driver has no stats() (see COMPATIBILITY.md)
 ```
 
 ## GridFS
@@ -537,7 +564,7 @@ await collection.aggregate([
   sparse: true,            // Only index documents with the field
   name: 'custom_name',     // Custom index name
   hidden: true,            // Hide from query planner
-  expireAfterSeconds: 3600, // TTL index
+  expireAfterSeconds: 3600, // TTL index: accepted and stored, never enforced (see COMPATIBILITY.md)
   partialFilterExpression: { status: 'active' },
   weights: { title: 10, content: 1 },  // Text index weights
   default_language: 'english',  // Text index language

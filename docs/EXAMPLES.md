@@ -15,9 +15,11 @@ const app = express();
 app.use(express.json());
 
 // Database setup
-const client = process.env.MONGODB_URI
-  ? new MongoClient(process.env.MONGODB_URI)
-  : new MangoClient('./data');
+const client = (
+  process.env.MONGODB_URI
+    ? new MongoClient(process.env.MONGODB_URI)
+    : new MangoClient('./data')
+) as unknown as MongoClient; // see MIGRATION.md, "Environment-Based Switching"
 
 let db: ReturnType<typeof client.db>;
 
@@ -35,8 +37,7 @@ async function initDb() {
 // Routes
 app.get('/users', async (req, res) => {
   const users = await db.collection('users')
-    .find({})
-    .project({ password: 0 })
+    .find({}, { projection: { password: 0 } })
     .toArray();
   res.json(users);
 });
@@ -109,9 +110,11 @@ interface User {
 
 const fastify = Fastify({ logger: true });
 
-const client = process.env.MONGODB_URI
-  ? new MongoClient(process.env.MONGODB_URI)
-  : new MangoClient('./data');
+const client = (
+  process.env.MONGODB_URI
+    ? new MongoClient(process.env.MONGODB_URI)
+    : new MangoClient('./data')
+) as unknown as MongoClient; // see MIGRATION.md, "Environment-Based Switching"
 
 fastify.addHook('onReady', async () => {
   await client.connect();
@@ -164,9 +167,11 @@ export const DATABASE_CONNECTION = 'DATABASE_CONNECTION';
 const dbProvider = {
   provide: DATABASE_CONNECTION,
   useFactory: async () => {
-    const client = process.env.MONGODB_URI
-      ? new MongoClient(process.env.MONGODB_URI)
-      : new MangoClient('./data');
+    const client = (
+      process.env.MONGODB_URI
+        ? new MongoClient(process.env.MONGODB_URI)
+        : new MangoClient('./data')
+    ) as unknown as MongoClient; // see MIGRATION.md, "Environment-Based Switching"
 
     await client.connect();
     return client.db('myapp');
@@ -328,6 +333,7 @@ program
     const collections = await db.listCollections().toArray();
 
     for (const coll of collections) {
+      // stats() exists on MangoDB only; this tool never runs against the driver
       const stats = await db.collection(coll.name).stats();
       console.log(`${coll.name}: ${stats.count} documents`);
     }
