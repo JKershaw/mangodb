@@ -40,20 +40,24 @@ await client.close();
 
 ## Switching to MongoDB
 
-The API is identical. Only initialization differs:
+The API is the driver's, for the operations in [COMPATIBILITY](./docs/COMPATIBILITY.md). Only initialization differs:
 
 ```typescript
 import { MongoClient } from 'mongodb';
 import { MangoClient } from '@jkershaw/mangodb';
 
-// Environment-based switching
-const client = process.env.MONGODB_URI
-  ? new MongoClient(process.env.MONGODB_URI)
-  : new MangoClient('./data');
+// Environment-based switching. The cast gives the rest of your code one type.
+const client = (
+  process.env.MONGODB_URI
+    ? new MongoClient(process.env.MONGODB_URI)
+    : new MangoClient('./data')
+) as unknown as MongoClient;
 
 await client.connect();
 // ... rest of your code works unchanged
 ```
+
+Without the cast, `client.db('x').collection('y')` does not compile (TS2349: the two classes' `collection` signatures cannot be called as one). [MIGRATION](./docs/MIGRATION.md#environment-based-switching) explains it.
 
 ## Documentation
 
@@ -68,17 +72,9 @@ await client.connect();
 | [Troubleshooting](./docs/TROUBLESHOOTING.md) | Common issues and solutions |
 | [Initial Prompt](./docs/INITIAL-PROMPT.md) | The original AI prompt that started this project |
 
-## Feature Coverage
+## What is supported
 
-| Category | Coverage |
-|----------|----------|
-| Query Operators | 31/32 (97%) |
-| Update Operators | 20/20 (100%) |
-| Aggregation Stages | 29/34 (85%) |
-| Expression Operators | 121/127 (95%) |
-| Index Types | 9/9 (100%) |
-
-See [COMPATIBILITY.md](./docs/COMPATIBILITY.md) for details.
+[COMPATIBILITY.md](./docs/COMPATIBILITY.md) is the one list of what is supported, what is not and where MangoDB behaves differently. Read its [Deviations](./docs/COMPATIBILITY.md#deviations) before you rely on TTL indexes, `dropIndexes`, `collection.stats()` or top-level `$where`.
 
 ## When to Use MangoDB
 
@@ -101,8 +97,9 @@ See [COMPATIBILITY.md](./docs/COMPATIBILITY.md) for details.
 # Run against MangoDB
 npm test
 
-# Run against MongoDB (requires MongoDB instance)
-MONGODB_URI=mongodb://localhost:27017 npm test
+# Run against MongoDB (requires MongoDB instance); this takes minutes, so
+# lower the fuzz tests' run count (see CLAUDE.md)
+MONGODB_URI=mongodb://localhost:27017 FUZZ_RUNS=25 npm test
 ```
 
 Both modes should pass for full compatibility.

@@ -4,11 +4,34 @@ A file-based MongoDB drop-in replacement. See @README.md for overview.
 
 ## Commands
 
-- `npm test` - Run tests against MangoDB
-- `npm run test:mongodb` - Run tests against real MongoDB (reads from `.env.mongodb`)
-- `npm run typecheck` - TypeScript type checking
-- `npm run lint` - ESLint
-- `npm run format` - Prettier formatting
+Every script in `package.json`, once:
+
+- `npm test` - All tests against MangoDB. With `MONGODB_URI` set they run against that server instead (see Environment)
+- `npm run test:mongodb` - Tests against real MongoDB: exports `.env.mongodb`, runs `test/cleanup-atlas.js`, then the suite with concurrency 8
+- `npm run test:fuzz` - The fuzz tests only (`test/fuzz/**/*.fuzz.test.ts`), exporting `.env.mongodb` if present
+- `npm run test:watch` - `npm test` in watch mode
+- `npm run test:coverage` - `npm test` with a coverage report
+- `npm run test:coverage:ci` - Coverage with the CI thresholds (85% lines, 80% branches, 85% functions); the `test-mangodb` job runs this
+- `npm run test:types` - `tsd` type tests in `test/types/` (needs `npm run build` first; CI's `type-tests` job)
+- `npm run typecheck` - `tsc` over `src/` and `test/` (the husky pre-commit hook runs it through `npm run precommit`)
+- `npm run lint` - ESLint on `src/` and `test/`
+- `npm run lint:fix` - ESLint with `--fix`
+- `npm run format` - Prettier `--write` on `src/` and `test/`
+- `npm run format:check` - Prettier `--check` (nothing in CI runs it)
+- `npm run build` - `tsc -p tsconfig.build.json` into `dist/`
+- `npm run clean` - Remove `dist/`
+- `npm run prepare` - `husky && npm run build`; runs on `npm install` and on a git install
+- `npm run prepublishOnly` - `clean`, `build`, `test` before a publish
+- `npm run precommit` - `npm run typecheck`; what the husky hook calls
+
+Test environment variables:
+
+- `MONGODB_URI` - Run the dual-target tests against this server as well as MangoDB (CI uses `mongo:8.2`)
+- `FUZZ_RUNS` - Runs per fuzz property; default 100, CI uses 25. A real-MongoDB `npm test` takes over 5 minutes without it, so use `FUZZ_RUNS=25`
+- `FUZZ_SEED` - Replay a fuzz failure; every run prints its seed
+- `INDEX_SCAN_SEED` - Seed of the generated index-vs-scan test (`test/integration/indexes/index-vs-scan.test.ts`)
+- `CI=true` - The dual-target fuzz tests fail, instead of skipping, when there is no `MONGODB_URI`
+- `FUZZ_ALLOW_SKIP=true` - Lets them skip under `CI=true`. Only the CI job that has no MongoDB sets it; locally use `CI=true FUZZ_ALLOW_SKIP=true npm test` to run what CI's MangoDB job runs
 
 ## Environment
 
@@ -33,24 +56,25 @@ A file-based MongoDB drop-in replacement. See @README.md for overview.
 ## Code Style
 
 - TypeScript strict mode
-- Single quotes, trailing commas (Prettier enforced)
+- Single quotes, trailing commas: Prettier is configured (`.prettierrc`) and `npm run format:check` exists, but CI does not run it, so run `npm run format` yourself
 - Match MongoDB error messages and codes exactly
 - No premature abstractions - keep it simple
 
 ## Architecture
 
-- `src/collection.ts` - Main CRUD operations
-- `src/query-matcher.ts` - Query filter matching
-- `src/update-operators.ts` - Update operations
-- `src/aggregation/` - Aggregation pipeline
-- `src/geo/` - Geospatial operations
+- Start at `src/index.ts`: it is the list of what the package exports. `docs/areas/` holds per-area lessons from earlier work (read `docs/areas/README.md`; `docs/areas/areas.json` maps paths to an area, first match wins). Read the notes of the area you are in
+- `src/collection.ts`, `src/db.ts`, `src/client.ts`, `src/cursor.ts` - The driver-shaped API; `collection.ts` holds the CRUD operations
+- `src/query-matcher.ts`, `src/update-operators.ts`, `src/update-pipeline.ts` - Filter matching and updates; `src/aggregation/` is the pipeline, `src/geo/` the geospatial operators
+- `src/options.ts` - `HONOURED_OPTIONS`: the one list of the options each method acts on; `docs/COMPATIBILITY.md` mirrors it and a test checks both
 - `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
 - `src/bson-types.ts` - The one classifier for BSON values (`isObjectIdLike`, `isLeafValue`, ...), by `_bsontype` tag; nothing else may use `instanceof ObjectId`
 - `src/document-utils.ts` - Value serialization (every BSON type as extended JSON), clone, compare
+- `src/errors.ts`, `src/bson-format.ts` - Error classes and how values are printed in messages
 - Data stored as JSON: `dataDir/dbName/collection.json`; names are validated and encoded, see `src/storage-paths.ts`
 
 ## MongoDB Compatibility
 
 - Replicate MongoDB behavior exactly, including edge cases
 - When unsure, write a test and run against real MongoDB
-- Document any intentional deviations (there should be almost none)
+- Document any intentional deviation in `docs/COMPATIBILITY.md`, and nowhere else: it is the one support table and the one deviations register. Other docs link to it, and carry no coverage counts
+- `test/unit/compatibility-options.test.ts` and `test/unit/compatibility-surface.test.ts` fail when that page disagrees with `src/options.ts` or with the public methods of the classes; update the page in the same change

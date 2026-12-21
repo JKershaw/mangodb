@@ -262,9 +262,13 @@ Default variable names:
 
 ## Index Behavior
 
-### Indexes Don't Optimize Queries
+### Indexes Narrow Some Queries
 
-MangoDB indexes enforce constraints but don't speed up queries. All queries perform full collection scans.
+Indexes enforce constraints, and `find`, `findOne` and `countDocuments` use one to narrow some lookups; there is no cost-based planner. The rules are in [Index Types](./COMPATIBILITY.md#index-types).
+
+### TTL Indexes Do Not Delete Anything
+
+`expireAfterSeconds` is stored and never enforced, so an expired document stays; delete it yourself with `deleteMany`. See [Deviations](./COMPATIBILITY.md#deviations).
 
 ### Unique Index Allows One Null
 
@@ -439,8 +443,14 @@ GeoJSON uses `[longitude, latitude]`, not `[latitude, longitude]`:
 await collection.find({
   location: { $near: { $geometry: { type: "Point", coordinates: [0, 0] } } }
 }).toArray();
-// Error: "$near requires a 2d or 2dsphere index"
+// MongoServerError, code 291. The text is the server's, not a sentence of its own:
+//   error processing query: ns=<db>.<coll>Tree: GEONEAR  field=location maxdist=1.79769e+308 isNearSphere=0
+//   Sort: {}
+//   Proj: {}
+//    planner returned error :: caused by :: unable to find index for $geoNear query
 ```
+
+Match on `err.code === 291`, not on the text. The same error comes from MongoDB and MangoDB.
 
 ### $geoNear Must Be First Stage
 
@@ -450,21 +460,17 @@ await collection.aggregate([
   { $match: { active: true } },
   { $geoNear: { near: { type: "Point", coordinates: [0, 0] }, distanceField: "dist" } }
 ]).toArray();
-// Error: "$geoNear is only valid as the first stage"
+// MongoServerError, code 40603:
+//   $geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?
 ```
+
+An empty `$match: {}` in front is optimized away, so it does not count as a stage. With no geo index, a `$geoNear` that is first fails with code 27 (`$geoNear requires a 2d or 2dsphere index, but none were found`). Both codes, and the position-before-index order, are the same on MongoDB and MangoDB.
 
 ---
 
 ## Error Code Compatibility
 
-MangoDB uses MongoDB error codes for common errors:
-
-| Error | Code | Message Pattern |
-|-------|------|-----------------|
-| Duplicate key | 11000 | `E11000 duplicate key error collection: ...` |
-| Index not found | - | `index not found with name [name]` |
-| Cannot drop _id | - | `cannot drop _id index` |
-| Text index required | - | `text index required for $text query` |
+MangoDB uses MongoDB's error codes and, for the errors users meet most (duplicate key 11000, index not found 27, cannot drop `_id` 72, `$text` without an index 27, the geo errors above), the same text. The table is in [COMPATIBILITY.md, Errors](./COMPATIBILITY.md#errors), the one place the codes are listed.
 
 ---
 
