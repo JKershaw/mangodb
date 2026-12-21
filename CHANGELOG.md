@@ -46,6 +46,18 @@ named when it is cut.
   are unsafe as file names (`a/b`, `x.indexes`) are encoded on disk; every other name keeps its
   existing file name. `docs/MIGRATION.md` notes the escaping.
 
+- **Unique indexes key each array element, a collection has one text index, and `$merge` needs a
+  unique index on its `on` fields** (MAN-50). These are checks MangoDB lacked, so writes that used
+  to succeed now fail as they do on the server: a unique index on `{ a: 1 }` refuses `{ a: [2, 3] }`
+  after `{ a: [1, 2] }` (11000, `dup key: { a: 2 }`), and an empty array is the key `undefined`;
+  a unique compound index refuses two arrays in one key (171); a second text index is 67 (or 85
+  when it is the same index); a `$merge` whose `on` fields no unique index covers is 51183, raised
+  before any stage runs, and a malformed `on` is 51186, 51187, 51134, 40352, 40353 or 31465. A data
+  file that already holds documents sharing an array element refuses writes that touch that key.
+  `$lookup`, `$graphLookup` and `$unionWith` with an empty collection name carry the server's text
+  (`$lookup` and `$graphLookup` check it first). The non-unique case of 171 and a failing
+  `createIndexes` batch are listed in [Deviations](docs/COMPATIBILITY.md#deviations).
+
 ### Security
 
 - `db('..').dropDatabase()` could delete the parent of the data directory, and a collection

@@ -1309,7 +1309,7 @@ describe(`Aggregation stage errors (${getTestModeName()})`, () => {
   });
 
   describe('a collection named by an empty string (MAN-50)', () => {
-    const empty = (text: string, coll = 'c'): (() => ExpectedServerError) => {
+    const empty = (text: string): (() => ExpectedServerError) => {
       return () => ({
         code: 73,
         codeName: 'InvalidNamespace',

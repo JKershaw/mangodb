@@ -1106,7 +1106,7 @@ describe(`Write and index errors (${getTestModeName()})`, () => {
         });
       });
       it('$merge into the collection', async () => {
-        const { coll, name } = await seeded();
+        const { name } = await seeded();
         const src = fresh().coll;
         await src.insertOne({ _id: 5, a: [2, 8] });
         const err = await src

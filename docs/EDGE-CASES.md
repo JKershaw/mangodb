@@ -281,6 +281,24 @@ await collection.insertOne({ name: "A" });  // OK - email missing
 await collection.insertOne({ name: "B" });  // Error - duplicate null
 ```
 
+### Unique Index Keys Each Array Element
+
+A unique index on an array field keys every element, as MongoDB does, so two documents may not share one:
+
+```javascript
+await collection.createIndex({ tags: 1 }, { unique: true });
+
+await collection.insertOne({ tags: ["a", "b"] });  // OK
+await collection.insertOne({ tags: ["b", "c"] });  // Error 11000: dup key: { tags: "b" }
+await collection.insertOne({ tags: ["x", "x"] });  // OK - a repeat inside one document is no conflict
+```
+
+An empty array is the key `undefined`, so two documents with `[]` clash (`dup key: { tags: undefined }`). A unique compound index cannot hold two arrays in one key (code 171). Data files written by an older version may hold documents that share an element; a write that touches one of those keys now fails. See [Deviations](./COMPATIBILITY.md#deviations) for the non-unique case.
+
+### One Text Index Per Collection
+
+A collection has one text index; a second one fails with code 67 (`only one text index per collection allowed`), or code 85 when it is the same index under another name or with other options. Put every field in one index: `createIndex({ title: "text", body: "text" })`.
+
 ### Cannot Drop _id Index
 
 ```javascript
