@@ -282,6 +282,31 @@ export function extractCoordinates(value: unknown): Position | null {
 }
 
 /**
+ * Extract a full geometry from a document field value.
+ * Returns GeoJSON geometry or converts legacy point to GeoJSON Point.
+ *
+ * @param value The document field value
+ * @returns GeoJSONGeometry or null if not valid
+ */
+export function extractGeometryFromDocument(value: unknown): GeoJSONGeometry | null {
+  // If it's already valid GeoJSON, return it
+  if (isValidGeoJSON(value)) {
+    return value;
+  }
+
+  // Try to extract as a point and convert to GeoJSON Point
+  const point = extractCoordinates(value);
+  if (point) {
+    return {
+      type: 'Point',
+      coordinates: point,
+    };
+  }
+
+  return null;
+}
+
+/**
  * Get the bounding box of a geometry.
  * Returns [minLng, minLat, maxLng, maxLat].
  */

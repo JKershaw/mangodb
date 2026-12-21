@@ -32,6 +32,7 @@ export {
   isValidLinearRing,
   isValidLegacyPoint,
   extractCoordinates,
+  extractGeometryFromDocument,
   getBoundingBox,
   getAllPositions,
 } from './geometry.ts';
@@ -96,7 +97,6 @@ export {
   type NearResult,
   type ExtractedNearQuery,
   extractPointFromDocument,
-  extractGeometryFromDocument,
   evaluateGeoWithin,
   evaluateGeoIntersects,
   evaluateNear,

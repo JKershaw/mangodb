@@ -27,12 +27,7 @@ import { traverseDocument } from './traverse.ts';
 import { partitionDocuments, sortPartition } from './partition.ts';
 import { densify, type DensifySpec } from './densify.ts';
 import { applyLocf, applyLinearFill } from './gap-fill.ts';
-import {
-  extractPointFromDocument,
-  calculateDistance,
-  parseNearQuery,
-  GeoNearIndexRequiredError,
-} from '../geo/index.ts';
+import { distanceToGeometry, parseNearQuery, GeoNearIndexRequiredError } from '../geo/index.ts';
 import type { Timestamp } from 'bson';
 import { MongoServerError } from '../errors.ts';
 import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
@@ -2963,10 +2958,10 @@ export class AggregationCursor<T extends Document = Document> {
       const docValue = getValueByPath(doc, geoField!);
       if (docValue === undefined) continue;
 
-      const docPoint = extractPointFromDocument(docValue);
-      if (!docPoint) continue;
-
-      const rawDistance = calculateDistance(nearQuery.point, docPoint, useSpherical);
+      // Distance to the nearest point of the stored geometry, whatever its type; a value that
+      // is not a usable geometry has none and is skipped.
+      const rawDistance = distanceToGeometry(nearQuery.point, docValue, useSpherical);
+      if (rawDistance === null) continue;
 
       // Apply distance filters
       if (spec.maxDistance !== undefined && rawDistance > spec.maxDistance) continue;

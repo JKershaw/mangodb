@@ -17,6 +17,7 @@
  */
 
 import type { Position, GeoJSONGeometry } from './geometry.ts';
+import { extractGeometryFromDocument } from './geometry.ts';
 import {
   haversineDistance,
   pointInPolygon,
@@ -26,7 +27,6 @@ import {
   EARTH_RADIUS_METERS,
   DEGREES_TO_RADIANS,
 } from './calculations.ts';
-import { extractGeometryFromDocument } from './operators.ts';
 
 type Vec3 = [number, number, number];
 
