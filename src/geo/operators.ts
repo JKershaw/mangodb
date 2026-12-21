@@ -3,9 +3,10 @@
  * These functions are used by query-matcher.ts and collection.ts.
  */
 
-import type { Position, GeoJSONGeometry } from './geometry.ts';
-import { extractCoordinates, isValidGeoJSON } from './geometry.ts';
+import type { Position } from './geometry.ts';
+import { extractCoordinates, extractGeometryFromDocument } from './geometry.ts';
 import { haversineDistance, euclideanDistance, geometriesIntersect } from './calculations.ts';
+import { distanceToGeometry } from './distance.ts';
 import {
   parseNearQuery,
   pointWithinShape,
@@ -23,31 +24,6 @@ import { MongoServerError } from '../errors.ts';
  */
 export function extractPointFromDocument(value: unknown): Position | null {
   return extractCoordinates(value);
-}
-
-/**
- * Extract a full geometry from a document field value.
- * Returns GeoJSON geometry or converts legacy point to GeoJSON Point.
- *
- * @param value The document field value
- * @returns GeoJSONGeometry or null if not valid
- */
-export function extractGeometryFromDocument(value: unknown): GeoJSONGeometry | null {
-  // If it's already valid GeoJSON, return it
-  if (isValidGeoJSON(value)) {
-    return value;
-  }
-
-  // Try to extract as a point and convert to GeoJSON Point
-  const point = extractCoordinates(value);
-  if (point) {
-    return {
-      type: 'Point',
-      coordinates: point,
-    };
-  }
-
-  return null;
 }
 
 /**
@@ -115,16 +91,12 @@ export function evaluateNear(docValue: unknown, nearSpec: unknown, spherical: bo
     throw invalidNearError(nearSpec);
   }
 
-  // Extract point from document
-  const docPoint = extractPointFromDocument(docValue);
-  if (!docPoint) {
+  // Distance to the nearest point of the stored geometry (any type; a value that is not a
+  // usable geometry has none and is skipped)
+  const distance = distanceToGeometry(nearQuery.point, docValue, spherical);
+  if (distance === null) {
     return { matches: false, distance: Infinity };
   }
-
-  // Calculate distance
-  const distance = spherical
-    ? haversineDistance(nearQuery.point, docPoint)
-    : euclideanDistance(nearQuery.point, docPoint);
 
   // Check distance constraints
   if (nearQuery.maxDistance !== undefined && distance > nearQuery.maxDistance) {
