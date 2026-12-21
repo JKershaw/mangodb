@@ -9,7 +9,6 @@ import { getOwn, getValueByPath, setOwn, valueKey, valuesEqual } from './documen
 import {
   MongoServerError,
   DuplicateKeyError,
-  IndexNotFoundError,
   CannotDropIdIndexError,
   InvalidIndexOptionsError,
 } from './errors.ts';
@@ -889,10 +888,10 @@ export class IndexManager {
 
   /**
    * Drop an index from the collection.
-   * The _id index cannot be dropped.
+   * The _id index cannot be dropped. Dropping an index that does not exist does nothing
+   * (MongoDB 8.3; earlier servers raised IndexNotFound, code 27).
    * @param indexNameOrSpec - Index name or key specification to drop
    * @throws CannotDropIdIndexError if attempting to drop the _id index
-   * @throws IndexNotFoundError if the index does not exist
    */
   async dropIndex(indexNameOrSpec: string | IndexKeySpec): Promise<void> {
     const indexes = await this.loadIndexes();
@@ -911,7 +910,7 @@ export class IndexManager {
         ? indexes.findIndex((idx) => idx.name === indexNameOrSpec)
         : indexes.findIndex((idx) => this.keySpecsEqual(idx.key, indexNameOrSpec));
     if (indexIdx === -1) {
-      throw new IndexNotFoundError(indexNameOrSpec);
+      return;
     }
 
     indexes.splice(indexIdx, 1);
