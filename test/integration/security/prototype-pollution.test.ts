@@ -430,6 +430,26 @@ describe(`Prototype pollution (${getTestModeName()})`, () => {
     // MAN-76: an expression field path is a caller-chosen name too. '$__proto__.a' and
     // '$constructor.x' read own fields only: a plain document gives missing, and a document
     // that stores the field as its own (JSON.parse makes an own `__proto__`) gives its value.
+    // A variable name is a caller key as well. '$$__proto__', '$$constructor' and
+    // '$$toString' are not variables: mongod refuses them (9 for a name starting with '_', else 17276); MangoDB must not hand back
+    // the prototype member it would find by following an inherited name.
+    for (const name of ['__proto__.hasOwnProperty', '__proto__', 'constructor', 'toString']) {
+      it(`$project of the variable '$$${name}' reads no inherited member`, async () => {
+        const { col, id } = fresh();
+        await col.insertOne({ _id: id });
+        let rows: Document[] = [];
+        try {
+          rows = await col
+            .aggregate([{ $match: { _id: id } }, { $project: { x: `$$${name}` } }])
+            .toArray();
+        } catch (err) {
+          assert.ok([9, 17276].includes((err as { code?: number }).code ?? 0));
+        }
+        assertPristine();
+        for (const row of rows) assert.strictEqual(ownAt(row, 'x'), MISSING);
+      });
+    }
+
     for (const path of ['__proto__.a', 'constructor.x']) {
       it(`$project reads the field path '$${path}' as own fields only`, async () => {
         const { col, id } = fresh();

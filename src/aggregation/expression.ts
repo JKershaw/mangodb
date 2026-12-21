@@ -4,7 +4,7 @@
 import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
 import { resolveFieldPath } from './field-path.ts';
-import { setOwn } from '../document-utils.ts';
+import { getOwn, setOwn } from '../document-utils.ts';
 import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
@@ -34,11 +34,11 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
     }
     const dotIndex = varPath.indexOf('.');
     if (dotIndex === -1) {
-      return vars?.[varPath];
+      return getOwn(vars, varPath);
     } else {
       const varName = varPath.slice(0, dotIndex);
       const fieldPath = varPath.slice(dotIndex + 1);
-      const varValue = vars?.[varName];
+      const varValue = getOwn(vars, varName);
       // A document, or an array of documents, is walked; a scalar variable has no fields.
       return resolveFieldPath(varValue, fieldPath);
     }
