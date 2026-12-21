@@ -46,7 +46,7 @@ A file-based MongoDB drop-in replacement. See @README.md for overview.
 - `src/geo/` - Geospatial operations
 - `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
 - `src/document-utils.ts` - Value serialization (ObjectId, Date, Binary as extended JSON), clone, compare
-- Data stored as JSON: `dataDir/dbName/collection.json`
+- Data stored as JSON: `dataDir/dbName/collection.json`; names are validated and encoded, see `src/storage-paths.ts`
 
 ## MongoDB Compatibility
 
