@@ -1314,7 +1314,7 @@ export class MangoCollection<T extends Document = Document> {
         },
         options.projection || null,
         hintValidator,
-        { geoSorted: true, namespace: this.namespace, filter: filter as Record<string, unknown> }
+        { geoSorted: true }
       );
     } else {
       cursor = new MangoCursor<T>(
@@ -1338,8 +1338,6 @@ export class MangoCollection<T extends Document = Document> {
         options.projection || null,
         hintValidator,
         {
-          namespace: this.namespace,
-          filter: filter as Record<string, unknown>,
           // Iteration reads the file as it goes when the query is a plain scan;
           // toArray() always takes the materialized path above.
           streamSource: () => this.streamIfScan(filter),
