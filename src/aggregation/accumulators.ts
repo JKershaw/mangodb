@@ -185,7 +185,10 @@ class MergeObjectsAccumulator extends ExpressionAccumulator {
   }
 }
 
-/** $stdDevPop and $stdDevSamp: numbers only (NaN skipped); `sample` divides by n - 1. */
+/**
+ * $stdDevPop and $stdDevSamp: numbers only; `sample` divides by n - 1. NaN and Infinity are
+ * numbers: they count towards n and make the result NaN, as on the server.
+ */
 class StdDevAccumulator extends ExpressionAccumulator {
   private values: number[] = [];
   private sample: boolean;
@@ -196,7 +199,7 @@ class StdDevAccumulator extends ExpressionAccumulator {
   }
 
   add(value: unknown): void {
-    if (typeof value === 'number' && !isNaN(value)) {
+    if (typeof value === 'number') {
       this.values.push(value);
     }
   }

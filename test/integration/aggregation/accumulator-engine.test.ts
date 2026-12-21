@@ -36,6 +36,8 @@ const OPS = [
   '$stdDevSamp',
 ] as const;
 
+const setKey = (v: unknown): string => (typeof v === 'number' ? `n${v}` : JSON.stringify(v));
+
 /** Round floats and sort `$addToSet` arrays, so two correct answers compare equal. */
 function canon(op: string, value: unknown): unknown {
   const round = (v: unknown): unknown => {
@@ -45,7 +47,7 @@ function canon(op: string, value: unknown): unknown {
   };
   const rounded = round(value);
   if (op === '$addToSet' && Array.isArray(rounded)) {
-    return [...rounded].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+    return [...rounded].sort((a, b) => (setKey(a) < setKey(b) ? -1 : 1));
   }
   return rounded;
 }
@@ -453,6 +455,277 @@ const MIXED_GROUP: Record<string, unknown> = {
   $stdDevSamp: null,
 };
 
+// ---------------------------------------------------------------------------------------------
+// NaN and Infinity (probed on mongod 8.2.4). NaN is a number: it counts. $sum/$avg/$stdDev* give
+// NaN, $min puts NaN below every number, $max ignores it unless it is alone. A window $stdDev*
+// whose answer would be NaN is null (the server's window code; $group and $project give NaN).
+// ---------------------------------------------------------------------------------------------
+
+const NON_FINITE: Array<{
+  name: string;
+  values: number[];
+  group: Record<string, unknown>;
+  window: Record<string, unknown[]>;
+  project: Record<string, unknown>;
+}> = [
+  {
+    name: 'nan',
+    values: [1, NaN, 3],
+    group: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: 3,
+      push: [1, NaN, 3],
+      addToSet: [NaN, 1, 3],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [1, NaN, NaN],
+      avg: [1, NaN, NaN],
+      min: [1, NaN, NaN],
+      max: [1, 1, 3],
+      push: [[1], [1, NaN], [NaN, 3]],
+      addToSet: [[1], [NaN, 1], [NaN, 3]],
+      stdDevPop: [0, null, null],
+      stdDevSamp: [null, null, null],
+    },
+    project: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: 3,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'nanOnly',
+    values: [NaN],
+    group: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: NaN,
+      push: [NaN],
+      addToSet: [NaN],
+      stdDevPop: NaN,
+      stdDevSamp: null,
+    },
+    window: {
+      sum: [NaN],
+      avg: [NaN],
+      min: [NaN],
+      max: [NaN],
+      push: [[NaN]],
+      addToSet: [[NaN]],
+      stdDevPop: [null],
+      stdDevSamp: [null],
+    },
+    project: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: NaN,
+      stdDevPop: NaN,
+      stdDevSamp: null,
+    },
+  },
+  {
+    name: 'twoNaN',
+    values: [NaN, NaN],
+    group: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: NaN,
+      push: [NaN, NaN],
+      addToSet: [NaN],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [NaN, NaN],
+      avg: [NaN, NaN],
+      min: [NaN, NaN],
+      max: [NaN, NaN],
+      push: [[NaN], [NaN, NaN]],
+      addToSet: [[NaN], [NaN]],
+      stdDevPop: [null, null],
+      stdDevSamp: [null, null],
+    },
+    project: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: NaN,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'inf',
+    values: [1, Infinity, 3],
+    group: {
+      sum: Infinity,
+      avg: Infinity,
+      min: 1,
+      max: Infinity,
+      push: [1, Infinity, 3],
+      addToSet: [Infinity, 1, 3],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [1, Infinity, Infinity],
+      avg: [1, Infinity, Infinity],
+      min: [1, 1, 3],
+      max: [1, Infinity, Infinity],
+      push: [[1], [1, Infinity], [Infinity, 3]],
+      addToSet: [[1], [1, Infinity], [3, Infinity]],
+      stdDevPop: [0, null, null],
+      stdDevSamp: [null, null, null],
+    },
+    project: {
+      sum: Infinity,
+      avg: Infinity,
+      min: 1,
+      max: Infinity,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'negInf',
+    values: [-Infinity, 2],
+    group: {
+      sum: -Infinity,
+      avg: -Infinity,
+      min: -Infinity,
+      max: 2,
+      push: [-Infinity, 2],
+      addToSet: [2, -Infinity],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [-Infinity, -Infinity],
+      avg: [-Infinity, -Infinity],
+      min: [-Infinity, -Infinity],
+      max: [-Infinity, 2],
+      push: [[-Infinity], [-Infinity, 2]],
+      addToSet: [[-Infinity], [-Infinity, 2]],
+      stdDevPop: [null, null],
+      stdDevSamp: [null, null],
+    },
+    project: {
+      sum: -Infinity,
+      avg: -Infinity,
+      min: -Infinity,
+      max: 2,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'infAndNegInf',
+    values: [Infinity, -Infinity],
+    group: {
+      sum: NaN,
+      avg: NaN,
+      min: -Infinity,
+      max: Infinity,
+      push: [Infinity, -Infinity],
+      addToSet: [Infinity, -Infinity],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [Infinity, NaN],
+      avg: [Infinity, NaN],
+      min: [Infinity, -Infinity],
+      max: [Infinity, Infinity],
+      push: [[Infinity], [Infinity, -Infinity]],
+      addToSet: [[Infinity], [-Infinity, Infinity]],
+      stdDevPop: [null, null],
+      stdDevSamp: [null, null],
+    },
+    project: {
+      sum: NaN,
+      avg: NaN,
+      min: -Infinity,
+      max: Infinity,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'infOnly',
+    values: [Infinity, Infinity],
+    group: {
+      sum: Infinity,
+      avg: Infinity,
+      min: Infinity,
+      max: Infinity,
+      push: [Infinity, Infinity],
+      addToSet: [Infinity],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [Infinity, Infinity],
+      avg: [Infinity, Infinity],
+      min: [Infinity, Infinity],
+      max: [Infinity, Infinity],
+      push: [[Infinity], [Infinity, Infinity]],
+      addToSet: [[Infinity], [Infinity]],
+      stdDevPop: [null, null],
+      stdDevSamp: [null, null],
+    },
+    project: {
+      sum: Infinity,
+      avg: Infinity,
+      min: Infinity,
+      max: Infinity,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+  {
+    name: 'nanAndInf',
+    values: [NaN, Infinity, 2],
+    group: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: Infinity,
+      push: [NaN, Infinity, 2],
+      addToSet: [2, NaN, Infinity],
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+    window: {
+      sum: [NaN, NaN, Infinity],
+      avg: [NaN, NaN, Infinity],
+      min: [NaN, NaN, 2],
+      max: [NaN, Infinity, Infinity],
+      push: [[NaN], [NaN, Infinity], [Infinity, 2]],
+      addToSet: [[NaN], [NaN, Infinity], [2, Infinity]],
+      stdDevPop: [null, null, null],
+      stdDevSamp: [null, null, null],
+    },
+    project: {
+      sum: NaN,
+      avg: NaN,
+      min: NaN,
+      max: Infinity,
+      stdDevPop: NaN,
+      stdDevSamp: NaN,
+    },
+  },
+];
+
 describe(`One accumulator engine (${getTestModeName()})`, () => {
   let client: TestClient;
   let cleanup: () => Promise<void>;
@@ -471,6 +744,9 @@ describe(`One accumulator engine (${getTestModeName()})`, () => {
     await col('num').insertMany(NUM_DOCS);
     await col('range').insertMany(RANGE_DOCS);
     await col('proj').insertOne(PROJECT_DOC);
+    for (const set of NON_FINITE) {
+      await col(`nf_${set.name}`).insertMany(set.values.map((m, i) => ({ _id: i + 1, m })));
+    }
     await col('arrays').insertMany([
       { _id: 1, m: [3, 1] },
       { _id: 2, m: [2] },
@@ -637,6 +913,41 @@ describe(`One accumulator engine (${getTestModeName()})`, () => {
     });
   });
 
+  describe('NaN and Infinity', () => {
+    for (const set of NON_FINITE) {
+      describe(`${set.name}: ${set.values.map(String).join(', ')}`, () => {
+        for (const op of OPS) {
+          const key = op.slice(1);
+          it(`$group ${op}`, async () => {
+            const [row] = (await col(`nf_${set.name}`)
+              .aggregate([{ $sort: { _id: 1 } }, { $group: { _id: null, r: { [op]: '$m' } } }])
+              .toArray()) as Doc[];
+            assert.deepStrictEqual(canon(op, row.r), canon(op, set.group[key]));
+          });
+
+          it(`sliding window ${op}`, async () => {
+            const actual = await windowRows(`nf_${set.name}`, '$m', { _id: 1 }, op, {
+              documents: [-1, 0],
+            });
+            assert.deepStrictEqual(
+              actual.map((v) => canon(op, v)),
+              set.window[key].map((v) => canon(op, v))
+            );
+          });
+        }
+
+        for (const op of PROJECT_OPS) {
+          it(`$project ${op}`, async () => {
+            const [row] = (await col('proj')
+              .aggregate([{ $project: { _id: 0, r: { [op]: set.values } } }])
+              .toArray()) as Doc[];
+            assert.deepStrictEqual(canon(op, row.r), canon(op, set.project[op.slice(1)]));
+          });
+        }
+      });
+    }
+  });
+
   describe('empty frames', () => {
     it('documents: [1, 1] at the last document is an empty frame', async () => {
       const last = async (op: string) =>
@@ -731,6 +1042,36 @@ describe(`One accumulator engine (${getTestModeName()})`, () => {
           .toArray()) as Doc[];
         assert.deepStrictEqual(row, { x: 5 }, stage);
       }
+    });
+
+    it('they work wherever an expression does: $group _id, $match $expr, inside other operators', async () => {
+      assert.deepStrictEqual(
+        await col('proj')
+          .aggregate([{ $group: { _id: { $sum: '$two' }, top: { $max: { $max: '$two' } } } }])
+          .toArray(),
+        [{ _id: 3, top: 2 }]
+      );
+      assert.deepStrictEqual(
+        (await col('proj')
+          .aggregate([
+            { $match: { $expr: { $gt: [{ $max: '$two' }, 1] } } },
+            { $project: { _id: 1 } },
+          ])
+          .toArray()) as Doc[],
+        [{ _id: 1 }]
+      );
+      const [row] = (await col('proj')
+        .aggregate([
+          {
+            $project: {
+              _id: 0,
+              x: { $add: [{ $sum: '$two' }, { $avg: '$b' }] },
+              y: { $cond: [{ $isNumber: { $min: '$e' } }, 'num', 'null'] },
+            },
+          },
+        ])
+        .toArray()) as Doc[];
+      assert.deepStrictEqual(row, { x: 8, y: 'null' });
     });
 
     it('a one-element array of an array expression is flattened, a two-element one is not', async () => {
