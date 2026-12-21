@@ -31,7 +31,7 @@ import { compare, isLeafValue } from '../bson-types.ts';
 import { setValueByPath, getValueByPath } from '../utils.ts';
 import { partitionDocuments } from './partition.ts';
 import { addDateStep, isValidTimeUnit, type TimeUnit } from './date-utils.ts';
-import { executorError, stageError, typeName } from './stage-errors.ts';
+import { EMPTY_FIELD_PATH, executorError, stageError, typeName } from './stage-errors.ts';
 import { evaluateExpression } from './expression.ts';
 
 export interface DensifySpec {
@@ -46,8 +46,6 @@ export interface DensifySpec {
 
 /** The server's `internalQueryMaxAllowedDensifyDocs`. */
 const MAX_GENERATED_DOCS = 500000;
-
-const EMPTY_FIELD_PATH = 'FieldPath cannot be constructed with empty string';
 
 type Bound = number | Date;
 
