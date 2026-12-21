@@ -1,6 +1,5 @@
 /**
- * A full-scan baseline for index tests that does not depend on the query analyzer (MAN-62,
- * finding-e537507b).
+ * A full-scan baseline for index tests that does not depend on the query analyzer.
  *
  * The index tests used to get their scan by wrapping the filter in `$and: [filter]`, which only
  * scans while `src/query-analyzer.ts` skips `$`-prefixed keys. Teach the analyzer `$and` and both
@@ -42,15 +41,11 @@ export class ScanBaseline {
     return twin;
   }
 
-  /** Refresh the twin now and keep it as is until `unpin`: the data must not change meanwhile. */
+  /** Refresh the twin now and keep it as is from then on: the data must not change meanwhile. */
   async pin<T extends Doc>(source: TestCollection<T>): Promise<void> {
     this.pinned.delete(nameOf(source));
     await this.scanOf(source);
     this.pinned.add(nameOf(source));
-  }
-
-  unpin(source: TestCollection<Doc>): void {
-    this.pinned.delete(nameOf(source));
   }
 }
 
@@ -62,7 +57,7 @@ function nameOf(collection: object): string {
  * Index lookups a MangoDB collection has made (a test hook on its IndexManager, not API); null
  * on MongoDB, where there is no such counter.
  */
-export function indexLookups(collection: TestCollection<Doc> | object): number | null {
+export function indexLookups(collection: object): number | null {
   const manager = (collection as { indexManager?: { indexLookupCount: number } }).indexManager;
   return manager ? manager.indexLookupCount : null;
 }
@@ -73,7 +68,7 @@ export function indexLookups(collection: TestCollection<Doc> | object): number |
  * index to look up. A filter on a top-level `_id` is exempt (see the limit above).
  */
 export async function scanOnTwin<R>(
-  twin: TestCollection<Doc> | object,
+  twin: object,
   filter: Record<string, unknown>,
   label: string,
   fn: () => Promise<R>

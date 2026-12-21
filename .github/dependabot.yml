@@ -5,8 +5,8 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # The 7.x driver is semver-major and moves the tests onto bson 7. It waits for the BSON
-      # ticket and the bson range decision (MAN-62 out of scope); take it by hand.
+      # The 7.x driver is semver-major and moves the tests onto bson 7. It waits for the decision
+      # on the bson version range the package supports; take it by hand.
       - dependency-name: mongodb
         update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
