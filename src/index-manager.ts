@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getValueByPath, transformValue, valuesEqual } from './document-utils.ts';
+import { getValueByPath, isObjectIdLike, transformValue, valuesEqual } from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -62,14 +62,14 @@ const NULL_KEY_RANK = 2;
 
 /**
  * Order of BSON types as the index sorts keys (null and missing together).
- * An ObjectId is recognised by `toHexString` so one from another bson copy
+ * An ObjectId is recognised by its `_bsontype` tag so one from another bson copy
  * sorts with ours.
  */
 function keyTypeRank(value: unknown): number {
   if (value === null || value === undefined) return NULL_KEY_RANK;
   if (typeof value === 'number') return 3;
   if (typeof value === 'string') return 4;
-  if (typeof (value as { toHexString?: unknown }).toHexString === 'function') return 8;
+  if (isObjectIdLike(value)) return 8;
   if (typeof value === 'boolean') return 9;
   if (value instanceof Date) return 10;
   return getTypeOrder(value); // Binary, embedded documents, anything else

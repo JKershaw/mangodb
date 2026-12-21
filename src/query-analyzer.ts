@@ -6,6 +6,7 @@
  */
 
 import type { Filter, IndexInfo, Document } from './types.ts';
+import { isObjectIdLike } from './document-utils.ts';
 
 /**
  * Bounds for a range query on a single field.
@@ -33,10 +34,10 @@ export interface IndexScanPlan {
    */
   equalityValues: unknown[];
 
-  /** The index field right after the equality prefix, when the plan has a range */
-  rangeField?: string;
-
-  /** Bounds on `rangeField`; either side may be absent */
+  /**
+   * Bounds on the index field right after the equality prefix; either side
+   * may be absent. Absent when the plan is equality only.
+   */
   rangeBounds?: RangeBounds;
 }
 
@@ -86,14 +87,6 @@ function isIndexableOperand(value: unknown, allowNull: boolean): boolean {
     default:
       return false;
   }
-}
-
-/** An ObjectId from any bson copy. */
-function isObjectIdLike(value: object): boolean {
-  return (
-    (value as { _bsontype?: unknown })._bsontype === 'ObjectId' ||
-    (value as { _bsontype?: unknown })._bsontype === 'ObjectID'
-  );
 }
 
 /** Whether a filter value is an operator object such as `{ $gt: 1 }`. */
@@ -168,7 +161,6 @@ function planIndex(
   fieldConditions: Map<string, unknown>
 ): { plan: IndexScanPlan; score: number } | null {
   const equalityValues: unknown[] = [];
-  let rangeField: string | undefined;
   let rangeBounds: RangeBounds | undefined;
   let score = 0;
 
@@ -181,20 +173,19 @@ function planIndex(
       equalityValues.push(usage.value);
       score += 10; // Equality is highly selective
     } else {
-      rangeField = field;
       rangeBounds = usage.bounds;
       score += 5;
       break; // Fields after a range are not narrowed by it
     }
   }
 
-  if (equalityValues.length === 0 && !rangeField) return null;
+  if (equalityValues.length === 0 && !rangeBounds) return null;
 
   // A unique `_id` match is the best one there is
   if (indexInfo.name === '_id_') score += 2;
 
   return {
-    plan: { indexName: indexInfo.name, equalityValues, rangeField, rangeBounds },
+    plan: { indexName: indexInfo.name, equalityValues, rangeBounds },
     score,
   };
 }
