@@ -17,23 +17,27 @@ export interface RangeBounds {
 
 /**
  * Plan for executing a query using an index.
+ *
+ * The index only narrows the candidates: the executor re-applies the whole
+ * original filter to every candidate, exactly as a scan does. So a plan never
+ * says what the index "already applied"; it only has to guarantee that the
+ * lookup returns every document the filter could match (a superset).
  */
 export interface IndexScanPlan {
   /** Name of the index to use */
   indexName: string;
 
-  /** Type of index scan */
-  type: 'equality' | 'range';
+  /**
+   * Equality on a leading prefix of the index fields, in index order. May be
+   * empty when the plan is a range on the first field.
+   */
+  equalityValues: unknown[];
 
-  /** For equality lookups: the key fields and their values */
-  equalityFields?: Record<string, unknown>;
-
-  /** For range queries: the field and bounds */
+  /** The index field right after the equality prefix, when the plan has a range */
   rangeField?: string;
-  rangeBounds?: RangeBounds;
 
-  /** Filter conditions not covered by the index (need post-filtering) */
-  remainingFilter: Filter<Document> | null;
+  /** Bounds on `rangeField`; either side may be absent */
+  rangeBounds?: RangeBounds;
 }
 
 /**
@@ -55,220 +59,155 @@ const NON_INDEXABLE_OPERATORS = new Set([
 const RANGE_OPERATORS = new Set(['$gt', '$gte', '$lt', '$lte']);
 
 /**
- * Operators that cannot use indexes efficiently.
+ * Whether a filter operand is a scalar the index can answer exactly.
+ *
+ * The index orders keys with one comparator and the matcher decides equality
+ * and ranges its own way, so an operand is only planned where the index cannot
+ * miss a document the matcher accepts: strings, numbers (not NaN), booleans,
+ * valid dates and ObjectIds.
+ * Not planned (left to the matcher on a scan): arrays and embedded documents
+ * (whole-value and element-wise matching differ from key order), NaN, Binary,
+ * regexes (a pattern, not a value; MAN-51), `undefined`, and anything else.
+ * `null` is an equality operand only: `{ k: null }` also matches a missing
+ * field, which the index stores as null, but `{ k: { $gt: null } }` is not
+ * a range over a type bracket.
  */
-const NON_INDEXABLE_FIELD_OPERATORS = new Set([
-  '$ne',
-  '$nin',
-  '$regex',
-  '$not',
-  '$elemMatch', // Complex to optimize
-  '$all', // Complex to optimize
-  '$size', // Cannot use index
-  '$type', // Cannot use index efficiently
-  '$mod', // Cannot use index
-  '$geoWithin',
-  '$geoIntersects',
-  '$near',
-  '$nearSphere',
-]);
+function isIndexableOperand(value: unknown, allowNull: boolean): boolean {
+  if (value === null) return allowNull;
+  switch (typeof value) {
+    case 'string':
+    case 'boolean':
+      return true;
+    case 'number':
+      return !Number.isNaN(value);
+    case 'object':
+      if (value instanceof Date) return !Number.isNaN(value.getTime());
+      return isObjectIdLike(value);
+    default:
+      return false;
+  }
+}
 
-/**
- * Check if a value is a regular expression (native or bson's BSONRegExp,
- * from any bson copy). As a filter value a regex is a pattern match, not an
- * exact value, so it can never be answered by an index key lookup (MAN-51).
- */
-function isRegexValue(value: unknown): boolean {
-  if (value instanceof RegExp) return true;
+/** An ObjectId from any bson copy. */
+function isObjectIdLike(value: object): boolean {
+  return (
+    (value as { _bsontype?: unknown })._bsontype === 'ObjectId' ||
+    (value as { _bsontype?: unknown })._bsontype === 'ObjectID'
+  );
+}
+
+/** Whether a filter value is an operator object such as `{ $gt: 1 }`. */
+function isOperatorObject(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === 'object' &&
     value !== null &&
-    (value as { _bsontype?: unknown })._bsontype === 'BSONRegExp'
+    !Array.isArray(value) &&
+    !(value instanceof Date) &&
+    Object.keys(value).some((k) => k.startsWith('$'))
   );
 }
 
 /**
- * Check if a filter value is a simple equality (not an operator object).
- * A regex is not: `{ field: /re/ }` matches by pattern.
+ * Extract range bounds from an operator object holding only range operators
+ * with indexable operands, or null.
+ *
+ * `$gt` and `$gte` (or `$lt` and `$lte`) may both be given; the lookup uses one
+ * of them. That is safe because the executor re-applies the full filter, which
+ * enforces the other.
  */
-function isSimpleEquality(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (isRegexValue(value)) return false;
-  if (typeof value !== 'object') return true;
-  if (Array.isArray(value)) return true;
-
-  // Check if it's an operator object
-  const keys = Object.keys(value as object);
-  return !keys.some((k) => k.startsWith('$'));
-}
-
-/**
- * Check if a filter value uses only $eq operator.
- */
-function isEqOperator(value: unknown): value is { $eq: unknown } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  return keys.length === 1 && keys[0] === '$eq';
-}
-
-/**
- * Check if a filter value uses $in operator with values.
- */
-function isInOperator(value: unknown): value is { $in: unknown[] } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  return keys.length === 1 && keys[0] === '$in' && Array.isArray(obj.$in);
-}
-
-/**
- * Extract range bounds from a filter value.
- * Returns null if the value is not a simple range query.
- */
-function extractRangeBounds(value: unknown): RangeBounds | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return null;
-  }
-
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj);
-
-  // Check all keys are range operators
-  if (!keys.every((k) => RANGE_OPERATORS.has(k))) {
-    return null;
-  }
+function extractRangeBounds(value: Record<string, unknown>): RangeBounds | null {
+  const keys = Object.keys(value);
+  if (!keys.every((k) => RANGE_OPERATORS.has(k))) return null;
+  if (!keys.every((k) => isIndexableOperand(value[k], false))) return null;
 
   const bounds: RangeBounds = {};
-
-  if ('$gt' in obj) {
-    bounds.lower = { value: obj.$gt, inclusive: false };
-  } else if ('$gte' in obj) {
-    bounds.lower = { value: obj.$gte, inclusive: true };
+  if ('$gt' in value) {
+    bounds.lower = { value: value.$gt, inclusive: false };
+  } else if ('$gte' in value) {
+    bounds.lower = { value: value.$gte, inclusive: true };
   }
-
-  if ('$lt' in obj) {
-    bounds.upper = { value: obj.$lt, inclusive: false };
-  } else if ('$lte' in obj) {
-    bounds.upper = { value: obj.$lte, inclusive: true };
+  if ('$lt' in value) {
+    bounds.upper = { value: value.$lt, inclusive: false };
+  } else if ('$lte' in value) {
+    bounds.upper = { value: value.$lte, inclusive: true };
   }
-
-  return Object.keys(bounds).length > 0 ? bounds : null;
+  return bounds.lower || bounds.upper ? bounds : null;
 }
 
-/**
- * Check if a field condition can use an index.
- * Returns the type of usage: 'equality', 'range', or null if not indexable.
- */
-function getFieldIndexUsage(
-  value: unknown
-): { type: 'equality' | 'range'; equalityValue?: unknown; rangeBounds?: RangeBounds } | null {
-  // Simple equality
-  if (isSimpleEquality(value)) {
-    return { type: 'equality', equalityValue: value };
-  }
-
-  // $eq operator (a regex operand is left to the scan's matcher)
-  if (isEqOperator(value) && !isRegexValue(value.$eq)) {
-    return { type: 'equality', equalityValue: value.$eq };
-  }
-
-  // $in with single value is effectively equality, unless it is a regex
-  // (`$in: [/re/]` matches by pattern)
-  if (isInOperator(value) && value.$in.length === 1 && !isRegexValue(value.$in[0])) {
-    return { type: 'equality', equalityValue: value.$in[0] };
-  }
-
-  // Range operators
-  const rangeBounds = extractRangeBounds(value);
-  if (rangeBounds) {
-    return { type: 'range', rangeBounds };
-  }
-
-  return null;
-}
+type FieldUsage = { type: 'equality'; value: unknown } | { type: 'range'; bounds: RangeBounds };
 
 /**
- * Calculate how well an index matches a query.
- * Higher score = better match.
- *
- * @param indexInfo - The index to evaluate
- * @param fieldConditions - Map of field -> condition from the query
- * @returns Score and match details, or null if index cannot be used
+ * How a field condition can use an index: equality on one exact value, a range
+ * over one type, or null when it cannot.
  */
-function scoreIndexMatch(
-  indexInfo: IndexInfo,
-  fieldConditions: Map<string, unknown>
-): {
-  score: number;
-  equalityFields: Record<string, unknown>;
-  rangeField?: string;
-  rangeBounds?: RangeBounds;
-  usedFields: Set<string>;
-  isFullKeyMatch: boolean;
-} | null {
-  const indexFields = Object.keys(indexInfo.key);
-  const equalityFields: Record<string, unknown> = {};
-  const usedFields = new Set<string>();
-  let score = 0;
-  let rangeField: string | undefined;
-  let rangeBounds: RangeBounds | undefined;
-
-  // Check index fields in order (prefix matching)
-  for (const field of indexFields) {
-    const condition = fieldConditions.get(field);
-
-    if (condition === undefined) {
-      // Field not in query - can't use remaining index fields
-      break;
-    }
-
-    const usage = getFieldIndexUsage(condition);
-
-    if (!usage) {
-      // Field has non-indexable operator - can't use this or remaining fields
-      break;
-    }
-
-    if (usage.type === 'equality') {
-      equalityFields[field] = usage.equalityValue;
-      usedFields.add(field);
-      score += 10; // Equality is highly selective
-    } else if (usage.type === 'range') {
-      // Range query - can only be on the last used field
-      rangeField = field;
-      rangeBounds = usage.rangeBounds;
-      usedFields.add(field);
-      score += 5; // Range is less selective than equality
-      break; // Can't use more index fields after range
-    }
+function getFieldIndexUsage(condition: unknown): FieldUsage | null {
+  if (!isOperatorObject(condition)) {
+    return isIndexableOperand(condition, true) ? { type: 'equality', value: condition } : null;
   }
 
-  // Must use at least one index field
-  if (usedFields.size === 0) {
+  const keys = Object.keys(condition);
+  if (keys.length === 1 && keys[0] === '$eq' && isIndexableOperand(condition.$eq, true)) {
+    return { type: 'equality', value: condition.$eq };
+  }
+  // `$in` with one value is equality; longer lists stay a scan
+  if (keys.length === 1 && keys[0] === '$in') {
+    const list = condition.$in;
+    if (Array.isArray(list) && list.length === 1 && isIndexableOperand(list[0], true)) {
+      return { type: 'equality', value: list[0] };
+    }
     return null;
   }
 
-  // Check if all index fields are covered by equality conditions
-  const isFullKeyMatch = !rangeField && Object.keys(equalityFields).length === indexFields.length;
+  const bounds = extractRangeBounds(condition);
+  return bounds ? { type: 'range', bounds } : null;
+}
 
-  // Bonus for using _id index (always exists, always unique)
-  if (indexInfo.name === '_id_') {
-    score += 2;
+/** The longest plan an index gives for these field conditions, or null. */
+function planIndex(
+  indexInfo: IndexInfo,
+  fieldConditions: Map<string, unknown>
+): { plan: IndexScanPlan; score: number } | null {
+  const equalityValues: unknown[] = [];
+  let rangeField: string | undefined;
+  let rangeBounds: RangeBounds | undefined;
+  let score = 0;
+
+  // Equality on a prefix of the index fields, then optionally one range
+  for (const field of Object.keys(indexInfo.key)) {
+    if (!fieldConditions.has(field)) break;
+    const usage = getFieldIndexUsage(fieldConditions.get(field));
+    if (!usage) break;
+    if (usage.type === 'equality') {
+      equalityValues.push(usage.value);
+      score += 10; // Equality is highly selective
+    } else {
+      rangeField = field;
+      rangeBounds = usage.bounds;
+      score += 5;
+      break; // Fields after a range are not narrowed by it
+    }
   }
 
-  return { score, equalityFields, rangeField, rangeBounds, usedFields, isFullKeyMatch };
+  if (equalityValues.length === 0 && !rangeField) return null;
+
+  // A unique `_id` match is the best one there is
+  if (indexInfo.name === '_id_') score += 2;
+
+  return {
+    plan: { indexName: indexInfo.name, equalityValues, rangeField, rangeBounds },
+    score,
+  };
 }
 
 /**
  * Analyze a query filter and determine the best index to use.
  *
+ * Only top-level field conditions are planned. A plan is chosen only when its
+ * lookup is a superset of what the filter matches; the executor then applies
+ * the whole filter to the candidates (see IndexScanPlan).
+ *
  * @param filter - The query filter
- * @param indexes - Available indexes on the collection
+ * @param indexes - Indexes whose data is usable (see IndexManager.builtIndexInfos)
  * @returns An execution plan if an index can be used, null for full scan
  */
 export function analyzeQuery(filter: Filter<Document>, indexes: IndexInfo[]): IndexScanPlan | null {
@@ -284,29 +223,19 @@ export function analyzeQuery(filter: Filter<Document>, indexes: IndexInfo[]): In
     }
   }
 
-  // Extract field conditions (skip operators)
+  // Field conditions are ANDed with everything else in the filter, so each
+  // can narrow candidates on its own. `$and` and other `$` keys are left to
+  // the full filter the executor applies.
   const fieldConditions = new Map<string, unknown>();
   for (const [key, value] of Object.entries(filter)) {
-    if (!key.startsWith('$')) {
-      // Check if this field has non-indexable operators
-      if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        const ops = Object.keys(value as object);
-        if (ops.some((op) => NON_INDEXABLE_FIELD_OPERATORS.has(op))) {
-          // This field can't use index, but might still be able to use other fields
-          continue;
-        }
-      }
-      fieldConditions.set(key, value);
-    }
+    if (!key.startsWith('$')) fieldConditions.set(key, value);
   }
 
   if (fieldConditions.size === 0) {
     return null;
   }
 
-  // Score each index and find the best match
-  let bestPlan: IndexScanPlan | null = null;
-  let bestScore = 0;
+  let best: { plan: IndexScanPlan; score: number } | null = null;
 
   for (const indexInfo of indexes) {
     // Skip special index types for now
@@ -332,41 +261,11 @@ export function analyzeQuery(filter: Filter<Document>, indexes: IndexInfo[]): In
       continue;
     }
 
-    const match = scoreIndexMatch(indexInfo, fieldConditions);
-    if (!match) continue;
-
-    // For equality queries on compound indexes, only use if it's a full key match
-    // Partial key (prefix) queries require range scan or full scan
-    const canUseEquality = match.isFullKeyMatch;
-    const canUseRange = !!match.rangeField;
-
-    // Skip if we can't use either equality or range lookup
-    if (!canUseEquality && !canUseRange) {
-      continue;
-    }
-
-    if (match.score > bestScore) {
-      bestScore = match.score;
-
-      // Calculate remaining filter (fields not covered by index)
-      const remainingFilter: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(filter)) {
-        if (!match.usedFields.has(key) && !key.startsWith('$')) {
-          remainingFilter[key] = value;
-        }
-      }
-
-      bestPlan = {
-        indexName: indexInfo.name,
-        type: canUseRange ? 'range' : 'equality',
-        equalityFields: canUseEquality ? match.equalityFields : undefined,
-        rangeField: match.rangeField,
-        rangeBounds: match.rangeBounds,
-        remainingFilter:
-          Object.keys(remainingFilter).length > 0 ? (remainingFilter as Filter<Document>) : null,
-      };
+    const candidate = planIndex(indexInfo, fieldConditions);
+    if (candidate && (!best || candidate.score > best.score)) {
+      best = candidate;
     }
   }
 
-  return bestPlan;
+  return best ? best.plan : null;
 }
