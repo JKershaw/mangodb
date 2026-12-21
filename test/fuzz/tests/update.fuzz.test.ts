@@ -5,7 +5,8 @@
  * - Without MONGODB_URI: Tests run against MangoDB
  * - With MONGODB_URI: Tests run against MongoDB
  *
- * Additionally, dual-target comparison tests run when MONGODB_URI is set.
+ * Additionally, dual-target comparison tests run when MONGODB_URI is set; without it they are
+ * skipped, and under CI=true they fail (see dualTargetPolicy in ../config.ts).
  */
 
 import { describe, it } from 'node:test';
@@ -17,6 +18,7 @@ import {
   compareUpdateResults,
   getTestModeName,
 } from '../fuzz-harness.ts';
+import { dualTargetTestOptions } from '../config.ts';
 import { simpleDocument } from '../arbitraries/documents.ts';
 import { bsonNumber, bsonString, jsonSafeBsonValue, numberArray } from '../arbitraries/values.ts';
 
@@ -141,7 +143,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
   // ============================================================================
 
   describe('Dual-target: Comparison Tests', () => {
-    it('should match MongoDB behavior for $set', async () => {
+    it('should match MongoDB behavior for $set', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$set-comparison',
         fc.record({
@@ -154,7 +156,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $inc on existing field', async () => {
+    it('should match MongoDB behavior for $inc on existing field', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$inc-existing-comparison',
         fc.record({
@@ -170,7 +172,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $inc on missing field', async () => {
+    it('should match MongoDB behavior for $inc on missing field', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$inc-missing-comparison',
         fc.record({
@@ -188,7 +190,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $push', async () => {
+    it('should match MongoDB behavior for $push', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$push-comparison',
         fc.record({
@@ -204,7 +206,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $push with $each and $slice', async () => {
+    it('should match MongoDB behavior for $push with $each and $slice', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$push-$each-$slice-comparison',
         fc.record({
@@ -223,7 +225,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $pop', async () => {
+    it('should match MongoDB behavior for $pop', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$pop-comparison',
         fc.record({
@@ -239,7 +241,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $pull with condition', async () => {
+    it('should match MongoDB behavior for $pull with condition', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$pull-condition-comparison',
         fc.record({
@@ -259,7 +261,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $set to null', async () => {
+    it('should match MongoDB behavior for $set to null', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$set-null-comparison',
         fc.record({
@@ -271,7 +273,7 @@ describe(`Update Operator Fuzz Tests (${getTestModeName()})`, () => {
       );
     });
 
-    it('should match MongoDB behavior for $set to empty array', async () => {
+    it('should match MongoDB behavior for $set to empty array', dualTargetTestOptions(), async () => {
       await runDualTargetFuzz(
         '$set-empty-array-comparison',
         fc.record({
