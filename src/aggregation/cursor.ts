@@ -27,7 +27,7 @@ import {
   GeoNearIndexRequiredError,
 } from '../geo/index.ts';
 import { MongoServerError } from '../errors.ts';
-import { validateDatabaseName } from '../storage-paths.ts';
+import { databaseNameProblem, validateDatabaseName } from '../storage-paths.ts';
 import { operators } from './operators/index.ts';
 import {
   dependencyDocument,
@@ -141,6 +141,16 @@ interface GeoNearSpec {
   key?: string;
 }
 
+/** The server's own text for a database name it refuses outright (NUL, too long). */
+function databaseNameMessage(db: string): string {
+  try {
+    validateDatabaseName(db);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return `Invalid database name: '${db}'`;
+}
+
 /**
  * AggregationCursor represents a cursor over aggregation pipeline results.
  */
@@ -194,29 +204,30 @@ export class AggregationCursor<T extends Document = Document> {
    */
   private openTarget(stage: '$out' | '$merge', db: string | undefined, coll: string) {
     if (db !== undefined) {
-      try {
-        validateDatabaseName(db);
-      } catch (err) {
-        const named = `${db}.${coll}`;
-        if (db.includes('\0') || db.length > 63) throw stageError((err as Error).message, 73);
-        if (db.includes('.')) {
+      const named = `${db}.${coll}`;
+      switch (databaseNameProblem(db)) {
+        case null:
+          break;
+        case 'nul':
+        case 'length':
+          throw stageError(databaseNameMessage(db), 73);
+        case 'dot':
           throw stageError(
             stage === '$out'
               ? `Invalid $out target namespace, ${named}`
               : `'.' is an invalid character in a db name: ${db}`,
             73
           );
-        }
-        // `$` is only refused when the server creates the collection.
-        if (/^[^/\\ "]*\$[^/\\ "]*$/.test(db)) {
+        case 'dollar':
+          // `$` is only refused when the server creates the collection.
           throw this.executorError(`Invalid namespace: ${named}`, 73);
-        }
-        throw stageError(
-          stage === '$out'
-            ? `Invalid $out target namespace, ${named}`
-            : `Invalid $merge target namespace: '${named}'`,
-          73
-        );
+        default:
+          throw stageError(
+            stage === '$out'
+              ? `Invalid $out target namespace, ${named}`
+              : `Invalid $merge target namespace: '${named}'`,
+            73
+          );
       }
     }
     return this.openCollection(coll, db);
