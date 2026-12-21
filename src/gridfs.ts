@@ -21,7 +21,7 @@ import { ObjectId } from 'bson';
 import type { MangoCollection } from './collection.ts';
 import type { MangoCursor } from './cursor.ts';
 import type { MangoDb } from './db.ts';
-import { transformValue } from './document-utils.ts';
+import { isObjectIdLike, transformValue } from './document-utils.ts';
 import {
   DuplicateKeyError,
   MongoAPIError,
@@ -100,7 +100,7 @@ function lockFor(dir: string): Mutex {
  * `1` stay distinct.
  */
 function keyForId(id: unknown): string {
-  if (id instanceof ObjectId || (id as { _bsontype?: unknown })?._bsontype === 'ObjectId') {
+  if (isObjectIdLike(id)) {
     return (id as ObjectId).toHexString();
   }
   const serialized = JSON.stringify(transformValue(id, 'serialize')) ?? 'undefined';
