@@ -375,12 +375,43 @@ Known differences:
 | `find` runtime errors | `Executor error during find command: ...` | Bare inner message |
 | `$group`/`$bucket` runtime errors (slot-based engine) | Different inner code, e.g. 7157700 | Classic-engine code |
 | Invalid regex | PCRE wording | Common cases mapped to PCRE wording, others are V8's |
+| Regex with a nested unbounded quantifier, e.g. `^(a+)+$` | Accepted; fails only if PCRE's match limit trips | Refused up front with `UnsafeRegexError` (code 51091, or 51111 in `$regexMatch`/`$regexFind`/`$regexFindAll`). See [Untrusted patterns](#untrusted-patterns) |
 | Date-string parse errors | Include timelib diagnostics | First sentence only |
 | Planner error text (`Tree:` dump) | Full canonical query | Exact for equality, comparison, `$in`, `$near`; approximate otherwise |
 | Unique index on an array field | Each element is a key; a repeat gives 11000 `dup key: { a: 1 }` | The array is compared as one value |
 | A second text index on a collection | Rejected (one text index per collection) | Allowed |
 | `$merge` with `on` fields lacking a unique index | Error 51183 | Not checked |
 | `$lookup` with `from: ''` | Error 73 (InvalidNamespace) | Not checked |
+
+### Untrusted patterns
+
+Do not pass untrusted patterns to `$regex`, `$regexMatch`/`$regexFind`/`$regexFindAll`, or
+`$jsonSchema` `pattern`/`patternProperties`. MangoDB runs them in-process, on the event loop,
+with JavaScript's regex engine, which has no timeout: one pattern that backtracks badly blocks
+every other request in the process (`^(a+)+$` on 27 `a`s and a `!` takes about 0.9 s, and on 30
+it does not finish in 25 s).
+
+MangoDB refuses one common shape up front: a group that contains an unbounded quantifier (`*`,
+`+`, `{n,}`) at any depth and is itself followed by an unbounded quantifier, such as `(a+)+`,
+`(a*)*`, `(x+x+)+y` or `((a+)b)*`. The error is `UnsafeRegexError` (a `MongoServerError`;
+catch it by `err.name === 'UnsafeRegexError'`), with the code each call site already uses for
+an invalid pattern. Real MongoDB has no such error, so code that must behave the same on both
+should not rely on it. The rule is a heuristic, not a sandbox:
+
+- It does not catch alternation overlap (`(a|a)+$`, `(a|aa)+$`) or polynomial cases
+  (`a*a*a*b`), which can still run for a long time.
+- It refuses some patterns that are safe in practice, such as `(\d+,)*`, because it looks at
+  the shape and not at what the group must match.
+- There is no pattern length cap: a ten-character pattern can hang, so a cap would suggest a
+  protection that is not there.
+
+### Field names that are also built-in names
+
+`__proto__`, `constructor` and `prototype` are ordinary field names, as on MongoDB: a path such
+as `{$set: {'__proto__.x': 1}}` stores `{__proto__: {x: 1}}` as own fields, and the stored
+document reads back the same. They never reach `Object.prototype` (MAN-60). The one thing that
+differs from a plain JavaScript object is that a document holding an own `__proto__` field is
+built with `Object.defineProperty`, so use `Object.hasOwn(doc, '__proto__')` to test for it.
 
 Follow-up work: parse-time argument checks (MAN-47), the `find`/optimize
 prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner wording
