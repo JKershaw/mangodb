@@ -7,6 +7,7 @@ import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
 import {
+  addDateStep,
   dateDiff,
   isoWeekOfYear,
   isValidTimeUnit,
@@ -362,7 +363,7 @@ export function evalDateAdd(
 /**
  * Validate the time unit argument of $dateAdd/$dateSubtract/$dateDiff.
  */
-function checkTimeUnit(op: string, unit: unknown): string {
+function checkTimeUnit(op: string, unit: unknown): TimeUnit {
   if (typeof unit !== 'string') {
     throw new MongoServerError(
       `${op} requires 'unit' to be a string, but got ${getBSONTypeName(unit)}`,
@@ -414,40 +415,9 @@ function dateArithmetic(
   if (typeof amountValue !== 'number' || !Number.isInteger(amountValue)) {
     throw new MongoServerError(`${op} expects integer amount of time units`, 5166405);
   }
-  const amount = amountValue * sign;
-  const date = new Date(startDate.getTime());
-
-  switch (unit) {
-    case 'year':
-      date.setUTCFullYear(date.getUTCFullYear() + amount);
-      break;
-    case 'quarter':
-      date.setUTCMonth(date.getUTCMonth() + amount * 3);
-      break;
-    case 'month':
-      date.setUTCMonth(date.getUTCMonth() + amount);
-      break;
-    case 'week':
-      date.setUTCDate(date.getUTCDate() + amount * 7);
-      break;
-    case 'day':
-      date.setUTCDate(date.getUTCDate() + amount);
-      break;
-    case 'hour':
-      date.setUTCHours(date.getUTCHours() + amount);
-      break;
-    case 'minute':
-      date.setUTCMinutes(date.getUTCMinutes() + amount);
-      break;
-    case 'second':
-      date.setUTCSeconds(date.getUTCSeconds() + amount);
-      break;
-    case 'millisecond':
-      date.setUTCMilliseconds(date.getUTCMilliseconds() + amount);
-      break;
-  }
-
-  return date;
+  // The one date-step rule (shared with $densify): months, quarters and years clamp the day of
+  // the month to the length of the month they land in, the other units are fixed lengths in UTC.
+  return addDateStep(startDate, amountValue * sign, unit);
 }
 
 /**
