@@ -472,49 +472,32 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   /**
-   * Execute an index lookup plan and return matching documents.
+   * Execute an index lookup plan and return the documents matching `filter`.
+   *
+   * The index only narrows the candidates. They are taken in collection order,
+   * so `limit`, `skip` and `findOne` without a sort pick the same rows as a
+   * scan, and the whole filter is applied to each one, exactly as a scan does.
+   * That is why the plan never needs to say what the index "already applied".
    *
    * @param plan - The index scan plan from query analysis
-   * @param documents - All documents in the collection (for building doc map)
-   * @returns Array of matching documents, or null if lookup failed
+   * @param documents - All documents in the collection
+   * @param filter - The full query filter
+   * @returns Matching documents in collection order, or null if the lookup failed
    */
-  private executeIndexLookup(plan: IndexScanPlan, documents: T[]): T[] | null {
-    // Build a map from docId -> document for fast lookup
-    const docMap = new Map<string, T>();
-    for (const doc of documents) {
-      const docId = this.getDocIdString(doc);
-      if (docId !== null) {
-        docMap.set(docId, doc);
-      }
-    }
-
-    let docIds: Set<string> | null = null;
-
-    if (plan.type === 'equality' && plan.equalityFields) {
-      docIds = this.indexManager.lookupEquality(plan.indexName, plan.equalityFields);
-    } else if (plan.type === 'range' && plan.rangeBounds) {
-      docIds = this.indexManager.lookupRange(plan.indexName, plan.rangeBounds);
-    }
-
+  private executeIndexLookup(plan: IndexScanPlan, documents: T[], filter: Filter<T>): T[] | null {
+    const docIds = this.indexManager.lookup(plan.indexName, plan.equalityValues, plan.rangeBounds);
     if (docIds === null) {
       return null;
     }
 
-    // Convert doc IDs to documents
-    const candidates: T[] = [];
-    for (const docId of docIds) {
-      const doc = docMap.get(docId);
-      if (doc) {
-        candidates.push(doc);
+    const matched: T[] = [];
+    for (const doc of documents) {
+      const docId = this.getDocIdString(doc);
+      if (docId !== null && docIds.has(docId) && matchesFilter(doc, filter)) {
+        matched.push(doc);
       }
     }
-
-    // Apply remaining filter if any
-    if (plan.remainingFilter && Object.keys(plan.remainingFilter).length > 0) {
-      return candidates.filter((doc) => matchesFilter(doc, plan.remainingFilter as Filter<T>));
-    }
-
-    return candidates;
+    return matched;
   }
 
   /**
@@ -553,7 +536,7 @@ export class MangoCollection<T extends Document = Document> {
       return null; // Full scan required
     }
 
-    return this.executeIndexLookup(plan, documents);
+    return this.executeIndexLookup(plan, documents, filter);
   }
 
   /**

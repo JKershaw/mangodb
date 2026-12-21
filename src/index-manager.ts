@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, rename as renameFile, unlink } from 'node:f
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Document, IndexKeySpec, IndexInfo, CreateIndexOptions } from './types.ts';
-import { getValueByPath, transformValue, valuesEqual } from './document-utils.ts';
+import { getValueByPath, isObjectIdLike, transformValue, valuesEqual } from './document-utils.ts';
 import {
   MongoServerError,
   DuplicateKeyError,
@@ -16,7 +16,7 @@ import {
 import { bsonTypeName, formatBsonDocument } from './bson-format.ts';
 
 import { matchesFilter } from './query-matcher.ts';
-import { compareScalarValues } from './utils.ts';
+import { compareScalarValues, getTypeOrder } from './utils.ts';
 import type { RangeBounds } from './query-analyzer.ts';
 
 /**
@@ -29,21 +29,83 @@ export interface GeoIndexInfo {
 }
 
 /**
+ * One indexed document: its key values (one per index field, missing as null)
+ * and its _id string.
+ */
+interface IndexEntry {
+  key: unknown[];
+  docId: string;
+}
+
+/**
  * In-memory index data structure for query optimization.
- * Stores document references by their _id for efficient lookup.
+ * Entries are sorted by key, field by field; a lookup is a binary search over
+ * an equality prefix and an optional range on the next field.
  */
 export interface IndexData {
-  /** For equality lookups: Map<serializedKeyValue, Set<documentIdString>> */
-  equalityMap: Map<string, Set<string>>;
+  /** Every indexed document, sorted by `compareKeyValues` on each key field in turn */
+  entries: IndexEntry[];
 
-  /** For range queries: sorted array of { value, docIds } for single-field indexes */
-  sortedEntries: Array<{ value: unknown; docIds: Set<string> }>;
-
-  /** The first field in the index (used for range queries) */
-  firstField: string;
+  /**
+   * Whether any document holds an array along any key path. Such an index
+   * keys the array whole, so it cannot answer element matches (`{ t: 'x' }`
+   * for `t: ['x', 'y']`) and the planner must not use it.
+   */
+  multikey: boolean;
 
   /** Reference to the index metadata */
   indexInfo: IndexInfo;
+}
+
+/** Rank of null and missing keys. */
+const NULL_KEY_RANK = 2;
+
+/**
+ * Order of BSON types as the index sorts keys (null and missing together).
+ * An ObjectId is recognised by its `_bsontype` tag so one from another bson copy
+ * sorts with ours.
+ */
+function keyTypeRank(value: unknown): number {
+  if (value === null || value === undefined) return NULL_KEY_RANK;
+  if (typeof value === 'number') return 3;
+  if (typeof value === 'string') return 4;
+  if (isObjectIdLike(value)) return 8;
+  if (typeof value === 'boolean') return 9;
+  if (value instanceof Date) return 10;
+  return getTypeOrder(value); // Binary, embedded documents, anything else
+}
+
+/**
+ * A total order over index key values: by type, then by value within a type.
+ * Unlike a subtraction it is also an order for NaN (before every number), so a
+ * binary search over keys holding NaN stays sound.
+ */
+function compareKeyValues(a: unknown, b: unknown): number {
+  const rankA = keyTypeRank(a);
+  const rankB = keyTypeRank(b);
+  if (rankA !== rankB) return rankA < rankB ? -1 : 1;
+
+  if (typeof a === 'number' && typeof b === 'number') {
+    const nanA = Number.isNaN(a);
+    const nanB = Number.isNaN(b);
+    if (nanA || nanB) return nanA === nanB ? 0 : nanA ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (rankA === 8) {
+    // An ObjectId from any bson copy
+    const hexA = (a as { toHexString(): string }).toHexString();
+    const hexB = (b as { toHexString(): string }).toHexString();
+    return hexA < hexB ? -1 : hexA > hexB ? 1 : 0;
+  }
+  if (a instanceof Date && b instanceof Date) {
+    const ta = a.getTime();
+    const tb = b.getTime();
+    if (Number.isNaN(ta) || Number.isNaN(tb))
+      return Number.isNaN(ta) === Number.isNaN(tb) ? 0 : Number.isNaN(ta) ? -1 : 1;
+    return ta < tb ? -1 : ta > tb ? 1 : 0;
+  }
+  const cmp = compareScalarValues(a, b);
+  return cmp < 0 ? -1 : cmp > 0 ? 1 : 0;
 }
 
 /**
@@ -239,6 +301,9 @@ export class IndexManager {
    */
   private builtStamp: string | null = null;
 
+  /** Index lookups answered so far. Test hook (proves a query took the index path); not API. */
+  indexLookupCount = 0;
+
   /** Promise that resolves when current build completes (null if no build in progress) */
   private buildInProgress: Promise<void> | null = null;
 
@@ -265,12 +330,16 @@ export class IndexManager {
   }
 
   /**
-   * Metadata of the indexes the in-memory data holds. Plan queries against
-   * these, not freshly loaded metadata: another client may have changed the
-   * index file since the data was built.
+   * Metadata of the indexes the in-memory data holds that can answer a query.
+   * Plan queries against these, not freshly loaded metadata: another client
+   * may have changed the index file since the data was built. A multikey index
+   * (a document holds an array along a key path) is left out: it keys arrays
+   * whole, so a lookup would miss rows a scan matches.
    */
   builtIndexInfos(): IndexInfo[] {
-    return Array.from(this.indexData.values(), (data) => data.indexInfo);
+    return Array.from(this.indexData.values())
+      .filter((data) => !data.multikey)
+      .map((data) => data.indexInfo);
   }
 
   /**
@@ -287,39 +356,6 @@ export class IndexManager {
       return (id as { toHexString(): string }).toHexString();
     }
     return String(id);
-  }
-
-  /**
-   * Serialize a key value for use as a map key.
-   * Handles ObjectId, Date, and other special types.
-   */
-  private serializeKeyValue(value: unknown): string {
-    if (value === undefined) {
-      return JSON.stringify(null);
-    }
-    if (
-      value !== null &&
-      typeof (value as { toHexString?: () => string }).toHexString === 'function'
-    ) {
-      return JSON.stringify({ $oid: (value as { toHexString(): string }).toHexString() });
-    }
-    if (value instanceof Date) {
-      return JSON.stringify({ $date: value.toISOString() });
-    }
-    // Key through the storage serializer so a Buffer, Uint8Array and Binary
-    // (from any bson copy) all key as { $binary: { base64, subType } }.
-    return JSON.stringify(transformValue(value, 'serialize'));
-  }
-
-  /**
-   * Serialize a compound key (multiple fields) for equality map.
-   */
-  private serializeCompoundKey(keyValues: Record<string, unknown>): string {
-    const serialized: Record<string, string> = {};
-    for (const [field, value] of Object.entries(keyValues)) {
-      serialized[field] = this.serializeKeyValue(value);
-    }
-    return JSON.stringify(serialized);
   }
 
   /**
@@ -369,21 +405,18 @@ export class IndexManager {
         }
 
         const indexFields = Object.keys(indexInfo.key);
-        const firstField = indexFields[0];
         const isSparse = indexInfo.sparse === true;
         const partialFilter = indexInfo.partialFilterExpression;
 
-        const data: IndexData = {
-          equalityMap: new Map(),
-          sortedEntries: [],
-          firstField,
-          indexInfo,
-        };
-
-        // Build a temporary map for sorted entries (value -> Set<docId>)
-        const sortedMap = new Map<string, { value: unknown; docIds: Set<string> }>();
+        const data: IndexData = { entries: [], multikey: false, indexInfo };
 
         for (const doc of documents) {
+          // An array along a key path makes the index multikey, whether or not
+          // the document is itself indexed (sparse/partial) - be conservative
+          if (!data.multikey && indexFields.some((field) => arrayAlongPath(doc, field) !== null)) {
+            data.multikey = true;
+          }
+
           const docId = this.getDocIdString(doc);
           if (docId === null) continue;
 
@@ -397,28 +430,11 @@ export class IndexManager {
             continue;
           }
 
-          // Extract key values for this document
           const keyValues = this.extractKeyValue(doc, indexInfo.key);
-
-          // Add to equality map (compound key)
-          const compoundKey = this.serializeCompoundKey(keyValues);
-          if (!data.equalityMap.has(compoundKey)) {
-            data.equalityMap.set(compoundKey, new Set());
-          }
-          data.equalityMap.get(compoundKey)!.add(docId);
-
-          // Add to sorted entries (first field only, for range queries)
-          const firstValue = keyValues[firstField];
-          const serializedFirst = this.serializeKeyValue(firstValue);
-          if (!sortedMap.has(serializedFirst)) {
-            sortedMap.set(serializedFirst, { value: firstValue, docIds: new Set() });
-          }
-          sortedMap.get(serializedFirst)!.docIds.add(docId);
+          data.entries.push({ key: indexFields.map((field) => keyValues[field]), docId });
         }
 
-        // Convert sorted map to sorted array
-        data.sortedEntries = Array.from(sortedMap.values());
-        data.sortedEntries.sort((a, b) => compareScalarValues(a.value, b.value));
+        data.entries.sort((x, y) => this.compareKeys(x.key, y.key));
 
         this.indexData.set(indexInfo.name, data);
       }
@@ -439,105 +455,88 @@ export class IndexManager {
     this.builtStamp = null;
   }
 
-  /**
-   * Look up documents by equality on indexed fields.
-   *
-   * @param indexName - Name of the index to use
-   * @param keyValues - Field values to match
-   * @returns Set of document IDs matching the query, or null if index not found
-   */
-  lookupEquality(indexName: string, keyValues: Record<string, unknown>): Set<string> | null {
-    const data = this.indexData.get(indexName);
-    if (!data) return null;
-
-    const compoundKey = this.serializeCompoundKey(keyValues);
-    const docIds = data.equalityMap.get(compoundKey);
-
-    return docIds ? new Set(docIds) : new Set();
+  /** Compare two keys field by field. */
+  private compareKeys(a: unknown[], b: unknown[]): number {
+    for (let i = 0; i < a.length && i < b.length; i++) {
+      const cmp = compareKeyValues(a[i], b[i]);
+      if (cmp !== 0) return cmp;
+    }
+    return 0;
   }
 
   /**
-   * Look up documents by range on the first field of an index.
+   * Look up candidate documents for equality on a leading prefix of the index
+   * fields, and optionally a range on the next field.
+   *
+   * The result is a superset of the documents that satisfy those conditions:
+   * every one is returned, and some others may be (for example a range with
+   * two bounds of different types returns the plain key range between them,
+   * and an upper bound alone also returns null keys, as the matcher does).
+   * A single bound returns only keys of its own type. The caller applies the
+   * full filter. The order is the index's, not the collection's.
    *
    * @param indexName - Name of the index to use
-   * @param bounds - Range bounds for the query
-   * @returns Set of document IDs matching the range, or null if index not found
+   * @param equalityValues - Values for the first N index fields
+   * @param range - Optional bounds for index field N (the next one)
+   * @returns Set of candidate document IDs, or null if index data is not available
    */
-  lookupRange(indexName: string, bounds: RangeBounds): Set<string> | null {
+  lookup(indexName: string, equalityValues: unknown[], range?: RangeBounds): Set<string> | null {
     const data = this.indexData.get(indexName);
-    if (!data) return null;
+    if (!data || data.multikey) return null;
+    this.indexLookupCount++;
 
-    const entries = data.sortedEntries;
+    const entries = data.entries;
+    const prefixLength = equalityValues.length;
+
+    // Compare an entry with the equality prefix, then with the range bounds
+    const comparePrefix = (entry: IndexEntry): number => {
+      for (let i = 0; i < prefixLength; i++) {
+        const cmp = compareKeyValues(entry.key[i], equalityValues[i]);
+        if (cmp !== 0) return cmp;
+      }
+      return 0;
+    };
+    // First entry that is not below the lower limit (prefix, then lower bound)
+    const belowStart = (entry: IndexEntry): boolean => {
+      const cmp = comparePrefix(entry);
+      if (cmp !== 0) return cmp < 0;
+      if (!range?.lower) return false;
+      const bound = compareKeyValues(entry.key[prefixLength], range.lower.value);
+      return range.lower.inclusive ? bound < 0 : bound <= 0;
+    };
+
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (belowStart(entries[mid])) low = mid + 1;
+      else high = mid;
+    }
+
     const result = new Set<string>();
-
-    // Find start position using binary search
-    let startIdx = 0;
-    if (bounds.lower !== undefined) {
-      startIdx = this.findLowerBound(entries, bounds.lower.value, bounds.lower.inclusive);
-    }
-
-    // Find end position
-    let endIdx = entries.length;
-    if (bounds.upper !== undefined) {
-      endIdx = this.findUpperBound(entries, bounds.upper.value, bounds.upper.inclusive);
-    }
-
-    // Collect all document IDs in the range
-    for (let i = startIdx; i < endIdx; i++) {
-      for (const docId of entries[i].docIds) {
-        result.add(docId);
+    const lowerRank = range?.lower ? keyTypeRank(range.lower.value) : null;
+    const upperRank = range?.upper ? keyTypeRank(range.upper.value) : null;
+    for (let i = low; i < entries.length; i++) {
+      const entry = entries[i];
+      if (comparePrefix(entry) !== 0) break;
+      if (range) {
+        const value = entry.key[prefixLength];
+        if (range.upper) {
+          const bound = compareKeyValues(value, range.upper.value);
+          if (range.upper.inclusive ? bound > 0 : bound >= 0) break;
+        }
+        // A single bound only matches its own type: stop where the type changes.
+        // With both bounds of different types, take the plain key range.
+        // The matcher also treats null and missing as below every value, so an
+        // upper bound alone matches them too (it is a scan-side quirk, and the
+        // lookup must return what the scan matches).
+        const rank = keyTypeRank(value);
+        if (range.lower && !range.upper && rank !== lowerRank) break;
+        if (range.upper && !range.lower && rank !== upperRank && rank !== NULL_KEY_RANK) continue;
       }
+      result.add(entry.docId);
     }
-
     return result;
-  }
-
-  /**
-   * Find the lower bound index for a range query.
-   */
-  private findLowerBound(
-    entries: Array<{ value: unknown; docIds: Set<string> }>,
-    value: unknown,
-    inclusive: boolean
-  ): number {
-    let low = 0;
-    let high = entries.length;
-
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      const cmp = compareScalarValues(entries[mid].value, value);
-      if (cmp < 0 || (!inclusive && cmp === 0)) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-
-    return low;
-  }
-
-  /**
-   * Find the upper bound index for a range query.
-   */
-  private findUpperBound(
-    entries: Array<{ value: unknown; docIds: Set<string> }>,
-    value: unknown,
-    inclusive: boolean
-  ): number {
-    let low = 0;
-    let high = entries.length;
-
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      const cmp = compareScalarValues(entries[mid].value, value);
-      if (cmp < 0 || (inclusive && cmp === 0)) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-
-    return low;
   }
 
   /**

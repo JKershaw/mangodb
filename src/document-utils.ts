@@ -521,6 +521,16 @@ export function compareValues(a: unknown, b: unknown): number {
   return NaN;
 }
 
+/** An ObjectId from any bson copy (matched by its `_bsontype` tag, not `instanceof`). */
+export function isObjectIdLike(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    ((value as { _bsontype?: unknown })._bsontype === 'ObjectId' ||
+      (value as { _bsontype?: unknown })._bsontype === 'ObjectID')
+  );
+}
+
 /**
  * Check if two values are equal according to MongoDB rules.
  * @description Performs deep equality comparison following MongoDB's equality rules. Handles
@@ -545,8 +555,17 @@ export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boo
     return isBinaryValue(a) && isBinaryValue(b) && compareBinary(a, b) === 0;
   }
 
-  if (a instanceof Date && b instanceof Date) {
-    return a.getTime() === b.getTime();
+  // An ObjectId (from any bson copy) or a Date equals only its own kind. Without
+  // this, the embedded-document comparison below sees no own keys on either side
+  // and calls `{}` equal to a Date or an ObjectId (MAN-54).
+  const aOid = isObjectIdLike(a);
+  const bOid = isObjectIdLike(b);
+  if (aOid || bOid) {
+    return aOid && bOid && (a as ObjectId).toHexString() === (b as ObjectId).toHexString();
+  }
+
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   }
 
   if (Array.isArray(a) && Array.isArray(b)) {
