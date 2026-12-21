@@ -148,8 +148,8 @@ MangoDB aims to be a drop-in replacement for MongoDB during development and test
 | `$limit` | |
 | `$lookup` | Basic form only |
 | `$match` | |
-| `$merge` | `whenMatched`, `whenNotMatched`, custom `on` fields, pipeline form |
-| `$out` | Must be final stage |
+| `$merge` | `whenMatched`, `whenNotMatched`, custom `on` fields, pipeline form, `into: { db, coll }` for another database |
+| `$out` | Must be final stage; `{ db, coll }` writes to another database |
 | `$project` | |
 | `$redact` | `$$DESCEND`, `$$PRUNE`, `$$KEEP` |
 | `$replaceRoot` | |
@@ -299,6 +299,47 @@ These are fundamental differences from MongoDB's architecture:
 | Atomicity | Multi-document transactions | Single-document only |
 | Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts); sorted, indexed, `$text` and geo queries and every write load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
 | Authentication | Built-in auth | Filesystem permissions |
+
+---
+
+## Database and collection names
+
+Names are caller input that becomes a file path, so every name goes through
+one rule (`src/storage-paths.ts`): `<dataDir>/<db>/<collection>.json`, with
+indexes in `<collection>.indexes.json`. Nothing a caller supplies can read,
+write, create or delete a file outside `dataDir`.
+
+**Database names** are refused the way the server refuses them: `/`, `\`,
+space, `"`, `$`, a NUL, an empty name or one over 63 characters give
+`InvalidNamespace` (73) (`Invalid database name: '<name>'`); a `.` gives the
+driver's own `MongoInvalidArgumentError` (`Database names cannot contain the
+character '.'`).
+
+**Collection names** are accepted unless the server refuses them on every
+path: empty, a NUL, or a leading `.` (73, `Collection names cannot start with
+'.': <name>`). The server also accepts names that cannot be plain file names
+(`a/b`, `a\b`, `x/../../../victim`, `x.indexes`), so MangoDB accepts them and
+escapes the file name: `/` is `%2F`, `\` is `%5C`, the `.` of a trailing
+`.indexes` is `%2E`, and a `%` that begins one of those escapes is `%25`. Every
+other name keeps the file name it always had, so an existing store reads
+unchanged, and `listCollections` and `db.stats()` count exactly the files a
+collection could have written (`a.json.b`, `x.indexes` and `plain` are three
+collections).
+
+| Case | MongoDB | MangoDB |
+|------|---------|---------|
+| Empty database name | The driver silently uses the connection's default database (`test`) | Refused, 73 |
+| When a bad database name is reported | On the first command, with a command-specific message (`Invalid namespace specified: a/b.c`, `Invalid database name: 'a/b'`) | From `client.db()` / `new MangoCollection()`, always `Invalid database name: 'a/b'` (same code) |
+| A database name containing `$` | `dropDatabase`, `listCollections`, `stats` and reads accept it; writes refuse it | Refused from the start |
+| `$out: { coll }` with no `db` | Refused, 40414 (`'$out.db' is missing but a required field`) | Refused the same way (it used to write to the source database) |
+| `$` in a collection name, a `system.` prefix, a namespace over 255 bytes | Refused when the collection is created | Accepted by inserts and index builds, refused by `rename` |
+| Collection names that differ only by case (`AbC`, `abc`) | Two collections | One file on a case-insensitive filesystem (macOS, Windows default): they collide |
+| A collection whose file name exceeds 255 bytes (name plus `.indexes.json`) | Allowed up to 255 bytes of namespace | `ENAMETOOLONG` from the filesystem |
+| A GridFS bucket named `x.json` | No such limit | Its folder is the data file of collection `x`; avoid the name |
+
+A store written by an older version that held a name with `/` or `\` made a
+nested path (`<db>/a/b.json`). The old code could create such files but never
+listed them, and they are not migrated or listed now.
 
 ---
 
