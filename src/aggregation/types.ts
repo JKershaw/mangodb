@@ -21,7 +21,14 @@ export interface GeoIndexInfo {
  * Interface for database context needed by $lookup, $out, and $merge stages.
  */
 export interface AggregationDbContext {
-  getCollection(name: string): {
+  /**
+   * Open a collection of this database, or of database `db` when given (the
+   * target of `$out` / `$merge` with a `db` field).
+   */
+  getCollection(
+    name: string,
+    db?: string
+  ): {
     find(filter: Document): { toArray(): Promise<Document[]> };
     findOne(filter: Document): Promise<Document | null>;
     deleteMany(filter: Document): Promise<unknown>;

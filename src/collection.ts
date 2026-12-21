@@ -15,7 +15,7 @@ import { applyProjection, compareValuesForSort } from './utils.ts';
 import { mkdir, unlink, rename as renameFile, access, stat } from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import { streamJsonArrayEntries, countJsonArray } from './stream-json.ts';
-import { join, dirname } from 'node:path';
+import { databaseDir, fileFor, validateCollectionName } from './storage-paths.ts';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -144,15 +144,12 @@ function bulkOpDocument(op: object): unknown {
 
 /** Collection names the server rejects as a rename target. */
 function checkRenameTarget(dbName: string, newName: string): void {
-  if (newName.length === 0) {
+  // The empty name has rename's own wording; the NUL and leading-dot refusals
+  // are the shared rule, which also keeps the name inside the store.
+  if (newName === '') {
     throw new InvalidNamespaceError(`Invalid target namespace: ${dbName}`);
   }
-  if (newName.includes('\0')) {
-    throw new InvalidNamespaceError('namespaces cannot have embedded null characters');
-  }
-  if (newName.startsWith('.')) {
-    throw new InvalidNamespaceError(`Collection names cannot start with '.': ${newName}`);
-  }
+  validateCollectionName(newName, dbName);
   const ns = `${dbName}.${newName}`;
   if (ns.length > 255) {
     throw new IllegalOperationError(
@@ -243,6 +240,8 @@ export class MangoCollection<T extends Document = Document> {
   private readonly indexFilePath: string;
   private readonly indexManager: IndexManager;
   private readonly dataDir: string;
+  /** `<dataDir>/<db>`, from `databaseDir`. */
+  private readonly dbDir: string;
   private readonly dbName: string;
   private readonly name: string;
   private readonly mutex = new Mutex();
@@ -260,11 +259,18 @@ export class MangoCollection<T extends Document = Document> {
    * ```
    */
   constructor(dataDir: string, dbName: string, collectionName: string) {
+    // Both names are caller input that becomes a path (MAN-59): validated
+    // here, and every path built through `src/storage-paths.ts`, so each way
+    // to reach a file (CRUD, drop, indexes, rename, the aggregation stages)
+    // is covered from this one place.
+    const dbDir = databaseDir(dataDir, dbName);
+    validateCollectionName(collectionName, dbName);
     this.dataDir = dataDir;
+    this.dbDir = dbDir;
     this.dbName = dbName;
     this.name = collectionName;
-    this.filePath = join(dataDir, dbName, `${collectionName}.json`);
-    this.indexFilePath = join(dataDir, dbName, `${collectionName}.indexes.json`);
+    this.filePath = fileFor(dbDir, collectionName, 'data');
+    this.indexFilePath = fileFor(dbDir, collectionName, 'indexes');
     this.indexManager = new IndexManager(this.indexFilePath, dbName, collectionName);
   }
 
@@ -282,7 +288,7 @@ export class MangoCollection<T extends Document = Document> {
 
   /** Whether the collection exists (has a data or index file). */
   private async exists(): Promise<boolean> {
-    for (const path of [this.filePath, this.filePath.replace(/\.json$/, '.indexes.json')]) {
+    for (const path of [this.filePath, this.indexFilePath]) {
       try {
         await access(path);
         return true;
@@ -399,7 +405,7 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   private async writeDocuments(documents: T[]): Promise<void> {
-    await mkdir(dirname(this.filePath), { recursive: true });
+    await mkdir(this.dbDir, { recursive: true });
 
     // Atomic write: write to temp file, then rename
     const tempPath = `${this.filePath}.tmp-${randomUUID()}`;
@@ -1344,8 +1350,8 @@ export class MangoCollection<T extends Document = Document> {
     const dbContext: AggregationDbContext = {
       // Prefixes runtime errors the way the server does (MAN-13).
       namespace: `${this.dbName}.${this.name}`,
-      getCollection: (name: string) => {
-        return new MangoCollection(this.dataDir, this.dbName, name);
+      getCollection: (name: string, db?: string) => {
+        return new MangoCollection(this.dataDir, db ?? this.dbName, name);
       },
       getGeoIndexes: async () => {
         return this.indexManager.getGeoIndexes();
@@ -2573,11 +2579,8 @@ export class MangoCollection<T extends Document = Document> {
       indexSizes[idx.name] = perIndexSize;
     }
 
-    // Extract collection name from file path
-    const collectionName = this.filePath.split('/').pop()?.replace('.json', '') || '';
-
     return {
-      ns: `${this.dbName}.${collectionName}`,
+      ns: this.namespace,
       count,
       size: dataSize,
       storageSize: dataSize,
@@ -2628,9 +2631,8 @@ export class MangoCollection<T extends Document = Document> {
         throw new NamespaceNotFoundError(`Source collection ${this.namespace} does not exist`);
       }
 
-      const dbDir = dirname(this.filePath);
-      const newFilePath = join(dbDir, `${newName}.json`);
-      const newIndexPath = join(dbDir, `${newName}.indexes.json`);
+      const newFilePath = fileFor(this.dbDir, newName, 'data');
+      const newIndexPath = fileFor(this.dbDir, newName, 'indexes');
 
       // Check if target exists
       let targetExists = false;

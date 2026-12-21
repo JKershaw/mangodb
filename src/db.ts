@@ -2,6 +2,7 @@ import { MangoCollection } from './collection.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
 import { rm, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { databaseDir, nameFor } from './storage-paths.ts';
 import { matchesFilter } from './query-matcher.ts';
 import { countJsonArray } from './stream-json.ts';
 import type {
@@ -29,6 +30,8 @@ import type {
  */
 export class MangoDb {
   private readonly dataDir: string;
+  /** `<dataDir>/<name>`, from `databaseDir`: the one way a name becomes this path. */
+  private readonly dir: string;
   private readonly name: string;
   private collections = new Map<string, MangoCollection<Document>>();
 
@@ -46,6 +49,9 @@ export class MangoDb {
    * ```
    */
   constructor(dataDir: string, name: string) {
+    // Validates the name (the server's rules) and asserts the folder is
+    // directly inside dataDir, so no later use of `this.dir` can leave it.
+    this.dir = databaseDir(dataDir, name);
     this.dataDir = dataDir;
     this.name = name;
   }
@@ -62,7 +68,7 @@ export class MangoDb {
    * @internal Used by GridFSBucket to keep file bytes beside the collections.
    */
   _storagePath(): string {
-    return join(this.dataDir, this.name);
+    return this.dir;
   }
 
   /**
@@ -105,8 +111,7 @@ export class MangoDb {
    * ```
    */
   async dropDatabase(): Promise<void> {
-    const dbPath = join(this.dataDir, this.name);
-    await rm(dbPath, { recursive: true, force: true });
+    await rm(this.dir, { recursive: true, force: true });
     this.collections.clear();
   }
 
@@ -138,12 +143,15 @@ export class MangoDb {
   ): ListCollectionsCursor {
     return new ListCollectionsCursor(
       async () => {
-        const dbPath = join(this.dataDir, this.name);
         try {
-          const files = await readdir(dbPath);
-          const collectionNames = files
-            .filter((f) => f.endsWith('.json') && !f.endsWith('.indexes.json'))
-            .map((f) => f.replace('.json', ''));
+          // Only regular files a collection could have written: not a GridFS
+          // bucket folder called `x.json`, `.DS_Store`, or a temp file.
+          const entries = await readdir(this.dir, { withFileTypes: true });
+          const collectionNames: string[] = [];
+          for (const entry of entries) {
+            const parsed = entry.isFile() ? nameFor(entry.name) : null;
+            if (parsed?.kind === 'data') collectionNames.push(parsed.name);
+          }
 
           return collectionNames.map((name) => ({
             name,
@@ -179,8 +187,6 @@ export class MangoDb {
    * ```
    */
   async stats(): Promise<DbStats> {
-    const dbPath = join(this.dataDir, this.name);
-
     let collections = 0;
     let objects = 0;
     let dataSize = 0;
@@ -188,13 +194,15 @@ export class MangoDb {
     let indexSize = 0;
 
     try {
-      const files = await readdir(dbPath);
+      const entries = await readdir(this.dir, { withFileTypes: true });
 
-      for (const file of files) {
-        const filePath = join(dbPath, file);
+      for (const entry of entries) {
+        const parsed = entry.isFile() ? nameFor(entry.name) : null;
+        if (parsed === null) continue;
+        const filePath = join(this.dir, entry.name);
         const fileStat = await stat(filePath);
 
-        if (file.endsWith('.indexes.json')) {
+        if (parsed.kind === 'indexes') {
           // Read index count from file
           try {
             const content = JSON.parse(await readFile(filePath, 'utf-8'));
@@ -203,7 +211,7 @@ export class MangoDb {
             // If file can't be parsed, assume 0 indexes
           }
           indexSize += fileStat.size;
-        } else if (file.endsWith('.json')) {
+        } else {
           collections++;
           dataSize += fileStat.size;
           // Read document count. Counted by streaming rather than
@@ -266,8 +274,8 @@ export class MangoDb {
       // Database-level aggregate runs as {aggregate: 1}; the server names it
       // `<db>.$cmd.aggregate` in error prefixes (MAN-13).
       namespace: `${this.name}.$cmd.aggregate`,
-      getCollection: (name: string) => {
-        return new MangoCollection(this.dataDir, this.name, name);
+      getCollection: (name: string, db?: string) => {
+        return new MangoCollection(this.dataDir, db ?? this.name, name);
       },
     };
 
