@@ -25,7 +25,7 @@ import { createAccumulator } from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
 import { traverseDocument } from './traverse.ts';
 import { partitionDocuments, sortPartition } from './partition.ts';
-import { addDateStep, type TimeUnit, isValidTimeUnit } from './date-utils.ts';
+import { densify, type DensifySpec } from './densify.ts';
 import { applyLocf, applyLinearFill } from './gap-fill.ts';
 import {
   extractPointFromDocument,
@@ -1354,172 +1354,10 @@ export class AggregationCursor<T extends Document = Document> {
   }
 
   /**
-   * $densify - fills gaps in numeric or date sequences.
+   * $densify - the originals and a generated grid, merged by value (see densify.ts).
    */
-  private execDensify(
-    spec: {
-      field: string;
-      range: {
-        step: number;
-        unit?: string;
-        bounds?: [unknown, unknown] | 'full' | 'partition';
-      };
-      partitionByFields?: string[];
-    },
-    docs: Document[]
-  ): Document[] {
-    const missing = (field: string) =>
-      stageError(
-        `BSON field '$densify.${field}' is missing but a required field`,
-        40414,
-        'IDLFailedToParse'
-      );
-    if (spec.field === undefined) throw missing('field');
-    if (spec.range === undefined) throw missing('range');
-    if (spec.range.step === undefined) throw missing('range.step');
-    if (spec.range.bounds === undefined) throw missing('range.bounds');
-
-    if (spec.field === '') {
-      throw stageError(EMPTY_FIELD_PATH, 40352);
-    }
-    if (spec.field.startsWith('$')) {
-      throw stageError(
-        `Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '${spec.field.split('.')[0]}'.`,
-        16410
-      );
-    }
-    if (typeof spec.range.step !== 'number' || spec.range.step <= 0) {
-      throw stageError(
-        'The step parameter in a range statement must be a strictly positive numeric value',
-        5733401
-      );
-    }
-    if (spec.range.unit !== undefined && !isValidTimeUnit(spec.range.unit)) {
-      throw stageError(`unknown time unit value: ${spec.range.unit}`, 9);
-    }
-    if (
-      spec.range.unit !== undefined &&
-      Array.isArray(spec.range.bounds) &&
-      typeof spec.range.bounds[0] === 'number'
-    ) {
-      throw stageError('Numeric bounds may not have unit parameter', 5733409);
-    }
-
-    // Partition documents
-    const partitions = partitionDocuments(
-      docs,
-      { partitionByFields: spec.partitionByFields },
-      evaluateExpression
-    );
-
-    const results: Document[] = [];
-
-    for (const [, partitionDocs] of partitions) {
-      // Get all field values in this partition
-      const values: { value: number | Date; doc: Document }[] = [];
-      for (const doc of partitionDocs) {
-        const val = getValueByPath(doc, spec.field);
-        if (val !== null && val !== undefined) {
-          if (typeof val === 'number' || val instanceof Date) {
-            values.push({ value: val, doc });
-          }
-        }
-      }
-
-      // Sort by field value
-      values.sort((a, b) => {
-        const aVal = a.value instanceof Date ? a.value.getTime() : a.value;
-        const bVal = b.value instanceof Date ? b.value.getTime() : b.value;
-        return aVal - bVal;
-      });
-
-      if (values.length === 0) {
-        // No values to densify, return original docs
-        results.push(...partitionDocs);
-        continue;
-      }
-
-      // Determine bounds
-      let lowerBound: number | Date = values[0].value;
-      let upperBound: number | Date = values[values.length - 1].value;
-
-      if (spec.range.bounds && spec.range.bounds !== 'partition') {
-        if (spec.range.bounds === 'full') {
-          // Use global min/max across all partitions
-          // For simplicity, use partition bounds (same for this implementation)
-        } else if (Array.isArray(spec.range.bounds)) {
-          lowerBound = spec.range.bounds[0] as number | Date;
-          upperBound = spec.range.bounds[1] as number | Date;
-        }
-      }
-
-      // Check type consistency
-      const isDate = values[0].value instanceof Date;
-      if (isDate && !spec.range.unit) {
-        throw this.executorError(
-          'Encountered date densify value in collection when step does not have a date unit.',
-          6053600
-        );
-      }
-      if (!isDate && spec.range.unit) {
-        throw this.executorError(
-          'Encountered numeric densify value in collection when step has a date unit.',
-          6053600
-        );
-      }
-
-      // Generate sequence and merge with originals
-      const outputDocs: Document[] = [];
-
-      // Create a map of existing docs by their field value
-      const existingDocsByValue = new Map<number, Document>();
-      for (const { value, doc } of values) {
-        const key = value instanceof Date ? value.getTime() : value;
-        existingDocsByValue.set(key, doc);
-      }
-
-      // Generate all values from lower to upper bound
-      // Note: MongoDB uses exclusive upper bound for explicit bounds arrays [lower, upper)
-      const isExplicitBounds = Array.isArray(spec.range.bounds);
-      let current = lowerBound;
-      while (true) {
-        const currentKey = current instanceof Date ? current.getTime() : current;
-        const upperKey = upperBound instanceof Date ? upperBound.getTime() : upperBound;
-
-        // Exclusive upper bound for explicit bounds, inclusive for partition/full
-        if (isExplicitBounds ? currentKey >= upperKey : currentKey > upperKey) break;
-
-        if (existingDocsByValue.has(currentKey)) {
-          // Use existing document
-          outputDocs.push(existingDocsByValue.get(currentKey)!);
-        } else {
-          // Generate new document with just the field
-          const newDoc: Document = {};
-          setValueByPath(newDoc, spec.field, current);
-          // Copy partition fields from first doc in partition
-          if (spec.partitionByFields && values.length > 0) {
-            for (const pField of spec.partitionByFields) {
-              const pVal = getValueByPath(values[0].doc, pField);
-              if (pVal !== undefined) {
-                setValueByPath(newDoc, pField, pVal);
-              }
-            }
-          }
-          outputDocs.push(newDoc);
-        }
-
-        // Step to next value
-        if (isDate) {
-          current = addDateStep(current as Date, spec.range.step, spec.range.unit as TimeUnit);
-        } else {
-          current = (current as number) + spec.range.step;
-        }
-      }
-
-      results.push(...outputDocs);
-    }
-
-    return results;
+  private execDensify(spec: DensifySpec, docs: Document[]): Document[] {
+    return densify(spec, docs, this.namespace);
   }
 
   /**
