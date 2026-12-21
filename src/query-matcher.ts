@@ -10,8 +10,11 @@ import {
   isLongLike,
   isMaxKeyLike,
   isMinKeyLike,
+  isNaNValue,
   isObjectIdLike,
   isTimestampLike,
+  compare,
+  typeRank,
 } from './bson-types.ts';
 import type { Document, Filter, QueryOperators } from './types.ts';
 import { getValuesByPath, getValueByPath, compareValues, valuesEqual } from './document-utils.ts';
@@ -310,6 +313,12 @@ export function isOperatorObject(value: unknown): value is QueryOperators {
   return keys.length > 0 && keys.every((k) => k.startsWith('$'));
 }
 
+/** A RegExp filter value against one document value: a pattern for a string, equal to a regex. */
+function regexMatchesValue(value: unknown, filter: RegExp, regexIsValue: boolean): boolean {
+  if (typeRank(value) === 12) return valuesEqual(value, filter);
+  return !regexIsValue && typeof value === 'string' && filter.test(value);
+}
+
 /**
  * Check if a document value matches any value in the $in array.
  * Supports RegExp objects in the $in array for pattern matching.
@@ -318,7 +327,7 @@ function matchesIn(docValue: unknown, inValues: unknown[]): boolean {
   const testValue = (dv: unknown, iv: unknown): boolean => {
     // Handle RegExp in $in array
     if (iv instanceof RegExp) {
-      return typeof dv === 'string' && iv.test(dv);
+      return regexMatchesValue(dv, iv, false);
     }
     // Handle null in $in array - should match null OR undefined (missing fields)
     // This matches MongoDB behavior where { field: { $in: [null] } } matches
@@ -340,22 +349,22 @@ function matchesIn(docValue: unknown, inValues: unknown[]): boolean {
  * Handles array field matching (any element match).
  * Handles RegExp filter values for pattern matching.
  */
-function matchesSingleValue(docValue: unknown, filterValue: unknown): boolean {
+function matchesSingleValue(
+  docValue: unknown,
+  filterValue: unknown,
+  regexIsValue = false
+): boolean {
   if (filterValue === null) {
     return docValue === null || docValue === undefined;
   }
 
-  // Handle RegExp filter value
+  // A RegExp filter value is a pattern for strings, and equal to a stored regex.
+  // `$eq` takes it as the value only (as the server does).
   if (filterValue instanceof RegExp) {
-    if (typeof docValue === 'string') {
-      return filterValue.test(docValue);
-    }
-    // For arrays, match if any string element matches
     if (Array.isArray(docValue)) {
-      return docValue.some((elem) => typeof elem === 'string' && filterValue.test(elem));
+      return docValue.some((elem) => regexMatchesValue(elem, filterValue, regexIsValue));
     }
-    // Non-string, non-array values don't match regex
-    return false;
+    return regexMatchesValue(docValue, filterValue, regexIsValue);
   }
 
   if (valuesEqual(docValue, filterValue)) {
@@ -430,6 +439,21 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
 }
 
 /**
+ * Order of a document value against the operand of `$gt`/`$gte`/`$lt`/`$lte`: NaN when they
+ * cannot match, as on the server.
+ */
+function compareRange(docValue: unknown, opValue: unknown): number {
+  // MinKey and MaxKey are not bracketed: `$lt: MaxKey` matches every other type
+  const opRank = typeRank(opValue);
+  if (opRank === 1 || opRank === 13) return compare(docValue, opValue);
+  // NaN is comparable only with NaN here, though it has a place in the order (below every number)
+  const docNaN = isNaNValue(docValue);
+  const opNaN = isNaNValue(opValue);
+  if (docNaN || opNaN) return docNaN && opNaN ? 0 : NaN;
+  return compareValues(docValue, opValue);
+}
+
+/**
  * Check if a value matches query operators.
  *
  * @description Evaluates whether a document value satisfies all specified MongoDB query operators.
@@ -459,7 +483,7 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
     const op = rawOp === '$within' ? '$geoWithin' : rawOp;
     switch (op) {
       case '$eq':
-        if (!matchesSingleValue(docValue, opValue)) return false;
+        if (!matchesSingleValue(docValue, opValue, true)) return false;
         break;
 
       case '$ne':
@@ -467,25 +491,25 @@ export function matchesOperators(docValue: unknown, operators: QueryOperators, p
         break;
 
       case '$gt': {
-        const cmp = compareValues(docValue, opValue);
+        const cmp = compareRange(docValue, opValue);
         if (isNaN(cmp) || cmp <= 0) return false;
         break;
       }
 
       case '$gte': {
-        const cmp = compareValues(docValue, opValue);
+        const cmp = compareRange(docValue, opValue);
         if (isNaN(cmp) || cmp < 0) return false;
         break;
       }
 
       case '$lt': {
-        const cmp = compareValues(docValue, opValue);
+        const cmp = compareRange(docValue, opValue);
         if (isNaN(cmp) || cmp >= 0) return false;
         break;
       }
 
       case '$lte': {
-        const cmp = compareValues(docValue, opValue);
+        const cmp = compareRange(docValue, opValue);
         if (isNaN(cmp) || cmp > 0) return false;
         break;
       }

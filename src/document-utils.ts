@@ -3,7 +3,9 @@
  */
 import { Binary, Decimal128, Long, MaxKey, MinKey, ObjectId, Timestamp } from 'bson';
 import {
+  binaryParts,
   cloneTypedValue,
+  compare,
   isBinaryValue,
   isBSONRegExpLike,
   isDecimal128Like,
@@ -18,21 +20,10 @@ import {
   longToDriverValue,
   regExpFromBson,
   regExpOptions,
-  typedValuesEqual,
+  typeRank,
+  ARRAY_RANK,
 } from './bson-types.ts';
 import type { Document } from './types.ts';
-
-/**
- * Normalise binary data to its bytes and BSON subtype.
- * A plain `Uint8Array`/`Buffer` is subtype 0 (generic), as in the driver.
- */
-export function binaryParts(value: Binary | Uint8Array): { bytes: Uint8Array; subType: number } {
-  if (value instanceof Uint8Array) {
-    return { bytes: value, subType: Binary.SUBTYPE_DEFAULT };
-  }
-  // Binary.buffer can be larger than the payload; `position` is its length.
-  return { bytes: value.buffer.subarray(0, value.position), subType: value.sub_type };
-}
 
 /**
  * Copy binary data into a new `Binary`, the type the driver returns for
@@ -532,18 +523,6 @@ export function getValueAtPath(doc: Record<string, unknown>, path: string): unkn
 }
 
 /**
- * Compare two binary values in MongoDB's binData order: length first, then
- * subtype, then the bytes.
- */
-export function compareBinary(a: Binary | Uint8Array, b: Binary | Uint8Array): number {
-  const pa = binaryParts(a);
-  const pb = binaryParts(b);
-  if (pa.bytes.length !== pb.bytes.length) return pa.bytes.length - pb.bytes.length;
-  if (pa.subType !== pb.subType) return pa.subType - pb.subType;
-  return Buffer.compare(pa.bytes, pb.bytes);
-}
-
-/**
  * Compare two values according to MongoDB comparison rules.
  * @description Compares two values following MongoDB's ordering rules. Supports ObjectIds,
  * Dates, numbers, strings, and booleans. Returns a number indicating sort order.
@@ -565,45 +544,13 @@ export function compareValues(a: unknown, b: unknown): number {
   if (aIsNullish) return -1; // null/undefined is less than everything
   if (bIsNullish) return 1; // everything is greater than null/undefined
 
-  if (isObjectIdLike(a) && isObjectIdLike(b)) {
-    const aHex = a.toHexString();
-    const bHex = b.toHexString();
-    if (aHex < bHex) return -1;
-    if (aHex > bHex) return 1;
-    return 0;
-  }
+  // Different types are incomparable in MongoDB query operators: NaN means no match for
+  // $gt, $lt, $gte, $lte. Arrays are left incomparable here (the next change).
+  const rank = typeRank(a);
+  if (rank !== typeRank(b) || rank === ARRAY_RANK) return NaN;
 
-  if (a instanceof Date && b instanceof Date) {
-    return a.getTime() - b.getTime();
-  }
-
-  if (isBinaryValue(a) && isBinaryValue(b)) {
-    return compareBinary(a, b);
-  }
-
-  // The same Decimal128, Long, Timestamp, regex, MinKey or MaxKey compares equal (so a set
-  // operator or `$eq` finds it). Whether one is less than another is the next change's.
-  if (isLeafValue(a) && isLeafValue(b) && typedValuesEqual(a, b)) return 0;
-
-  if (typeof a === typeof b) {
-    if (typeof a === 'number' && typeof b === 'number') {
-      return a - b;
-    }
-    if (typeof a === 'string' && typeof b === 'string') {
-      // MongoDB uses binary comparison by default (not locale-aware)
-      if (a < b) return -1;
-      if (a > b) return 1;
-      return 0;
-    }
-    if (typeof a === 'boolean' && typeof b === 'boolean') {
-      if (a === b) return 0;
-      return a ? 1 : -1;
-    }
-  }
-
-  // Different types are incomparable in MongoDB query operators
-  // Return NaN to indicate no match for $gt, $lt, $gte, $lte
-  return NaN;
+  // One order for the rest: the BSON order owner (MAN-69)
+  return compare(a, b);
 }
 
 /**
@@ -622,29 +569,16 @@ export function compareValues(a: unknown, b: unknown): number {
  * valuesEqual({ a: 1, b: 2 }, { b: 2, a: 1 }, true) // false (key order matters)
  */
 export function valuesEqual(a: unknown, b: unknown, strictKeyOrder = false): boolean {
-  if (isBinaryValue(a) || isBinaryValue(b)) {
-    return isBinaryValue(a) && isBinaryValue(b) && compareBinary(a, b) === 0;
-  }
-
-  // An ObjectId (from any bson copy) or a Date equals only its own kind. Without
-  // this, the embedded-document comparison below sees no own keys on either side
-  // and calls `{}` equal to a Date or an ObjectId (MAN-54).
-  const aOid = isObjectIdLike(a);
-  const bOid = isObjectIdLike(b);
-  if (aOid || bOid) {
-    return aOid && bOid && a.toHexString() === b.toHexString();
-  }
-
-  if (a instanceof Date || b instanceof Date) {
-    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
-  }
-
-  // Every other typed value (Decimal128, Long, Timestamp, regex, MinKey, MaxKey) has no
-  // own keys either, so the embedded-document branch below would call any two of them
-  // equal. Compare each as its own kind (MAN-54 lesson, MAN-68).
+  // Every typed value (Binary, ObjectId, Date, Decimal128, Long, Timestamp, regex, MinKey,
+  // MaxKey, and the numbers of any class) equals only its own kind, decided by the one BSON
+  // order. Without this early branch the embedded-document comparison below sees no own
+  // keys on either side and calls `{}` equal to a Date or an ObjectId (MAN-54, MAN-68).
   if (isLeafValue(a) || isLeafValue(b)) {
-    return typedValuesEqual(a, b);
+    return typeRank(a) === typeRank(b) && compare(a, b) === 0;
   }
+
+  // NaN is equal to NaN, as on the server
+  if (typeof a === 'number' && typeof b === 'number') return a === b || (a !== a && b !== b);
 
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
