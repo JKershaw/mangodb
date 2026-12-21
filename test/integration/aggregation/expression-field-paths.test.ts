@@ -9,7 +9,7 @@
  * `[]`; if none was, it is the plain value, or missing. A numeric segment is a field name,
  * never an index.
  *
- * Every expected value below was read from mongod 8.2.4 (the CI pin); run the file with
+ * Every expected value below was read from mongod 8.2.4; run the file with
  * MONGODB_URI set to see the same rows pass against it.
  *
  * One document set, one table of expected results per path, and one test per place an

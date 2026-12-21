@@ -2,7 +2,7 @@
 
 MangoDB aims to be a drop-in replacement for MongoDB during development and testing. This document details what's supported, what's not, and known behavioral differences.
 
-This page is the one support table and the one register of deviations. The other docs link here and do not repeat it, so a difference is written down once. It carries no coverage counts: the tables list names, and a name is either there or it is not. Every claim here was checked against mongod 8.2 or is pinned by a test named beside it.
+This page is the one support table and the one register of deviations. The other docs link here and do not repeat it, so a difference is written down once. It carries no coverage counts: the tables list names, and a name is either there or it is not. Every claim here was checked against mongod (8.2.4, and the dual-target suite passes on 8.3, which MangoDB tracks) or is pinned by a test named beside it.
 
 - [API surface](#api-surface): the driver methods MangoDB lacks, and the one it adds
 - [Deviations](#deviations): behaviour that differs from MongoDB, one row each
@@ -135,13 +135,13 @@ The positional `$` takes the index the server reports for the query (its `elemMa
 |------|---------|
 | Allowed stages | `$addFields`/`$set`, `$project`/`$unset`, `$replaceRoot`/`$replaceWith` (and `$fill` with a constant `value`). Any other stage is code 72, `<stage> is not allowed to be used within an update`; a stage the server rewrites first is named as what it became (`$count`, `$bucket` and `$sortByCount` as `$group`) |
 | Empty pipeline, or no stage whose first key is an operator | The driver's own error, before anything is sent: `MongoInvalidArgumentError: Update document requires atomic operators`, with no `code`. The server accepts `[]`; the driver does not. `bulkWrite` raises it before running any operation. A plain document of fields (`{ a: 1 }`) is not yet refused the way the driver does (finding-06bb7491) |
-| Pipeline with a non-empty `arrayFilters` | Code 9. `updateOne`/`updateMany`/bulk: `arrayFilters may not be specified for pipeline-style updates`; `findOneAndUpdate`: `Cannot specify arrayFilters and a pipeline update` |
+| Pipeline with a non-empty `arrayFilters` | Code 9. `updateOne`/`updateMany`/bulk: `arrayFilters may not be specified for pipeline-style updates`; `findOneAndUpdate`: `Cannot specify 'arrayFilters' and a pipeline update` |
 | Order of the checks | Stage is an object (14), stage shape (40323, 40324), `arrayFilters` (9), parse of the allowed stages, then the first stage that is not allowed (72). All run before any document is matched |
 | `_id` | One the pipeline changes is code 66 (`After applying the update, the (immutable) field '_id' was found to have been altered to _id: ...`). One it removes is put back, and the document counts as modified |
 | `modifiedCount` | By document equality: a no-op pipeline gives `matched: n, modified: 0` |
 | Upsert | Starts from the filter's equality fields, runs the pipeline, then generates an `_id` if there is none; a pipeline that changes the filter's `_id` is code 66 |
 | `$$NOW` | One instant for every document of one call |
-| `$$CLUSTER_TIME` | In an update a `Timestamp` of the call's second. A standalone mongod answers with a fixed earlier optime, which cannot be reproduced. In `aggregate` it is code 10071200, `system variable $$CLUSTER_TIME is not available in standalone mode`, as on a standalone server |
+| `$$CLUSTER_TIME` | Code 10071200, `system variable $$CLUSTER_TIME is not available in standalone mode`, in an update as in `aggregate`: MangoDB is a standalone server. A fresh standalone mongod 8.3 does the same; one that had been running a long test suite was seen to answer a fixed `Timestamp` instead, so the update test accepts either from the server |
 
 Known differences:
 - MangoDB's expression parser raises few errors at parse time, so an expression the server refuses before matching (`{ $bogusOp: 1 }` gives 168; `$set: { $x: 1 }` gives 16410) is raised only when a document is processed, and several are not raised at all. The stage-level errors above are raised whether or not anything matches.
@@ -413,7 +413,7 @@ Public methods MangoDB has and the driver's class does not. Do not call these in
 
 ## Deviations
 
-Differences from MongoDB in behaviour, each checked on both targets (mongod 8.2.4 and MangoDB). Differences in options are under [Options](#options), in errors under [Errors](#errors), in names under [Database and collection names](#database-and-collection-names), in storage under [Architectural Differences](#architectural-differences).
+Differences from MongoDB in behaviour, each checked on both targets (mongod 8.2.4, with the suite passing on 8.3, and MangoDB). Differences in options are under [Options](#options), in errors under [Errors](#errors), in names under [Database and collection names](#database-and-collection-names), in storage under [Architectural Differences](#architectural-differences).
 
 | Case | MongoDB | MangoDB |
 |------|---------|---------|
@@ -488,7 +488,7 @@ Server-side failures are thrown as `MongoServerError`, the same shape the
 `mongodb` driver gives you: `name` is `'MongoServerError'`, plus a numeric
 `code`, the server's `codeName` (`Location<code>` for a bare assertion id),
 `errmsg` and `errorResponse`. Messages are copied character for character from
-mongod 8.2, including its prefixes (`Executor error during aggregate command on
+mongod 8.3 (read from 8.2.4 where 8.3 gives the same text), including its prefixes (`Executor error during aggregate command on
 namespace: <db>.<coll> :: caused by :: ...`, `Invalid $project :: caused by ::
 ...`, `Plan executor error during update :: caused by :: ...`). The suites
 under `test/integration/errors/` pin each one against a real server.
@@ -505,7 +505,13 @@ The typed classes (`DuplicateKeyError`, `IndexNotFoundError`, ...) still
 exist and work with `instanceof`, but their `name` is now `'MongoServerError'`.
 `BadHintError.code` is 2 (BadValue), as on the server.
 
-MangoDB tracks MongoDB 8.3. `dropIndex` and `dropIndexes` of an index that does not exist (by name or by key) do nothing, as on 8.3; servers before 8.3 throw 27 `IndexNotFound` there, and MangoDB does not. `dropIndex` on a collection that does not exist is still 26 `NamespaceNotFound`.
+MangoDB tracks MongoDB 8.3, and where 8.3 differs from 8.2 it gives the 8.3 answer:
+
+- `dropIndex` and `dropIndexes` of an index that does not exist (by name or by key) do nothing; servers before 8.3 throw 27 `IndexNotFound` there, and MangoDB does not. `dropIndex` on a collection that does not exist is still 26 `NamespaceNotFound`.
+- A hint that names no index is the bare `hint provided does not correspond to an existing index` (code 2), and `$near` without a geo index the bare `unable to find index for $geoNear query` (code 291); 8.2 wrapped both in a dump of the planner's view of the query.
+- `$$CLUSTER_TIME` is refused in an update as in `aggregate` (a fresh standalone server; see [Deviations](#deviations) for the row).
+- `$split`, `$replaceOne` and `$replaceAll` take a regular expression, and `$toString` and `$convert` to `string` write an object or an array as JSON.
+- Smaller wording changes: `$documents` outside a database-level aggregate, an invalid `$near` point, `$toDouble` of text with no number, a whitespace-only date string, and `arrayFilters` with a pipeline in `findOneAndUpdate`.
 
 Codes and messages of the errors users meet most, identical on both targets (probed on mongod 8.2.4; the dual-target suite passes on 8.3):
 
@@ -514,7 +520,7 @@ Codes and messages of the errors users meet most, identical on both targets (pro
 | Duplicate key | 11000 | `E11000 duplicate key error collection: <db>.<coll> index: _id_ dup key: { _id: 1 }` (no `codeName`) |
 | `dropIndex('_id_')` | 72 `InvalidOptions` | `cannot drop _id index` |
 | `$text` without a text index | 27 `IndexNotFound` | `text index required for $text query` |
-| `$near`, `$nearSphere` with no `2d` or `2dsphere` index | 291 | `error processing query: ns=<db>.<coll>Tree: GEONEAR  field=<field> maxdist=1.79769e+308 isNearSphere=0` then `Sort: {}`, `Proj: {}` on their own lines, then ` planner returned error :: caused by :: unable to find index for $geoNear query` |
+| `$near`, `$nearSphere` with no `2d` or `2dsphere` index | 291 | `unable to find index for $geoNear query` |
 | `$geoNear` with no `2d` or `2dsphere` index | 27 | `$geoNear requires a 2d or 2dsphere index, but none were found` |
 | `$geoNear` after another stage (`$limit`, `$sort`, a non-empty `$match`, ...) | 40603 | `$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?` |
 | `$geoNear` inside `$facet` | 40600 | `$geoNear is not allowed to be used within a $facet stage` |

@@ -107,10 +107,8 @@ import {
   badHintError,
   countWindow,
   bulkOperationKind,
-  aggregatePlannerQuery,
   type HintSpec,
 } from './options.ts';
-import type { PlannerQueryDescription } from './utils.ts';
 
 import { extractNearQuery, evaluateNear, GeoIndexRequiredError } from './geo/index.ts';
 
@@ -405,46 +403,25 @@ export class MangoCollection<T extends Document = Document> {
   /**
    * The one hint check for every method that takes a `hint` option (the cursor's `.hint()`
    * calls `hintIsValid` through the same `hintToCheck` and `badHintError`). Throws the
-   * server's planner error, code 2; `query` is the query as the planner prints it.
+   * server's error for a hint that names no index, code 2.
    */
-  private async assertHint(
-    hint: unknown,
-    query: Omit<PlannerQueryDescription, 'namespace'>,
-    creates = false
-  ): Promise<void> {
+  private async assertHint(hint: unknown, creates = false): Promise<void> {
     const spec = hintToCheck(hint);
     if (spec === null) return;
     if (!(await this.hintIsValid(spec, creates))) {
-      throw badHintError({ namespace: this.namespace, ...query });
+      throw badHintError();
     }
   }
 
   // ==================== Private Helpers ====================
 
-  /** `assertHint` for findOneAnd*: a command, so the error keeps its `codeName`. */
-  private async assertFindAndModifyHint(
-    options: { hint?: unknown; sort?: object; projection?: object; upsert?: boolean },
-    filter: Filter<T>
-  ): Promise<void> {
-    await this.assertHint(
-      options.hint,
-      {
-        filter: filter as Record<string, unknown>,
-        sort: options.sort as Record<string, unknown> | undefined,
-        projection: options.projection as Record<string, unknown> | undefined,
-        limit: 1,
-      },
-      options.upsert
-    );
-  }
-
   /**
    * `assertHint` for the write verbs (update*, replaceOne, delete*): they report a bad hint
    * as the driver's write error, which has no `codeName`. `creates` is an upsert.
    */
-  private async assertWriteHint(hint: unknown, filter: Filter<T>, creates = false): Promise<void> {
+  private async assertWriteHint(hint: unknown, creates = false): Promise<void> {
     try {
-      await this.assertHint(hint, { filter: filter as Record<string, unknown> }, creates);
+      await this.assertHint(hint, creates);
     } catch (error) {
       throw asWriteError(error);
     }
@@ -1488,7 +1465,7 @@ export class MangoCollection<T extends Document = Document> {
     // A hint is checked when the cursor first reads, as the server does at planning.
     const hint = options?.hint;
     const load = async () => {
-      await this.assertHint(hint, aggregatePlannerQuery(pipeline));
+      await this.assertHint(hint);
       return this.readDocuments();
     };
     return new AggregationCursor<T>(load, pipeline, dbContext);
@@ -1517,12 +1494,7 @@ export class MangoCollection<T extends Document = Document> {
     // The server runs [$match, $skip, $limit, $group]: skip and limit are checked as
     // the pipeline checks them, before the hint is planned.
     const { skip, limit } = countWindow(options);
-    await this.assertHint(options.hint, {
-      filter: filter as Record<string, unknown>,
-      skip,
-      limit,
-      simpleCollation: true,
-    });
+    await this.assertHint(options.hint);
 
     // Matches the skip drops, then the limit caps; a count past skip + limit is not needed.
     const wanted = (skip ?? 0) + (limit ?? Infinity);
@@ -1561,7 +1533,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async deleteOne(filter: Filter<T>, options: DeleteOptions = {}): Promise<DeleteResult> {
     validateOptions('deleteOne', options);
-    await this.assertWriteHint(options.hint, filter);
+    await this.assertWriteHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       let deletedCount = 0;
@@ -1608,7 +1580,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async deleteMany(filter: Filter<T>, options: DeleteOptions = {}): Promise<DeleteResult> {
     validateOptions('deleteMany', options);
-    await this.assertWriteHint(options.hint, filter);
+    await this.assertWriteHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
       const remaining: T[] = [];
@@ -1772,7 +1744,7 @@ export class MangoCollection<T extends Document = Document> {
     limitOne: boolean
   ): Promise<UpdateResult> {
     validateOptions(limitOne ? 'updateOne' : 'updateMany', options);
-    await this.assertWriteHint(options.hint, filter, options.upsert);
+    await this.assertWriteHint(options.hint, options.upsert);
     const run = await this.runUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
       upsert: options.upsert,
@@ -1926,7 +1898,7 @@ export class MangoCollection<T extends Document = Document> {
     replacement: T,
     options: ReplaceOptions
   ): Promise<UpdateResult> {
-    await this.assertWriteHint(options.hint, filter, options.upsert);
+    await this.assertWriteHint(options.hint, options.upsert);
     return withLocks([this.lockKey], () => this.replaceLocked(filter, replacement, options));
   }
 
@@ -2113,7 +2085,7 @@ export class MangoCollection<T extends Document = Document> {
     options: FindOneAndDeleteOptions = {}
   ): Promise<T | null> {
     validateOptions('findOneAndDelete', options);
-    await this.assertFindAndModifyHint(options, filter);
+    await this.assertHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
 
@@ -2194,7 +2166,7 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<T | null> {
     validateOptions('findOneAndReplace', options);
     validateReplacement(replacement);
-    await this.assertFindAndModifyHint(options, filter);
+    await this.assertHint(options.hint, options.upsert);
 
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
@@ -2327,7 +2299,7 @@ export class MangoCollection<T extends Document = Document> {
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
     validateOptions('findOneAndUpdate', options);
-    await this.assertFindAndModifyHint(options, filter);
+    await this.assertHint(options.hint, options.upsert);
     const run = await this.runUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
       upsert: options.upsert,
@@ -2588,7 +2560,7 @@ export class MangoCollection<T extends Document = Document> {
     options: DistinctOptions = {}
   ): Promise<unknown[]> {
     validateOptions('distinct', options);
-    await this.assertHint(options.hint, { filter: filter as Record<string, unknown> });
+    await this.assertHint(options.hint);
     const filtered: AsyncIterable<T> | T[] = hasTextSearch(filter)
       ? await this.filterWithTextSupport(await this.readDocuments(), filter)
       : this.streamMatching(filter);

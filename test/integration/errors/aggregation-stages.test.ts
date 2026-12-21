@@ -584,7 +584,8 @@ describe(`Aggregation stage errors (${getTestModeName()})`, () => {
         expected: () => ({
           code: 73,
           codeName: 'InvalidNamespace',
-          message: "'$documents' can only be run with {aggregate: 1}",
+          message:
+            "'$documents' can only be run with database or cluster-level aggregation {aggregate: 1}",
         }),
       },
       {
@@ -1346,7 +1347,7 @@ describe(`Aggregation stage errors (${getTestModeName()})`, () => {
         expected: () => ({
           code: 2,
           codeName: 'BadValue',
-          message: 'invalid argument in geo near query: foo',
+          message: 'invalid point provided to geo near query: { foo: 1 }',
         }),
       },
       {

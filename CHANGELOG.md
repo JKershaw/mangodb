@@ -29,6 +29,17 @@ named when it is cut.
   as on MongoDB 8.3, instead of throwing `IndexNotFound` (code 27). MangoDB tracks 8.3 only.
   Dropping `_id_` still throws code 72, and a collection that does not exist still throws code 26.
   `IndexNotFoundError` is still exported, but nothing in MangoDB throws it any more.
+- **MangoDB follows MongoDB 8.3's messages and codes where 8.3 changed them** (MAN-70). A hint
+  that names no index is the bare `hint provided does not correspond to an existing index` (code
+  2) and `$near`/`$nearSphere` without a geo index the bare `unable to find index for $geoNear
+  query` (code 291), with no planner dump around them (`BadHintError` and `GeoIndexRequiredError`
+  lose their query arguments); `$documents` outside a database-level aggregate says `database or
+  cluster-level aggregation`; an invalid `$near` or `$geoNear` point is `invalid point provided to
+  geo near query: <the argument>`; `$toDouble` of text with no number is `Invalid number`, and
+  trailing text `Did not consume whole string` (no full stop); a whitespace-only date string is
+  `Error parsing date string`; `$$CLUSTER_TIME` is refused in an update, as it is in `aggregate`;
+  `$split` with a non-string, non-regex separator is code 40086 and `$replaceOne`/`$replaceAll`
+  with such a `find` is 10503903.
 - **`$out: { coll }` without `db` is refused**, as on the server (code 40414) (MAN-59).
 - **Names that could leave the data directory are refused or encoded** (MAN-59). Database and
   collection names go through one validated name-to-file rule. Names the server accepts but that
@@ -126,6 +137,8 @@ named when it is cut.
   `updateOne`/`updateMany` accept an array of aggregation stages (MAN-73).
 - `arrayFilters` and `hint` on `findOneAndUpdate` and bulk `updateOne`/`updateMany` (MAN-71).
 - `$out` and `$merge` honour `db` (MAN-59).
+- `$split`, `$replaceOne` and `$replaceAll` take a regular expression, and `$toString` and
+  `$convert` to `string` write an object or an array as JSON, as MongoDB 8.3 does (MAN-70).
 - `UnsupportedOptionError` (MAN-74), `UnsafeRegexError` (MAN-60) and `MongoBulkWriteError` as an
   export of `errors.ts` (MAN-13).
 

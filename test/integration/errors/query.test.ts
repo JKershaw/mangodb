@@ -633,14 +633,14 @@ describe(`Query error identity (${getTestModeName()})`, () => {
     it('rejects an argument with an unknown field', async () => {
       await assertServerError(() => geo.find({ loc: { $near: { foo: 1 } } }).toArray(), {
         ...BAD_VALUE,
-        message: 'invalid argument in geo near query: foo',
+        message: 'invalid point provided to geo near query: { foo: 1 }',
       });
     });
 
     it('rejects a non-numeric legacy point', async () => {
       await assertServerError(() => geo.find({ loc: { $near: ['a', 'b'] } }).toArray(), {
         ...BAD_VALUE,
-        message: 'invalid argument in geo near query: 0',
+        message: 'invalid point provided to geo near query: { 0: "a", 1: "b" }',
       });
     });
 
@@ -697,9 +697,7 @@ describe(`Query error identity (${getTestModeName()})`, () => {
     it('rejects a hint for a missing index', async () => {
       await assertServerError(() => coll.find({}).hint('nope_1').toArray(), {
         ...BAD_VALUE,
-        message:
-          `error processing query: ns=${dbName}.query_errorsTree: $and\nSort: {}\nProj: {}\n` +
-          ' planner returned error :: caused by :: hint provided does not correspond to an existing index',
+        message: 'hint provided does not correspond to an existing index',
       });
     });
 
@@ -714,10 +712,7 @@ describe(`Query error identity (${getTestModeName()})`, () => {
             .toArray(),
         {
           ...BAD_VALUE,
-          message:
-            `error processing query: ns=${dbName}.query_errors limit=3 skip=2Tree: $and\n` +
-            '    s $eq "x"\n    a $gt 5\nSort: {}\nProj: {}\n' +
-            ' planner returned error :: caused by :: hint provided does not correspond to an existing index',
+          message: 'hint provided does not correspond to an existing index',
         }
       );
     });
@@ -726,9 +721,7 @@ describe(`Query error identity (${getTestModeName()})`, () => {
       await assertServerError(() => coll.find({ loc: { $near: [0, 0] } }).toArray(), {
         code: 291,
         codeName: 'NoQueryExecutionPlans',
-        message:
-          `error processing query: ns=${dbName}.query_errorsTree: GEONEAR  field=loc maxdist=1.79769e+308 isNearSphere=0\n` +
-          'Sort: {}\nProj: {}\n planner returned error :: caused by :: unable to find index for $geoNear query',
+        message: 'unable to find index for $geoNear query',
       });
     });
 
@@ -744,10 +737,7 @@ describe(`Query error identity (${getTestModeName()})`, () => {
         {
           code: 291,
           codeName: 'NoQueryExecutionPlans',
-          message:
-            `error processing query: ns=${dbName}.query_errorsTree: $and\n    a $eq 5\n` +
-            '    GEONEAR  field=loc maxdist=0.1 isNearSphere=1\n' +
-            'Sort: {}\nProj: { a: 1 }\n planner returned error :: caused by :: unable to find index for $geoNear query',
+          message: 'unable to find index for $geoNear query',
         }
       );
     });

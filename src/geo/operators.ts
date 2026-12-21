@@ -14,6 +14,7 @@ import {
   validateGeoIntersectsShape,
 } from './shapes.ts';
 import { MongoServerError } from '../errors.ts';
+import { formatBsonDocument } from '../bson-format.ts';
 
 /**
  * Extract a point from a document field value.
@@ -217,18 +218,27 @@ export function calculateDistance(p1: Position, p2: Position, spherical: boolean
 }
 
 /**
+ * The message for a $near/$nearSphere/$geoNear argument that is not a point: MongoDB 8.3 prints
+ * the argument itself, an array as a document keyed by index (`{ 0: "a", 1: "b" }`). 8.2 named
+ * the first offending field (`invalid argument in geo near query: foo`).
+ */
+export function invalidNearPointMessage(spec: object): string {
+  const shown = Array.isArray(spec) ? Object.fromEntries(spec.map((v, i) => [String(i), v])) : spec;
+  return `invalid point provided to geo near query: ${formatBsonDocument(shown as Record<string, unknown>)}`;
+}
+
+/**
  * The server's error for a $near/$nearSphere argument without a usable point.
- * `spec` is the normalized near spec (a bare point is wrapped in `$geometry`).
+ * `spec` is the near spec as written.
  */
 function invalidNearError(spec: unknown): MongoServerError {
   if (spec && typeof spec === 'object') {
     const obj = spec as Record<string, unknown>;
-    if (Array.isArray(spec) || Array.isArray(obj.$geometry)) {
-      return new MongoServerError('invalid argument in geo near query: 0', 2);
+    if (Array.isArray(spec) || Object.keys(obj).some((k) => !k.startsWith('$'))) {
+      return new MongoServerError(invalidNearPointMessage(spec), 2);
     }
-    const unknownKey = Object.keys(obj).find((k) => !k.startsWith('$'));
-    if (unknownKey !== undefined) {
-      return new MongoServerError(`invalid argument in geo near query: ${unknownKey}`, 2);
+    if (Array.isArray(obj.$geometry)) {
+      return new MongoServerError('invalid argument in geo near query: 0', 2);
     }
   }
   return new MongoServerError('$geometry is required for geo near query', 2);
