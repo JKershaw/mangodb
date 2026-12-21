@@ -15,7 +15,8 @@
  *
  * A "public method" is a property whose declaration is not `private`, `protected`, `@internal`
  * or underscore-prefixed, and whose type is callable. Properties (`options`, `namespace`, ...)
- * are not compared.
+ * are not compared: the probe builds tuple types of whole classes, but only callable members
+ * are read from them.
  */
 
 import { describe, it } from 'node:test';
@@ -24,12 +25,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import ts from 'typescript';
+import { difference, tableUnder } from './helpers/compatibility-doc.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DOC = path.join(ROOT, 'docs/COMPATIBILITY.md');
 const README = path.join(ROOT, 'README.md');
 
-/** [driver class, MangoDB class, the type expression for each]. */
+/** [driver class, MangoDB class]: the pairs whose public methods are compared. */
 const PAIRS = [
   ['MongoClient', 'MangoClient'],
   ['Db', 'MangoDb'],
@@ -105,27 +107,13 @@ function surfaces(): Map<string, { driverOnly: string[]; mangoOnly: string[] }> 
 
 /** The rows under a `###` heading as [class, method names in backticks]. */
 function rowsUnder(markdown: string, heading: string): Map<string, string[]> {
-  const lines = markdown.split('\n');
-  const start = lines.findIndex((line) => line.trim() === heading);
-  assert.notStrictEqual(start, -1, `docs/COMPATIBILITY.md has no "${heading}" heading`);
-  const rows = new Map<string, string[]>();
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,3} /.test(line)) break;
-    const cells = line.split('|').map((cell) => cell.trim());
-    if (cells.length < 4 || cells[0] !== '' || !cells[1].startsWith('`')) continue;
-    const cls = cells[1].replaceAll('`', '');
-    rows.set(
+  return new Map(
+    tableUnder(markdown, heading).map(([cls, cell]) => [
       cls,
-      [...cells[2].matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\(\)$/, ''))
-    );
-  }
-  return rows;
+      [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\(\)$/, '')),
+    ])
+  );
 }
-
-const difference = (a: Iterable<string>, b: Iterable<string>) => {
-  const other = new Set(b);
-  return [...a].filter((x) => !other.has(x)).sort();
-};
 
 describe('docs/COMPATIBILITY.md matches the public methods of MangoDB and the driver', () => {
   const markdown = readFileSync(DOC, 'utf8');
