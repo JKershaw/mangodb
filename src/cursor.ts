@@ -9,7 +9,7 @@ import {
 import { Readable } from 'node:stream';
 import { MongoServerError, MongoCursorInUseError, MongoInvalidArgumentError } from './errors.ts';
 import { GeoIndexRequiredError } from './geo/errors.ts';
-import { badHintError, hintToCheck } from './options.ts';
+import { badHintError, hintToCheck, toInt64 } from './options.ts';
 import type { IndexInfo } from './types.ts';
 
 type Document = Record<string, unknown>;
@@ -237,8 +237,9 @@ export class MangoCursor<T extends Document = Document> {
    */
   limit(n: number): MangoCursor<T> {
     this.assertNotStarted();
-    const absN = Math.abs(n);
-    // limit(0) means no limit in MongoDB
+    // A fraction is truncated, NaN is 0, a negative is its absolute value, and
+    // limit(0) means no limit in MongoDB (as on the server, probed on mongod 8.2.4).
+    const absN = Math.abs(toInt64(n));
     this.limitValue = absN === 0 ? null : absN;
     return this;
   }
@@ -266,7 +267,7 @@ export class MangoCursor<T extends Document = Document> {
    */
   skip(n: number): MangoCursor<T> {
     this.assertNotStarted();
-    this.skipValue = n;
+    this.skipValue = toInt64(n);
     return this;
   }
 
@@ -349,7 +350,7 @@ export class MangoCursor<T extends Document = Document> {
   private async validate(): Promise<void> {
     if (this.skipValue !== null && this.skipValue < 0) {
       throw new MongoServerError(
-        `BSON field 'skip' value must be >= 0, actual value '${this.skipValue}'`,
+        `BSON field 'skip' value must be >= 0, actual value '${BigInt(this.skipValue)}'`,
         2
       );
     }

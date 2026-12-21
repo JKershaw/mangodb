@@ -7,7 +7,7 @@
  * neither the method's list nor `NO_EFFECT_OPTIONS` throws `UnsupportedOptionError`.
  */
 import { MongoServerError, UnsupportedOptionError } from './errors.ts';
-import { plannerErrorMessage, type PlannerQueryDescription } from './utils.ts';
+import { plannerErrorMessage, formatServerNumber, type PlannerQueryDescription } from './utils.ts';
 
 /**
  * Options each method honours (the method acts on them). Bulk operations are keyed
@@ -142,11 +142,43 @@ export function badHintError(query: PlannerQueryDescription): MongoServerError {
 
 // ==================== countDocuments skip and limit ====================
 
+const TWO_POW_63 = 2 ** 63;
+
+/**
+ * The checks the server's `$skip` / `$limit` stage makes of its argument, in its order
+ * (probed on mongod 8.2.4 through the driver): NaN, then a value that is not an int64
+ * (infinities and anything at or beyond +-2^63), then a fraction, then a negative.
+ */
+function checkStageInteger(stage: '$skip' | '$limit', code: number, value: number): void {
+  const prefix = `invalid argument to ${stage} stage: `;
+  const shown = formatServerNumber(value);
+  if (Number.isNaN(value)) {
+    throw new MongoServerError(
+      `${prefix}Expected an integer, but found NaN in: ${stage}: ${shown}`,
+      code
+    );
+  }
+  if (value >= TWO_POW_63 || value < -TWO_POW_63) {
+    throw new MongoServerError(
+      `${prefix}Cannot represent as a 64-bit integer: ${stage}: ${shown}`,
+      code
+    );
+  }
+  if (!Number.isInteger(value)) {
+    throw new MongoServerError(`${prefix}Expected an integer: ${stage}: ${shown}`, code);
+  }
+  if (value < 0) {
+    throw new MongoServerError(
+      `${prefix}Expected a non-negative number in: ${stage}: ${shown}`,
+      code
+    );
+  }
+}
+
 /**
  * `countDocuments` runs `[$match, $skip, $limit, $group]` on the server, so the pipeline's
- * own checks apply (probed on mongod 8.2.4 through the driver): a non-number is dropped by
- * the driver, `limit: 0` is "the limit must be positive", and a negative or fractional
- * value is the stage's own error.
+ * own checks apply: a non-number is dropped by the driver, `limit: 0` is "the limit must be
+ * positive", and any other value the stage cannot take is the stage's own error.
  */
 export function countWindow(options: { skip?: unknown; limit?: unknown } | undefined): {
   skip: number | undefined;
@@ -154,34 +186,19 @@ export function countWindow(options: { skip?: unknown; limit?: unknown } | undef
 } {
   const skip = typeof options?.skip === 'number' ? options.skip : undefined;
   const limit = typeof options?.limit === 'number' ? options.limit : undefined;
-  if (skip !== undefined) {
-    if (!Number.isInteger(skip)) {
-      throw new MongoServerError(
-        `invalid argument to $skip stage: Expected an integer: $skip: ${skip}`,
-        5107200
-      );
-    }
-    if (skip < 0) {
-      throw new MongoServerError(
-        `invalid argument to $skip stage: Expected a non-negative number in: $skip: ${skip}`,
-        5107200
-      );
-    }
-  }
+  if (skip !== undefined) checkStageInteger('$skip', 5107200, skip);
   if (limit !== undefined) {
-    if (!Number.isInteger(limit)) {
-      throw new MongoServerError(
-        `invalid argument to $limit stage: Expected an integer: $limit: ${limit}`,
-        5107201
-      );
-    }
-    if (limit < 0) {
-      throw new MongoServerError(
-        `invalid argument to $limit stage: Expected a non-negative number in: $limit: ${limit}`,
-        5107201
-      );
-    }
+    checkStageInteger('$limit', 5107201, limit);
     if (limit === 0) throw new MongoServerError('the limit must be positive', 15958);
   }
   return { skip, limit };
+}
+
+/**
+ * A `find` skip or limit as the server reads it: a double is truncated toward zero, NaN
+ * is 0, and the value is held as an int64 (so infinities and huge values clamp).
+ */
+export function toInt64(value: number): number {
+  if (Number.isNaN(value)) return 0;
+  return Math.max(-TWO_POW_63, Math.min(Math.trunc(value), TWO_POW_63 - 1024));
 }
