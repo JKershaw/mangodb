@@ -12,7 +12,7 @@ import assert from 'node:assert';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { streamJsonArrayEntries, readJsonArray, countJsonArray } from '../../src/stream-json.ts';
+import { streamJsonArrayEntries, readJsonArray } from '../../src/stream-json.ts';
 
 let dir: string;
 let file: string;
@@ -195,18 +195,5 @@ describe('early termination', () => {
     assert.strictEqual(done.done, true);
     // The generator is finished: nothing further is produced.
     assert.deepStrictEqual(await gen.next(), { value: undefined, done: true });
-  });
-});
-
-describe('countJsonArray', () => {
-  it('counts without retaining documents', async () => {
-    const docs = Array.from({ length: 123 }, (_, i) => ({ i }));
-    await writeFile(file, asWritten(docs));
-    assert.strictEqual(await countJsonArray(file), 123);
-  });
-
-  it('counts an empty collection as zero', async () => {
-    await writeFile(file, '[\n\n]');
-    assert.strictEqual(await countJsonArray(file), 0);
   });
 });

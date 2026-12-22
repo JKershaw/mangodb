@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { MangoClient, GridFSBucket, type MangoDb } from '../../../src/index.ts';
 import type { GridFSBucketWriteStream } from '../../../src/gridfs.ts';
 import { isMongoDBMode } from '../../test-harness.ts';
+import { readStoredFile } from '../../helpers/stored-file.ts';
 
 async function upload(stream: GridFSBucketWriteStream, data: Buffer | string): Promise<void> {
   await pipeline(Readable.from([Buffer.from(data)]), stream);
@@ -63,7 +64,7 @@ describe('GridFSBucket storage (MangoDB)', { skip: isMongoDBMode() }, () => {
     const json = await readFile(join(dbDir, 'attachments.files.json'), 'utf-8');
     assert.ok(json.length < 1024, `files JSON should hold only the row, got ${json.length} bytes`);
     assert.ok(!json.includes(data.toString('base64').slice(0, 32)));
-    assert.match(json, /"filename": "photo.jpg"/);
+    assert.match(json, /"filename":"photo.jpg"/);
 
     // No chunks collection; the files collection is an ordinary collection.
     const names = (await db.listCollections().toArray()).map((c) => c.name);
@@ -217,7 +218,7 @@ describe('GridFSBucket storage (MangoDB)', { skip: isMongoDBMode() }, () => {
   it('a Buffer field in an ordinary document is stored as $binary', async () => {
     const collection = db.collection('blobs');
     await collection.insertOne({ _id: 1, data: Buffer.from([1, 2, 3]) });
-    const json = JSON.parse(await readFile(join(dbDir, 'blobs.json'), 'utf-8'));
-    assert.deepStrictEqual(json[0].data, { $binary: { base64: 'AQID', subType: '00' } });
+    const json = await readStoredFile(join(dbDir, 'blobs.json'));
+    assert.deepStrictEqual(json[0]!.data, { $binary: { base64: 'AQID', subType: '00' } });
   });
 });

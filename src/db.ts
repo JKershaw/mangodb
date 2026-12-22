@@ -6,7 +6,7 @@ import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
 import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { discardKeyState } from './key-state.ts';
 import { matchesFilter } from './query-matcher.ts';
-import { countJsonArray } from './stream-json.ts';
+import { countStoredDocuments } from './collection-file.ts';
 import type {
   Document,
   Filter,
@@ -241,13 +241,13 @@ export class MangoDb {
         } else {
           collections++;
           dataSize += fileStat.size;
-          // Read document count. Counted by streaming rather than
+          // Read document count (either file format). Counted by streaming rather than
           // readFile+JSON.parse: the whole-file read throws RangeError past
           // V8's max string length (~512MB), and the catch below would have
           // swallowed that and silently reported 0 documents for exactly the
-          // largest collections. See src/stream-json.ts.
+          // largest collections. See src/collection-file.ts.
           try {
-            objects += await countJsonArray(filePath);
+            objects += await countStoredDocuments(filePath);
           } catch {
             // If file can't be parsed, assume 0 documents
           }
