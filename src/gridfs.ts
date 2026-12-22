@@ -5,8 +5,8 @@
  * - File rows live in an ordinary `<bucket>.files` collection, so `find()`
  *   and any other query work on them exactly as on MongoDB.
  * - File bytes live as plain files at `<dataDir>/<db>/<bucket>/<key>`, never
- *   inside the JSON collection files (which are rewritten whole on every
- *   write). There is no `<bucket>.chunks` collection.
+ *   inside the collection files (which are rewritten whole on every update
+ *   and delete, and appended to on every insert). There is no `<bucket>.chunks` collection.
  *
  * Behaviour, argument checks and error messages mirror the driver
  * (mongodb 6.x, src/gridfs/*), including its quirks — for example a download

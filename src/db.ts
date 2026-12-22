@@ -6,7 +6,7 @@ import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
 import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { discardKeyState } from './key-state.ts';
 import { matchesFilter } from './query-matcher.ts';
-import { countStoredDocuments } from './collection-file.ts';
+import { countStoredDocuments, forgetClean } from './collection-file.ts';
 import type {
   Document,
   Filter,
@@ -129,7 +129,10 @@ export class MangoDb {
     }
     await withLocks([...keys], async () => {
       await rm(this.dir, { recursive: true, force: true });
-      for (const key of keys) discardKeyState(key);
+      for (const key of keys) {
+        discardKeyState(key);
+        forgetClean(key);
+      }
     });
     this.collections.clear();
   }

@@ -238,4 +238,41 @@ describe('Lock registry (MangoDB only)', { skip: isMongoDBMode() }, () => {
       await other.close();
     }
   });
+
+  it('two clients appending to one collection cannot interleave frames (MAN-44)', async () => {
+    const other = new MangoClient(dataDir);
+    await other.connect();
+    try {
+      const a = client.db('db').collection('c');
+      const b = other.db('db').collection('c');
+      await a.insertOne({ _id: 'seed' });
+      await Promise.all(
+        Array.from({ length: 60 }, (_, i) =>
+          i % 3 === 0
+            ? (i % 2 === 0 ? a : b).insertMany([{ _id: `m${i}a` }, { _id: `m${i}b` }])
+            : (i % 2 === 0 ? a : b).insertOne({ _id: `o${i}` })
+        )
+      );
+      // every document once, and the file is one valid sequence of whole frames
+      const ids = (await a.find({}).toArray()).map((d) => d._id as string);
+      assert.strictEqual(ids.length, 1 + 20 * 2 + 40);
+      assert.strictEqual(new Set(ids).size, ids.length);
+      const stored = await readStoredFile(join(dataDir, 'db', 'c.json'));
+      assert.deepStrictEqual(
+        stored.map((d) => d._id),
+        ids
+      );
+      assert.strictEqual(await b.countDocuments({}), ids.length);
+
+      // the same _id from both clients at once: one wins, the other gets 11000
+      const results = await Promise.allSettled([
+        a.insertOne({ _id: 'race' }),
+        b.insertOne({ _id: 'race' }),
+      ]);
+      assert.deepStrictEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+      assert.strictEqual(await a.countDocuments({ _id: 'race' } as never), 1);
+    } finally {
+      await other.close();
+    }
+  });
 });
