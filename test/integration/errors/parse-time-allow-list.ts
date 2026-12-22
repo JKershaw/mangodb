@@ -19,39 +19,6 @@
 import type { Owner } from './parse-time-oracle-rows.ts';
 
 export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
-  'MAN-87': [
-    'matcher:$all',
-    'matcher:$and',
-    'matcher:$bitsAllClear',
-    'matcher:$bitsAllSet',
-    'matcher:$bitsAnyClear',
-    'matcher:$bitsAnySet',
-    'matcher:$eq',
-    'matcher:$exists',
-    'matcher:$geoIntersects',
-    'matcher:$geoWithin',
-    'matcher:$gt',
-    'matcher:$gte',
-    'matcher:$lt',
-    'matcher:$lte',
-    'matcher:$mod',
-    'matcher:$ne',
-    'matcher:$near',
-    'matcher:$nearSphere',
-    'matcher:$nin',
-    'matcher:$nor',
-    'matcher:$options',
-    'matcher:$or',
-    'matcher:$where',
-    'top:$alwaysFalse',
-    'top:$alwaysTrue',
-    'top:$comment',
-    'top:$jsonSchema',
-    'top:$nor',
-    'top:$sampleRate',
-    'top:$text',
-    'top:$where',
-  ],
   'MAN-88': [
     'operator:$filter',
     'operator:$ifNull',
@@ -223,4 +190,11 @@ export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
 };
 
 /** name -> what was probed on which server. */
-export const PROBED_NONE: Readonly<Record<string, string>> = {};
+export const PROBED_NONE: Readonly<Record<string, string>> = {
+  'matcher:$eq':
+    'mongo:8.3.18: {a: {$eq: <regex>}} and {a: {$eq: 1}} parse on an empty collection; an operand of any type is a value to compare (MAN-87)',
+  'matcher:$exists':
+    "mongo:8.3.18: {a: {$exists: 'x'}} and {a: {$exists: {}}} parse on an empty collection; any value is read as truthy or falsy (MAN-87)",
+  'top:$comment':
+    'mongo:8.3.18: {$comment: {x: 1}} parses on an empty collection; the value is never read (MAN-87)',
+};

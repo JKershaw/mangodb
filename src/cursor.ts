@@ -123,6 +123,12 @@ export interface CursorOptions {
    * ordinary materialized pipeline once and iterates the result.
    */
   streamSource?: () => Promise<AsyncGenerator<unknown> | null>;
+  /**
+   * The command's own parse of its arguments (the filter, the filters inside the projection),
+   * run once at the first read, after a negative skip is refused and before the projection,
+   * the hint or any document is looked at: the server parses the query ahead of those.
+   */
+  prepare?: () => void;
 }
 
 export class MangoCursor<T extends Document = Document> {
@@ -135,6 +141,7 @@ export class MangoCursor<T extends Document = Document> {
   private readonly hintValidator: HintValidator | null = null;
   private readonly geoSorted: boolean = false;
   private readonly streamSource?: () => Promise<AsyncGenerator<unknown> | null>;
+  private readonly prepare?: () => void;
 
   // ---- Iteration state. Nothing here is touched by a plain toArray(). ----
   /** True from the first next()/hasNext()/iteration; modifiers are refused after. */
@@ -170,6 +177,7 @@ export class MangoCursor<T extends Document = Document> {
     this.hintValidator = hintValidator || null;
     this.geoSorted = options?.geoSorted ?? false;
     this.streamSource = options?.streamSource;
+    this.prepare = options?.prepare;
   }
 
   /** Sort, limit, skip and hint cannot change a cursor that has begun to be read. */
@@ -336,7 +344,7 @@ export class MangoCursor<T extends Document = Document> {
 
   /**
    * Checks that can fail a query before it reads anything: negative skip, a
-   * mixed projection, an unknown hint. Run at the first read, as on the server.
+   * malformed filter, a mixed projection, an unknown hint. Run at the first read, as on the server.
    */
   private async validate(): Promise<void> {
     if (this.skipValue !== null && this.skipValue < 0) {
@@ -345,6 +353,8 @@ export class MangoCursor<T extends Document = Document> {
         2
       );
     }
+    // The query is parsed before the projection and the hint are looked at (MAN-87).
+    this.prepare?.();
     if (this.projectionSpec) {
       projectionMode(this.projectionSpec);
     }
