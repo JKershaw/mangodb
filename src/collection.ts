@@ -14,10 +14,12 @@ import { MangoCursor, IndexCursor } from './cursor.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
 import { applyProjection, compareValuesForSort } from './utils.ts';
 import { mkdir, unlink, rename as renameFile, access, stat } from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
-import { streamJsonArrayEntries, countJsonArray } from './stream-json.ts';
+import {
+  streamStoredEntries,
+  countStoredDocuments,
+  writeCollectionFile,
+} from './collection-file.ts';
 import { databaseDir, fileFor, validateCollectionName } from './storage-paths.ts';
-import { randomUUID } from 'node:crypto';
 
 import type {
   Document,
@@ -149,6 +151,11 @@ interface UpdateRun<T> {
  * way the server's plan executor does. `op` is the command: `update` for
  * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
  */
+/** One compact Extended JSON line per document, produced lazily (see `writeDocuments`). */
+function* serializedLines(documents: readonly Document[]): Generator<string> {
+  for (const doc of documents) yield JSON.stringify(serializeDocument(doc));
+}
+
 function planExecutorError(error: unknown, op: UpdateCommand): unknown {
   // An error already in the server's final form (a pipeline update's parse-time error) has no executor prefix.
   if (error instanceof MongoServerError && !isFinal(error)) {
@@ -484,8 +491,10 @@ export class MangoCollection<T extends Document = Document> {
    */
   private async *streamDocuments(): AsyncGenerator<T> {
     try {
-      for await (const entry of streamJsonArrayEntries(this.filePath)) {
-        yield deserializeDocument<T>(JSON.parse(entry) as Record<string, unknown>);
+      const parse = (text: string) =>
+        deserializeDocument<T>(JSON.parse(text) as Record<string, unknown>);
+      for await (const doc of streamStoredEntries(this.filePath, parse)) {
+        yield doc;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -568,41 +577,11 @@ export class MangoCollection<T extends Document = Document> {
     discardKeyState(this.lockKey);
     await mkdir(this.dbDir, { recursive: true });
 
-    // Atomic write: write to temp file, then rename
-    const tempPath = `${this.filePath}.tmp-${randomUUID()}`;
-
-    try {
-      // Use streaming write to avoid RangeError on large collections
-      // JSON.stringify on entire collection can exceed V8's string length limit
-      await new Promise<void>((resolve, reject) => {
-        const stream = createWriteStream(tempPath);
-        stream.on('error', reject);
-
-        stream.write('[\n');
-        for (let i = 0; i < documents.length; i++) {
-          if (i > 0) stream.write(',\n');
-          const serialized = serializeDocument(documents[i]);
-          // Indent each line by 2 spaces to match previous JSON.stringify format
-          const json = JSON.stringify(serialized, null, 2)
-            .split('\n')
-            .map((line) => '  ' + line)
-            .join('\n');
-          stream.write(json);
-        }
-        stream.write('\n]');
-        stream.end();
-        stream.on('finish', resolve);
-      });
-
-      await renameFile(tempPath, this.filePath);
-    } finally {
-      // Clean up temp file if rename failed
-      try {
-        await unlink(tempPath);
-      } catch {
-        // Ignore - file was renamed or never created
-      }
-    }
+    // The live set as an NDJSON base image: temp file, fsync, rename, directory
+    // fsync (src/collection-file.ts). Only live documents are written, so every
+    // rewrite is also the compaction. Lines are produced lazily so a large
+    // collection never exists as one string (RangeError past V8's limit).
+    await writeCollectionFile(this.filePath, serializedLines(documents));
   }
 
   private sortDocuments(docs: T[], sortSpec: Record<string, 1 | -1>): T[] {
@@ -2593,7 +2572,7 @@ export class MangoCollection<T extends Document = Document> {
   /** How many documents the file holds, counted without keeping any of them. */
   private async countStored(): Promise<number> {
     try {
-      return await countJsonArray(this.filePath);
+      return await countStoredDocuments(this.filePath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return 0;
