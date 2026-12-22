@@ -33,6 +33,8 @@ import { partitionDocuments } from './partition.ts';
 import { addDateStep, isValidTimeUnit, type TimeUnit } from './date-utils.ts';
 import { EMPTY_FIELD_PATH, executorError, stageError, typeName } from './stage-errors.ts';
 import { evaluateExpression } from './expression.ts';
+import { checkFieldName } from './parse.ts';
+import { MongoServerError } from '../errors.ts';
 
 export interface DensifySpec {
   field: string;
@@ -66,8 +68,31 @@ function fieldValue(doc: Document, path: string): unknown {
   return current;
 }
 
-/** Check the stage's arguments, with the server's codes and messages, in the order it checks. */
-function validate(spec: DensifySpec): { bounds: 'full' | 'partition' | [Bound, Bound] } {
+/** `{field}.{key}` is not an argument the stage takes. */
+function unknownField(path: string): MongoServerError {
+  return stageError(`BSON field '$densify.${path}' is an unknown field.`, 40415, 'IDLUnknownField');
+}
+
+/**
+ * Check the stage's arguments, with the server's codes and messages, in the order it checks.
+ * The command calls it before any stage runs (MAN-95), and so does `densify`.
+ */
+export function parseDensify(spec: DensifySpec): {
+  bounds: 'full' | 'partition' | [Bound, Bound];
+} {
+  if (isPlainObject(spec)) {
+    for (const key of Object.keys(spec)) {
+      if (key !== 'field' && key !== 'range' && key !== 'partitionByFields')
+        throw unknownField(key);
+    }
+    if (isPlainObject(spec.range)) {
+      for (const key of Object.keys(spec.range)) {
+        if (key !== 'step' && key !== 'unit' && key !== 'bounds') {
+          throw unknownField(`range.${key}`);
+        }
+      }
+    }
+  }
   const missing = (field: string) =>
     stageError(
       `BSON field '$densify.${field}' is missing but a required field`,
@@ -109,6 +134,15 @@ function validate(spec: DensifySpec): { bounds: 'full' | 'partition' | [Bound, B
       14
     );
   }
+  spec.partitionByFields?.forEach((field, i) => {
+    if (typeof field !== 'string') {
+      throw stageError(
+        `BSON field '$densify.partitionByFields.${i}' is the wrong type '${typeName(field)}', expected type 'string'`,
+        14
+      );
+    }
+    checkFieldName(field);
+  });
 
   const bounds = spec.range.bounds;
   if (typeof bounds === 'string') {
@@ -174,7 +208,7 @@ export function densify(
   docs: Document[],
   namespace: string | undefined
 ): Document[] {
-  const { bounds } = validate(spec);
+  const { bounds } = parseDensify(spec);
   const unit = spec.range.unit as TimeUnit | undefined;
   const step = spec.range.step;
   const wantsDates = unit !== undefined;

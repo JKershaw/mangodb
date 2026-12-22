@@ -185,6 +185,18 @@ named when it is cut.
   (`{x: 1}`) or has two operators is now refused (40234, 40238) where it was ignored. A
   `$group` inside a `$lookup` pipeline is still only checked when a document reaches it. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Every stage's arguments and every nested pipeline are parsed at the command** (MAN-95, part of
+  MAN-47, the last piece). A bad filter in `$match` or in a `$lookup`, `$facet` or `$unionWith`
+  pipeline, a bad `$sort`, `$replaceRoot`, `$sortByCount`, `$redact`, `$bucket`, `$bucketAuto`,
+  `$densify`, `$fill`, `$setWindowFields`, `$graphLookup`, `$geoNear`, `$merge`, `$out`, `$unset`
+  or `$documents` argument is raised with the server's code, message and stage prefix on an
+  absent, empty or non-matching collection, and an empty outer input no longer hides an error in a
+  nested pipeline. Each pipeline is prepared once however many documents run it. The envelope
+  errors (40323, 40324, 40601, 40602, 73) stay first. A `$lookup` `let` name is in scope in the
+  pipelines nested in its own, as on the server. Visible differences: arguments that used to be
+  ignored are refused (an unknown `$bucketAuto` option, a `$fill` output with an unknown key, a
+  `$count` field with a null byte). See
+  [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Type conversion, object and trigonometry operators are parsed at the command** (MAN-93, part
   of MAN-47). The wrong number of arguments to `$sin`, `$cos`, `$tan`, `$asin`, `$acos`, `$atan`,
   `$atan2`, `$sinh`, `$cosh`, `$tanh`, `$asinh`, `$acosh`, `$atanh`, `$degreesToRadians`,
