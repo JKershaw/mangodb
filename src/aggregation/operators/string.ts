@@ -15,21 +15,15 @@ import { convertToString } from './type-conversion.ts';
 import { isBSONRegExpLike, isLeafValue, isObjectIdLike } from '../../bson-types.ts';
 import { expressionParseError } from '../stage-errors.ts';
 import { argumentList, exactOperands, operand, type Operand } from '../operand.ts';
+import { parseUnary, parseBinary, type UnaryParsed, type BinaryParsed } from './arithmetic.ts';
 
 export interface ConcatParsed {
   values: Operand[];
-}
-export interface UnaryParsed {
-  value: Operand;
 }
 export interface SubstrParsed {
   str: Operand;
   start: Operand;
   count: Operand;
-}
-export interface BinaryParsed {
-  left: Operand;
-  right: Operand;
 }
 export interface IndexOfParsed {
   str: Operand;
@@ -66,10 +60,6 @@ export function parseConcat(args: unknown): ConcatParsed {
   return { values: argumentList(args).map((arg) => operand(arg)) };
 }
 
-/** `{$op: x}` or `{$op: [x]}`: exactly one argument. */
-function parseUnary(op: string, args: unknown): UnaryParsed {
-  return { value: exactOperands(op, args, 1)[0] };
-}
 export const parseToUpper = (args: unknown): UnaryParsed => parseUnary('$toUpper', args);
 export const parseToLower = (args: unknown): UnaryParsed => parseUnary('$toLower', args);
 export const parseStrLenCP = (args: unknown): UnaryParsed => parseUnary('$strLenCP', args);
@@ -91,10 +81,6 @@ function parseSubstr(op: string, args: unknown): SubstrParsed {
 export const parseSubstrCP = (args: unknown): SubstrParsed => parseSubstr('$substrCP', args);
 export const parseSubstrBytes = (args: unknown): SubstrParsed => parseSubstr('$substrBytes', args);
 
-function parseBinary(op: string, args: unknown): BinaryParsed {
-  const [left, right] = exactOperands(op, args, 2);
-  return { left, right };
-}
 export const parseStrcasecmp = (args: unknown): BinaryParsed => parseBinary('$strcasecmp', args);
 export const parseSplit = (args: unknown): BinaryParsed => parseBinary('$split', args);
 
@@ -122,7 +108,7 @@ export const parseIndexOfBytes = (args: unknown): IndexOfParsed =>
  * `{$trim: {input, chars?}}` and its siblings. The server reads the keys in order and refuses
  * an unknown one as it meets it; a missing `input` comes after.
  */
-function parseTrim(op: string, args: unknown): TrimParsed {
+function parseTrimArguments(op: string, args: unknown): TrimParsed {
   const named = namedArguments(args);
   if (named === undefined) {
     throw expressionParseError(
@@ -143,9 +129,9 @@ function parseTrim(op: string, args: unknown): TrimParsed {
     chars: named.chars === undefined ? undefined : operand(named.chars),
   };
 }
-export const parseTrimOp = (args: unknown): TrimParsed => parseTrim('$trim', args);
-export const parseLTrim = (args: unknown): TrimParsed => parseTrim('$ltrim', args);
-export const parseRTrim = (args: unknown): TrimParsed => parseTrim('$rtrim', args);
+export const parseTrim = (args: unknown): TrimParsed => parseTrimArguments('$trim', args);
+export const parseLTrim = (args: unknown): TrimParsed => parseTrimArguments('$ltrim', args);
+export const parseRTrim = (args: unknown): TrimParsed => parseTrimArguments('$rtrim', args);
 
 /** `{$regexMatch: {input, regex, options?}}` and its siblings (51103, 31022-31024). */
 function parseRegexOperator(op: string, args: unknown): RegexParsed {
@@ -433,7 +419,7 @@ export function evalTrim(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const parsed = parseTrimOp(args);
+  const parsed = parseTrim(args);
   const input = evaluate(parsed.input.expr, doc, vars);
   const chars = checkTrimArgs('$trim', input, parsed.chars?.expr, doc, vars, evaluate);
   if (chars === null) {

@@ -265,7 +265,7 @@ export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | und
   $indexOfCP: string.parseIndexOfCP,
   $indexOfBytes: string.parseIndexOfBytes,
   $toString: string.parseToString,
-  $trim: string.parseTrimOp,
+  $trim: string.parseTrim,
   $ltrim: string.parseLTrim,
   $rtrim: string.parseRTrim,
   $regexMatch: string.parseRegexMatch,
