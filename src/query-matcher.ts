@@ -1256,21 +1256,41 @@ export function prepareElemMatchBody(body: unknown): void {
 }
 
 /**
- * Prepare a `$pull` condition, the way the evaluator reads it (`applyUpdateOperators`):
- * operators, with any logical operator among them making it a whole filter; any other
- * object, an `$elemMatch` body; anything else is a value to compare.
+ * How a `$pull` condition is read: the one rule `applyUpdateOperators` (per element) and
+ * `preparePullCondition` (at the command) both follow.
+ *  - `logical`: operators with a top-level `$and`/`$or`/`$nor` among them, a whole filter;
+ *  - `operators`: operators on the element itself;
+ *  - `document`: any other object, an `$elemMatch` body;
+ *  - `value`: anything else, compared for equality.
  */
-export function preparePullCondition(condition: unknown): void {
+export function pullConditionKind(
+  condition: unknown
+): 'logical' | 'operators' | 'document' | 'value' {
   if (isOperatorObject(condition)) {
-    if ('$and' in condition || '$or' in condition || '$nor' in condition) {
+    return '$and' in condition || '$or' in condition || '$nor' in condition
+      ? 'logical'
+      : 'operators';
+  }
+  if (condition !== null && typeof condition === 'object' && !Array.isArray(condition)) {
+    return 'document';
+  }
+  return 'value';
+}
+
+/** Prepare a `$pull` condition (see `pullConditionKind`). */
+export function preparePullCondition(condition: unknown): void {
+  switch (pullConditionKind(condition)) {
+    case 'logical':
       walkFilter(condition, 'query', false);
-    } else {
-      walkOperators(condition, '', 'query', false);
-    }
-  } else if (condition !== null && typeof condition === 'object' && !Array.isArray(condition)) {
-    walkElemMatchBody(condition as Record<string, unknown>, 'query');
-  } else if (isRegexOperand(condition)) {
-    toRegExp(condition);
+      break;
+    case 'operators':
+      walkOperators(condition as QueryOperators, '', 'query', false);
+      break;
+    case 'document':
+      walkElemMatchBody(condition as Record<string, unknown>, 'query');
+      break;
+    case 'value':
+      if (isRegexOperand(condition)) toRegExp(condition);
   }
 }
 
@@ -1322,9 +1342,6 @@ function walkField(path: string, value: unknown, context: FilterContext, topLeve
   }
 }
 
-/** The field operators that make a query a near query (the collection sorts by distance). */
-const NEAR_OPERATORS = ['$near', '$nearSphere'] as const;
-
 /**
  * Parse an operator document. `topLevelField` is a field of the command's own filter: only
  * there are `$near` / `$nearSphere` read (the collection takes them out and sorts by
@@ -1336,19 +1353,20 @@ function walkOperators(
   context: FilterContext,
   topLevelField: boolean
 ): void {
-  const near = topLevelField ? NEAR_OPERATORS.find((op) => op in operators) : undefined;
+  const near = topLevelField ? extractNearQuery({ [path]: operators }) : null;
   if (near) {
     // The collection's near query takes the whole field out of the filter: nothing else on
     // it is read.
     if (context === 'listCollections') throw nearNotAllowedError();
-    const argument = (operators as Record<string, unknown>)[near];
+    const op = near.spherical ? '$nearSphere' : '$near';
+    const argument = (operators as Record<string, unknown>)[op];
     if (argument === null || typeof argument !== 'object') {
       throw new MongoServerError(
-        `near must be first in: ${formatBsonDocument({ [near]: argument })}`,
+        `near must be first in: ${formatBsonDocument({ [op]: argument })}`,
         2
       );
     }
-    parseNearSpec(extractNearQuery({ [path]: operators })!.nearSpec);
+    parseNearSpec(near.nearSpec);
     return;
   }
   for (const [rawOp, value] of Object.entries(operators)) {

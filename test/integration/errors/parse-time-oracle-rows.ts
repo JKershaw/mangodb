@@ -147,7 +147,8 @@ add({
   expected: BAD_VALUE(NOT_ARRAY),
 });
 add({
-  // Green today: MangoDB already walks a listCollections filter eagerly.
+  // Green before MAN-87 too: a listCollections filter is run against the collections that
+  // exist, and the error only needed one to be listed.
   id: 'filter/in-not-array/listCollections',
   entry: 'listCollections',
   operand: { name: { $in: 1 } },

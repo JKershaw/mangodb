@@ -18,6 +18,7 @@ import {
   matchesFilter,
   prepareFilter,
   preparePullCondition,
+  pullConditionKind,
 } from './query-matcher.ts';
 import { compare, isBSONRegExpLike } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
@@ -785,28 +786,23 @@ export function applyUpdateOperators<T extends Document>(
         throw new MongoServerError('Cannot apply $pull to a non-array value', 2);
       }
 
+      const kind = pullConditionKind(condition);
       const filteredArray = currentValue.filter((elem) => {
-        if (isOperatorObject(condition)) {
-          const condObj = condition as Record<string, unknown>;
-          // Check if condition contains top-level logical operators
-          if ('$and' in condObj || '$or' in condObj || '$nor' in condObj) {
+        switch (kind) {
+          case 'logical':
             // Use matchesFilter to handle top-level logical operators
             // Treat the element as a document for matching
             if (elem !== null && typeof elem === 'object' && !Array.isArray(elem)) {
-              return !matchesFilter(elem as Document, condObj as Filter<Document>);
+              return !matchesFilter(elem as Document, condition as Filter<Document>);
             }
             // For primitives with logical operators, they can't match
             return true;
-          }
-          return !matchesOperators(elem, condition as QueryOperators);
-        } else if (
-          condition !== null &&
-          typeof condition === 'object' &&
-          !Array.isArray(condition)
-        ) {
-          return !matchesPullCondition(elem, condition as Record<string, unknown>);
-        } else {
-          return !valuesEqual(elem, condition);
+          case 'operators':
+            return !matchesOperators(elem, condition as QueryOperators);
+          case 'document':
+            return !matchesPullCondition(elem, condition as Record<string, unknown>);
+          case 'value':
+            return !valuesEqual(elem, condition);
         }
       });
 
