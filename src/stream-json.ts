@@ -32,7 +32,7 @@
 import { createReadStream } from 'node:fs';
 
 /** Characters JSON treats as insignificant whitespace between tokens. */
-function isWhitespace(ch: string): boolean {
+export function isWhitespace(ch: string): boolean {
   return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
 }
 
@@ -62,7 +62,7 @@ export async function* streamJsonArrayEntries(
 
 /**
  * The scanner behind `streamJsonArrayEntries`, over any source of text chunks
- * (`label` names the source in errors). `src/collection-file.ts` feeds it the
+ * (`filePath` names the source in errors). `src/collection-file.ts` feeds it the
  * chunks of a descriptor it already opened, so the format check and the read
  * are of one inode.
  */

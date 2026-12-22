@@ -146,16 +146,16 @@ interface UpdateRun<T> {
   first: { before: T; after: T } | null;
 }
 
-/**
- * Prefix an error raised while applying a write to a matched document the
- * way the server's plan executor does. `op` is the command: `update` for
- * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
- */
 /** One compact Extended JSON line per document, produced lazily (see `writeDocuments`). */
 function* serializedLines(documents: readonly Document[]): Generator<string> {
   for (const doc of documents) yield JSON.stringify(serializeDocument(doc));
 }
 
+/**
+ * Prefix an error raised while applying a write to a matched document the
+ * way the server's plan executor does. `op` is the command: `update` for
+ * updateOne/updateMany/replaceOne, `findAndModify` for findOneAnd*.
+ */
 function planExecutorError(error: unknown, op: UpdateCommand): unknown {
   // An error already in the server's final form (a pipeline update's parse-time error) has no executor prefix.
   if (error instanceof MongoServerError && !isFinal(error)) {

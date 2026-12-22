@@ -5,7 +5,7 @@
  * told apart by content (the first non-whitespace byte), never by name:
  *
  * - **Legacy**: a JSON array (`[`), what every earlier version wrote. Still read
- *   (`streamJsonArrayEntries`), including a `mongoimport --jsonArray` file copied
+ *   (`scanJsonArray`), including a `mongoimport --jsonArray` file copied
  *   into place. A read never converts it, so a legacy file stays valid, and
  *   readable by an older MangoDB, until the first write.
  * - **NDJSON** (`{`): plain text, one JSON value per line, so `grep`, `jq -c .`
@@ -47,7 +47,7 @@ import { createReadStream } from 'node:fs';
 import { open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { scanJsonArray } from './stream-json.ts';
+import { isWhitespace, scanJsonArray } from './stream-json.ts';
 import { MongoRuntimeError } from './errors.ts';
 
 /** The value of `mangodb` in the header line. */
@@ -113,7 +113,7 @@ class NdjsonReader<T> {
     throw corrupt(this.path, this.line, 'not a document or a frame line');
   }
 
-  /** The file ended after its last complete line; `tail` is any unterminated text. */
+  /** The file ended after its last complete line (any unterminated text was dropped by `lines`). */
   finish(): void {
     // A frame without its commit line, or an unterminated line after the last
     // commit, is a torn append: not committed, so not data.
@@ -238,15 +238,10 @@ async function* lines(source: AsyncIterable<string>): AsyncGenerator<string> {
   // `carry` is an unterminated last line: a torn tail, never data.
 }
 
-/** True for the whitespace JSON allows between tokens. */
-function isJsonWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
-}
-
 /** Index of the first character of `text` that is not JSON whitespace, or -1. */
 function firstNonWhitespace(text: string): number {
   for (let i = 0; i < text.length; i++) {
-    if (!isJsonWhitespace(text.charAt(i))) return i;
+    if (!isWhitespace(text.charAt(i))) return i;
   }
   return -1;
 }

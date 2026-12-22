@@ -4,7 +4,7 @@
  */
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
   commitLine,
   countStoredDocuments,
   lineBytes,
+  setWriteFaultHook,
   streamStoredEntries,
   writeCollectionFile,
 } from '../../src/collection-file.ts';
@@ -158,5 +159,58 @@ describe('collection file grammar', () => {
     const early = streamStoredEntries(path, JSON.parse);
     await early.next();
     await early.return(undefined);
+  });
+
+  it('a rewrite fsyncs the file before the rename and the directory after it', async () => {
+    const probe = await open(path, 'w');
+    const handlePrototype = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+    await probe.close();
+    const realSync = handlePrototype.sync;
+    const events: string[] = [];
+    handlePrototype.sync = function (this: unknown) {
+      events.push('sync');
+      return realSync.call(this);
+    };
+    setWriteFaultHook((step) => {
+      events.push(step);
+    });
+    try {
+      await writeCollectionFile(path, ['{"_id":1}']);
+    } finally {
+      setWriteFaultHook(undefined);
+      handlePrototype.sync = realSync;
+    }
+    assert.deepStrictEqual(events, [
+      'create',
+      'write',
+      'fsync',
+      'sync', // the temp file, flushed before it is closed and renamed over the collection
+      'close',
+      'rename',
+      'fsync-dir',
+      'sync', // the directory, flushed after the rename so the new name survives power loss
+    ]);
+  });
+
+  it('a stream reads through the descriptor it opened, not by opening the path again', async () => {
+    await writeCollectionFile(path, ['{"_id":1}', '{"_id":2}']);
+    const probe = await open(path, 'r');
+    const handlePrototype = Object.getPrototypeOf(probe) as {
+      read: (...args: unknown[]) => Promise<unknown>;
+    };
+    await probe.close();
+    const realRead = handlePrototype.read;
+    let reads = 0;
+    handlePrototype.read = function (this: unknown, ...args: unknown[]) {
+      reads++;
+      return realRead.apply(this, args);
+    };
+    try {
+      assert.deepStrictEqual(await read(path), [{ _id: 1 }, { _id: 2 }]);
+    } finally {
+      handlePrototype.read = realRead;
+    }
+    // A read stream given a path reads through its own descriptor and never calls this.
+    assert.ok(reads > 0, 'the file was read through the FileHandle the snapshot opened');
   });
 });
