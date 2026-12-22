@@ -26,7 +26,7 @@
  *    `bound(vars, operand, values)`, one value per name in `operand.binds`. So the evaluator
  *    cannot bind a name the walk does not know, and the walk cannot miss an operand the
  *    evaluator reads.
- * 4. `parsers` below lists the operators that follow 1-3. the walk
+ * 4. `parsers` below lists the operators that follow 1-3. The walk
  *    (`../parse.ts`) calls them without a document, descends into every operand (the untaken
  *    branch of a `$cond` too) with the names in scope, treats `$literal` and BSON values as
  *    data, and adds only what no operator owns: unknown operators (168), field path and
@@ -37,8 +37,8 @@
  * To migrate an operator: add its oracle rows first (red, `owner` set), write `parseX`,
  * make the handler use it, add it to `parsers`, delete its allow-list entry and the rows'
  * `owner`. Exemplars: `$cond`, `$ifNull`, `$switch`, `$let` (conditional.ts), `$map`,
- * `$filter` and `$reduce` (array.ts); `test/unit/expression-parse.test.ts` pins that the
- * handler and the walk agree for them.
+ * `$filter` and `$reduce` (array.ts); `test/unit/aggregation/expression-parse.test.ts` pins
+ * that the handler and the walk agree for them.
  *
  * Known limit: when one expression has two errors the walk raises its own first (an
  * operator's argument errors before any error inside its operands), where the server
