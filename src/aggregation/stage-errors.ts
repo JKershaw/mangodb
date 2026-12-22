@@ -110,29 +110,11 @@ const PARSE_CODES = new Set([
   15983, // an expression specification must contain exactly one field
   16410, // FieldPath field names may not start with '$'
   16411, // FieldPath field names may not contain '.'
-  3041701,
-  3041702, // $getField
-  4161100,
-  4161101,
-  4161102,
-  4161103,
-  4161106,
-  4161107,
-  4161108,
-  4161109, // $setField
 ]);
-
-/** FailedToParse (9) is raised in both phases; these are the parse-time texts. */
-const PARSE_TIME_FAILED_TO_PARSE = [
-  /^Missing '[^']+' parameter to \$/,
-  / found an unknown argument: /,
-  / expects an object of named arguments but found: /,
-];
 
 function isParseTime(err: MongoServerError): boolean {
   if ((err as unknown as Record<symbol, unknown>)[PARSE_PHASE] === true) return true;
-  if (PARSE_CODES.has(err.code)) return true;
-  return err.code === 9 && PARSE_TIME_FAILED_TO_PARSE.some((re) => re.test(err.message));
+  return PARSE_CODES.has(err.code);
 }
 
 /** Stages whose expression parse errors the server prefixes with "Invalid <stage>". */

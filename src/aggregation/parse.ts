@@ -146,9 +146,12 @@ function walkOperator(op: string, args: unknown, scope: Scope): void {
     walk(args, scope, false);
     return;
   }
-  for (const child of operandsOf(parse(args))) {
+  const operands = operandsOf(parse(args));
+  for (const child of operands) {
     walk(child.expr, child.binds.length === 0 ? scope : new Set([...scope, ...child.binds]), true);
   }
+  // A rule on an operand that the server applies after the whole operator is parsed.
+  for (const child of operands) child.check?.(child.expr);
 }
 
 /** Parse an expression in an operand position (`$expr`). */

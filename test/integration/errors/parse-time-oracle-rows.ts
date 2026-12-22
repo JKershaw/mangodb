@@ -38,7 +38,7 @@ export const OWNERS = {
   'MAN-90': 'piece 5: family 4b, string and regex operators',
   'MAN-91': 'piece 6: family 4c, array and set operators',
   'MAN-92': 'piece 7: family 4d, date operators',
-  'piece-8': 'piece 8: family 4e, type conversion, object and trigonometry',
+  'MAN-93': 'piece 8: family 4e, type conversion, object and trigonometry',
   'piece-9': 'piece 9: family 4f, accumulators: $group, windows, $project',
   'piece-10': 'piece 10: stage preparation, nested pipelines, scope',
   'piece-11': 'piece 11: update pipelines',
@@ -2665,5 +2665,384 @@ for (const [label, expr, code, message] of [
     message
   );
 }
+
+// ---- Family 4e: type conversion, object and trigonometry operators (MAN-93) ----------------
+//
+// Probed on a server (mongo:8.3.18; mongod 8.2.4 agrees except that `$convert` has no `base`
+// there), on an empty collection, in a `$project` field position and in `$expr`. What the
+// server checks at parse is the argument count (16020 for the trigonometry operators, `$type`
+// and `$isNumber`; 50723 for `$toInt` and the other `$toX`), the shape of `$convert` (an
+// object, its names in key order, then a missing `input`, then a missing `to`), of `$getField`
+// (an unknown name in key order, then a missing `field`, then a missing `input`) and of
+// `$setField` (an object, an unknown name, then a missing `field`, `value`, `input`, in that
+// order), what `$setField`'s `field` is (a constant string, checked after every operand is
+// parsed), and the children of every operator. What it leaves to the document, so it stays in
+// the handlers: the type and range of a value, `$getField`'s `field` type, `$convert`'s `to`.
+// A CONSTANT argument that is wrong (`{$toInt: 'abc'}`, `{$asin: 5}`, `{$mergeObjects: 1}`) is
+// refused when the pipeline is optimized, under "Failed to optimize pipeline", which is
+// MAN-48, so every row here uses a field path. `$mergeObjects` has no argument check of its
+// own: its rows prove its children are parsed.
+
+const UNARY_TRIGONOMETRY = [
+  '$sin',
+  '$cos',
+  '$tan',
+  '$asin',
+  '$acos',
+  '$atan',
+  '$sinh',
+  '$cosh',
+  '$tanh',
+  '$asinh',
+  '$acosh',
+  '$atanh',
+  '$degreesToRadians',
+  '$radiansToDegrees',
+];
+arityRows([...UNARY_TRIGONOMETRY, '$isNumber', '$type'], 1, [
+  ['no-arguments', []],
+  ['two-arguments', ['$a', '$b']],
+]);
+arityRows(['$atan2'], 2, [
+  ['no-arguments', []],
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['three-arguments', ['$a', '$b', '$c']],
+]);
+for (const op of UNARY_TRIGONOMETRY) {
+  childRows(op, (child) => child);
+}
+childRows('$sin', (child) => [child], 'list');
+childRows('$atan2', (child) => [child, '$b'], 'first');
+childRows('$atan2', (child) => ['$a', child], 'second');
+for (const op of ['$isNumber', '$type']) {
+  childRows(op, (child) => child);
+  childRows(op, (child) => [child], 'list');
+}
+
+const CONVERSIONS = [
+  '$toInt',
+  '$toDouble',
+  '$toBool',
+  '$toDate',
+  '$toDecimal',
+  '$toLong',
+  '$toObjectId',
+];
+for (const op of CONVERSIONS) {
+  for (const [label, arg] of [
+    ['no-arguments', []],
+    ['two-arguments', ['$a', '$b']],
+  ] as const) {
+    const message = `${op} requires a single argument, got ${argCount(arg)}`;
+    stageRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      50723,
+      loc(50723),
+      message
+    );
+    exprRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      50723,
+      loc(50723),
+      message
+    );
+  }
+  childRows(op, (child) => child);
+  childRows(op, (child) => [child], 'list');
+}
+
+const CONVERT = '$convert';
+for (const [label, arg, message] of [
+  ['bare-argument', '$a', 'string'],
+  ['array-argument', ['$a'], 'array'],
+  ['empty-array-argument', [], 'array'],
+  ['number-argument', 1, 'int'],
+  ['null-argument', null, 'null'],
+] as const) {
+  const text = `$convert expects an object of named arguments but found: ${message}`;
+  const id = `convert-${label}`;
+  stageRow(id, { [CONVERT]: arg }, ['operator:$convert'], 9, 'FailedToParse', text);
+  exprRow(id, { [CONVERT]: arg }, ['operator:$convert'], 9, 'FailedToParse', text);
+}
+for (const [label, arg, message] of [
+  ['empty-object', {}, "Missing 'input' parameter to $convert"],
+  ['only-input', { input: '$a' }, "Missing 'to' parameter to $convert"],
+  ['only-to', { to: 'int' }, "Missing 'input' parameter to $convert"],
+  ['only-to-field', { to: '$a' }, "Missing 'input' parameter to $convert"],
+  [
+    'on-error-without-input',
+    { to: 'int', onError: '$a', onNull: '$b' },
+    "Missing 'input' parameter to $convert",
+  ],
+  ['unknown-argument', { input: '$a', to: 'int', x: 1 }, '$convert found an unknown argument: x'],
+  ['unknown-argument-only', { x: 1 }, '$convert found an unknown argument: x'],
+  ['unknown-argument-first', { x: 1, input: '$a' }, '$convert found an unknown argument: x'],
+  ['unknown-argument-last', { input: '$a', x: 1 }, '$convert found an unknown argument: x'],
+  ['unknown-argument-in-key-order', { y: 1, x: 1 }, '$convert found an unknown argument: y'],
+  ['dollar-key', { $literal: 1 }, '$convert found an unknown argument: $literal'],
+] as const) {
+  const id = `convert-${label}`;
+  stageRow(id, { [CONVERT]: arg }, ['operator:$convert'], 9, 'FailedToParse', message);
+  exprRow(id, { [CONVERT]: arg }, ['operator:$convert'], 9, 'FailedToParse', message);
+}
+for (const part of ['input', 'to', 'onError', 'onNull', 'format', 'byteOrder', 'base'] as const) {
+  childRows(CONVERT, (child) => ({ input: '$a', to: '$b', ...{ [part]: child } }), part);
+}
+
+namedRows(['$getField'], () => [
+  ['empty-object', {}, 3041702, "$getField requires 'field' to be specified"],
+  ['only-input', { input: '$a' }, 3041702, "$getField requires 'field' to be specified"],
+  ['only-field', { field: 'a' }, 3041703, "$getField requires 'input' to be specified"],
+  ['only-field-path', { field: '$a' }, 3041703, "$getField requires 'input' to be specified"],
+  ['only-null-field', { field: null }, 3041703, "$getField requires 'input' to be specified"],
+  [
+    'unknown-argument',
+    { field: 'a', input: '$a', x: 1 },
+    3041701,
+    '$getField found an unknown argument: x',
+  ],
+  ['unknown-argument-only', { x: 1 }, 3041701, '$getField found an unknown argument: x'],
+  [
+    'unknown-argument-first',
+    { x: 1, field: 'a' },
+    3041701,
+    '$getField found an unknown argument: x',
+  ],
+  [
+    'unknown-argument-in-key-order',
+    { y: 1, x: 1 },
+    3041701,
+    '$getField found an unknown argument: y',
+  ],
+  [
+    'dollar-key-after-field',
+    { field: 'a', input: '$a', $literal: 1 },
+    3041701,
+    '$getField found an unknown argument: $literal',
+  ],
+  [
+    'dollar-key-first-is-an-expression',
+    { $literal: 'a', field: 'b' },
+    15983,
+    'An object representing an expression must have exactly one field: { $literal: "a", field: "b" }',
+  ],
+]);
+childRows('$getField', (child) => child, 'short');
+childRows('$getField', (child) => ({ field: child, input: '$a' }), 'field');
+childRows('$getField', (child) => ({ field: 'a', input: child }), 'input');
+
+namedRows(['$setField'], () => [
+  ['bare-argument', '$a', 4161100, '$setField only supports an object as its argument'],
+  ['array-argument', ['$a'], 4161100, '$setField only supports an object as its argument'],
+  ['empty-array-argument', [], 4161100, '$setField only supports an object as its argument'],
+  ['number-argument', 1, 4161100, '$setField only supports an object as its argument'],
+  ['empty-object', {}, 4161102, "$setField requires 'field' to be specified"],
+  [
+    'input-and-value',
+    { input: '$a', value: 1 },
+    4161102,
+    "$setField requires 'field' to be specified",
+  ],
+  ['only-field', { field: 'a' }, 4161103, "$setField requires 'value' to be specified"],
+  [
+    'field-and-input',
+    { field: 'a', input: '$a' },
+    4161103,
+    "$setField requires 'value' to be specified",
+  ],
+  [
+    'field-and-value',
+    { field: 'a', value: 1 },
+    4161109,
+    "$setField requires 'input' to be specified",
+  ],
+  [
+    'unknown-argument',
+    { field: 'a', input: '$a', value: 1, x: 1 },
+    4161101,
+    '$setField found an unknown argument: x',
+  ],
+  ['unknown-argument-only', { x: 1 }, 4161101, '$setField found an unknown argument: x'],
+  [
+    'unknown-argument-first',
+    { x: 1, field: 'a' },
+    4161101,
+    '$setField found an unknown argument: x',
+  ],
+  [
+    'unknown-argument-in-key-order',
+    { y: 1, x: 1 },
+    4161101,
+    '$setField found an unknown argument: y',
+  ],
+  ['dollar-key', { $literal: 1 }, 4161101, '$setField found an unknown argument: $literal'],
+  [
+    'field-path',
+    { field: '$a', input: '$b', value: 1 },
+    4161108,
+    "'$CURRENT.a' is a field path reference which is not allowed in this context. Did you mean {$literal: '$CURRENT.a'}?",
+  ],
+  [
+    'dotted-field-path',
+    { field: '$a.b', input: '$b', value: 1 },
+    4161108,
+    "'$CURRENT.a.b' is a field path reference which is not allowed in this context. Did you mean {$literal: '$CURRENT.a.b'}?",
+  ],
+  [
+    'root-variable',
+    { field: '$$ROOT', input: '$b', value: 1 },
+    4161108,
+    "'$ROOT' is a field path reference which is not allowed in this context. Did you mean {$literal: '$ROOT'}?",
+  ],
+  [
+    'current-path',
+    { field: '$$CURRENT.a', input: '$b', value: 1 },
+    4161108,
+    "'$CURRENT.a' is a field path reference which is not allowed in this context. Did you mean {$literal: '$CURRENT.a'}?",
+  ],
+  [
+    'remove-variable',
+    { field: '$$REMOVE', input: '$b', value: 1 },
+    4161108,
+    "'$REMOVE' is a field path reference which is not allowed in this context. Did you mean {$literal: '$REMOVE'}?",
+  ],
+  [
+    'non-constant-operator',
+    { field: { $concat: ['a', 'b'] }, input: '$b', value: 1 },
+    4161106,
+    "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
+  ],
+  [
+    'non-constant-arithmetic',
+    { field: { $add: [1, 2] }, input: '$b', value: 1 },
+    4161106,
+    "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
+  ],
+  [
+    'non-constant-object',
+    { field: { a: 1 }, input: '$b', value: 1 },
+    4161106,
+    "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
+  ],
+  [
+    'non-constant-array',
+    { field: ['a'], input: '$b', value: 1 },
+    4161106,
+    "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
+  ],
+  [
+    'number-field',
+    { field: 1, input: '$b', value: 1 },
+    4161107,
+    "$setField requires 'field' to evaluate to type String, but got int",
+  ],
+  [
+    'null-field',
+    { field: null, input: '$b', value: 1 },
+    4161107,
+    "$setField requires 'field' to evaluate to type String, but got null",
+  ],
+  [
+    'boolean-field',
+    { field: true, input: '$b', value: 1 },
+    4161107,
+    "$setField requires 'field' to evaluate to type String, but got bool",
+  ],
+  [
+    'literal-number-field',
+    { field: { $literal: 1 }, input: '$b', value: 1 },
+    4161107,
+    "$setField requires 'field' to evaluate to type String, but got int",
+  ],
+]);
+// The field check comes after every operand is parsed, so an error in `value` is raised first.
+for (const place of [stageRow, exprRow] as const) {
+  place(
+    'setField-value-error-before-the-field-check',
+    { $setField: { field: { $concat: ['a', 'b'] }, input: '$b', value: { $nope: 1 } } },
+    ['operator:$setField'],
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'"
+  );
+}
+childRows('$setField', (child) => ({ field: 'a', input: child, value: 1 }), 'input');
+childRows('$setField', (child) => ({ field: 'a', input: '$b', value: child }), 'value');
+childRows('$setField', (child) => ({ field: child, input: '$b', value: 1 }), 'field');
+childRows('$setField', (child) => ({ value: child, input: '$b', field: 'a' }), 'value-first');
+
+for (const [label, wrap] of [
+  ['bare', (child: unknown) => child],
+  ['list', (child: unknown) => ['$a', child]],
+  ['object', (child: unknown) => ({ a: child })],
+] as const) {
+  childRows('$mergeObjects', wrap, label);
+}
+for (const [label, key, code, message] of [
+  [
+    'dotted-key',
+    'a.b',
+    16412,
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not contain '.', given 'a.b'.",
+  ],
+] as const) {
+  stageRow(
+    `mergeObjects-${label}`,
+    { $mergeObjects: { [key]: 1 } },
+    ['operator:$mergeObjects'],
+    code,
+    loc(code),
+    message
+  );
+  exprRow(
+    `mergeObjects-${label}`,
+    { $mergeObjects: { [key]: 1 } },
+    ['operator:$mergeObjects'],
+    code,
+    loc(code),
+    message
+  );
+}
+
+// The untaken branch of a $cond is parsed, for an operator of this family.
+for (const [label, expr, code, message] of [
+  ['sin', { $sin: [] }, 16020, 'Expression $sin takes exactly 1 arguments. 0 were passed in.'],
+  ['toInt', { $toInt: [] }, 50723, '$toInt requires a single argument, got 0'],
+  ['type', { $type: [] }, 16020, 'Expression $type takes exactly 1 arguments. 0 were passed in.'],
+  [
+    'getField',
+    { $getField: { field: 'a' } },
+    3041703,
+    "$getField requires 'input' to be specified",
+  ],
+  [
+    'setField',
+    { $setField: { field: 'a' } },
+    4161103,
+    "$setField requires 'value' to be specified",
+  ],
+] as const) {
+  stageRow(
+    `${label}-in-untaken-cond-branch`,
+    { $cond: [true, 1, expr] },
+    ['operator:$cond', `operator:$${label}`],
+    code,
+    loc(code),
+    message
+  );
+}
+stageRow(
+  'convert-in-untaken-cond-branch',
+  { $cond: [true, 1, { $convert: { input: '$a' } }] },
+  ['operator:$cond', 'operator:$convert'],
+  9,
+  'FailedToParse',
+  "Missing 'to' parameter to $convert"
+);
 
 export const ORACLE_ROWS: readonly OracleRow[] = rows;

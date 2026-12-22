@@ -11,7 +11,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { assertSafeRegex } from '../../regex-guard.ts';
-import { convertToString } from './type-conversion.ts';
+import { convertToString, parseConversion } from './type-conversion.ts';
 import { isBSONRegExpLike, isObjectIdLike } from '../../bson-types.ts';
 import { expressionParseError } from '../stage-errors.ts';
 import {
@@ -66,13 +66,7 @@ export const parseStrLenCP = (args: unknown): UnaryParsed => parseUnary('$strLen
 export const parseStrLenBytes = (args: unknown): UnaryParsed => parseUnary('$strLenBytes', args);
 
 /** `{$toString: x}` or `{$toString: [x]}`; its own count error (50723). */
-export function parseToString(args: unknown): UnaryParsed {
-  const list = argumentList(args);
-  if (list.length !== 1) {
-    throw expressionParseError(`$toString requires a single argument, got ${list.length}`, 50723);
-  }
-  return { value: operand(list[0]) };
-}
+export const parseToString = (args: unknown): UnaryParsed => parseConversion('$toString', args);
 
 function parseSubstr(op: string, args: unknown): SubstrParsed {
   const [str, start, count] = exactOperands(op, args, 3);

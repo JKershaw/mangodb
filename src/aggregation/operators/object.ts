@@ -1,25 +1,62 @@
 /**
- * Object operators - $getField, $setField, $mergeObjects
+ * Object operators - $getField, $setField, $mergeObjects. Each has a parse function (the
+ * contract is at the top of `operators/index.ts`) that holds the argument checks the server
+ * makes when it parses the command; the handler parses, then evaluates. What stays in the
+ * handler needs a value: the type of `$getField`'s `field` and of an input document.
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { assignOwn, setOwn } from '../../document-utils.ts';
 import { MongoServerError } from '../../errors.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { constantOperand, namedArguments, operand, type Operand } from '../operand.ts';
 import { formatValueForError, isPlainDocument } from './array.ts';
+import { parseVariadic } from './arithmetic.ts';
 
 /** An object whose single key is an operator, e.g. `{ $concat: [...] }`. */
 function isOperatorExpression(value: unknown): boolean {
-  if (!isPlainDocument(value)) return false;
-  const keys = Object.keys(value);
+  const keys = Object.keys(namedArguments(value) ?? {});
   return keys.length > 0 && keys[0].startsWith('$');
+}
+
+export interface GetFieldParsed {
+  field: Operand;
+  input: Operand;
+}
+
+/**
+ * `{$getField: <field>}` (the short form: the argument is the field, read from `$$CURRENT`)
+ * or `{$getField: {field, input}}`. An object whose FIRST key starts with `$` is the short
+ * form's expression. In the long form the server refuses an unknown name where it stands, then
+ * a missing `field`, then a missing `input`: the input is not optional there (3041703).
+ */
+export function parseGetField(args: unknown): GetFieldParsed {
+  const spec = namedArguments(args);
+  if (spec === undefined || isOperatorExpression(args)) {
+    return { field: operand(args), input: operand('$$CURRENT') };
+  }
+  const parsed: Record<string, Operand> = {};
+  for (const [key, value] of Object.entries(spec)) {
+    if (key !== 'field' && key !== 'input') {
+      throw expressionParseError(`$getField found an unknown argument: ${key}`, 3041701);
+    }
+    if (value !== undefined) parsed[key] = operand(value);
+  }
+  if (parsed.field === undefined) {
+    throw expressionParseError("$getField requires 'field' to be specified", 3041702);
+  }
+  if (parsed.input === undefined) {
+    throw expressionParseError("$getField requires 'input' to be specified", 3041703);
+  }
+  return parsed as unknown as GetFieldParsed;
 }
 
 /**
  * $getField - Returns the value of a specified field from a document.
  *
  * Syntax:
- *   { $getField: { field: <fieldName>, input: <document> } }
+ *   { $getField: { field: <fieldName>, input: <document> } } // both are required
  *   { $getField: <fieldName> } // uses $$CURRENT as input
  */
 export function evalGetField(
@@ -28,34 +65,14 @@ export function evalGetField(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  let fieldExpr: unknown;
-  let inputExpr: unknown = '$$CURRENT';
-
-  if (isPlainDocument(args) && !isOperatorExpression(args)) {
-    // Long form: { field, input }
-    for (const key of Object.keys(args)) {
-      if (key !== 'field' && key !== 'input') {
-        throw new MongoServerError(`$getField found an unknown argument: ${key}`, 3041701);
-      }
-    }
-    if (args.field === undefined) {
-      throw new MongoServerError("$getField requires 'field' to be specified", 3041702);
-    }
-    fieldExpr = args.field;
-    if (args.input !== undefined) {
-      inputExpr = args.input;
-    }
-  } else {
-    // Short form: the argument is the field (a literal name or an expression)
-    fieldExpr = args;
-  }
+  const { field, input } = parseGetField(args);
 
   // A plain string is the literal field name; anything else is evaluated
   // ("$someField", { $concat: [...] }, ...)
   const fieldName =
-    typeof fieldExpr === 'string' && !fieldExpr.startsWith('$')
-      ? fieldExpr
-      : evaluate(fieldExpr, doc, vars);
+    typeof field.expr === 'string' && !field.expr.startsWith('$')
+      ? field.expr
+      : evaluate(field.expr, doc, vars);
   if (typeof fieldName !== 'string') {
     throw new MongoServerError(
       `$getField requires 'field' to evaluate to type String, but got ${getBSONTypeName(fieldName)}`,
@@ -64,7 +81,7 @@ export function evalGetField(
   }
 
   // Evaluate input document
-  const inputDoc = evaluate(inputExpr, doc, vars);
+  const inputDoc = evaluate(input.expr, doc, vars);
   if (inputDoc === null || inputDoc === undefined) {
     return null;
   }
@@ -86,6 +103,83 @@ function fieldPathDisplay(path: string): string {
 }
 
 /**
+ * The name `$setField`'s `field` stands for: a constant string, a plain one or `{$literal: s}`.
+ * The server checks this once every operand is parsed, so an error inside another operand comes
+ * first (the walk runs this as the operand's `check`, so a field path to a variable a binder defines
+ * is refused at the command too; the handler runs it again before it uses the value). A field
+ * path is 4161108,
+ * any other expression (an object, an array, an operator but `$literal`) 4161106, and a
+ * constant that is not a string 4161107.
+ */
+export function setFieldName(field: unknown): string {
+  let name = field;
+  if (typeof name === 'string' && name.startsWith('$')) {
+    const shown = fieldPathDisplay(name);
+    throw expressionParseError(
+      `'${shown}' is a field path reference which is not allowed in this context. Did you mean {$literal: '${shown}'}?`,
+      4161108
+    );
+  }
+  if (Array.isArray(name) || namedArguments(name) !== undefined) {
+    const literal = isOperatorExpression(name) && Object.keys(name as object)[0] === '$literal';
+    if (!literal) {
+      throw expressionParseError(
+        "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
+        4161106
+      );
+    }
+    name = (name as Record<string, unknown>).$literal;
+  }
+  if (typeof name !== 'string') {
+    throw expressionParseError(
+      `$setField requires 'field' to evaluate to type String, but got ${getBSONTypeName(name)}`,
+      4161107
+    );
+  }
+  return name;
+}
+
+export interface SetFieldParsed {
+  field: Operand;
+  input: Operand;
+  value: Operand;
+}
+
+/**
+ * `{$setField: {field, input, value}}`, all three required. The server refuses a bad argument,
+ * an unknown name where it stands, then a missing `field`, a missing `value` and a missing
+ * `input`, in that order. `field` is also a constant (`setFieldName`), checked last.
+ */
+export function parseSetField(args: unknown): SetFieldParsed {
+  const spec = namedArguments(args);
+  if (spec === undefined) {
+    throw expressionParseError('$setField only supports an object as its argument', 4161100);
+  }
+  const parsed: Record<string, Operand> = {};
+  for (const [key, value] of Object.entries(spec)) {
+    if (key !== 'field' && key !== 'input' && key !== 'value') {
+      throw expressionParseError(`$setField found an unknown argument: ${key}`, 4161101);
+    }
+    // A `value` that is present but undefined is a value (it removes the field, as $$REMOVE).
+    if (key === 'field') {
+      if (value !== undefined) parsed.field = constantOperand(value, setFieldName);
+    } else if (value !== undefined || key === 'value') {
+      parsed[key] = operand(value);
+    }
+  }
+  if (parsed.field === undefined) {
+    throw expressionParseError("$setField requires 'field' to be specified", 4161102);
+  }
+  if (parsed.value === undefined) {
+    throw expressionParseError("$setField requires 'value' to be specified", 4161103);
+  }
+  if (parsed.input === undefined) {
+    throw expressionParseError("$setField requires 'input' to be specified", 4161109);
+  }
+  return parsed as unknown as SetFieldParsed;
+}
+
+/**
  * $setField - Adds, updates, or removes a specified field in a document.
  *
  * Syntax:
@@ -99,55 +193,11 @@ export function evalSetField(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  if (!isPlainDocument(args)) {
-    throw new MongoServerError('$setField only supports an object as its argument', 4161100);
-  }
-
-  const spec = args as { field?: unknown; input?: unknown; value?: unknown };
-  for (const key of Object.keys(spec)) {
-    if (key !== 'field' && key !== 'input' && key !== 'value') {
-      throw new MongoServerError(`$setField found an unknown argument: ${key}`, 4161101);
-    }
-  }
-
-  if (spec.field === undefined) {
-    throw new MongoServerError("$setField requires 'field' to be specified", 4161102);
-  }
-  if (spec.input === undefined) {
-    throw new MongoServerError("$setField requires 'input' to be specified", 4161109);
-  }
-  if (!('value' in spec)) {
-    throw new MongoServerError("$setField requires 'value' to be specified", 4161103);
-  }
-
-  // 'field' must be a constant string: a literal or { $literal: ... }
-  let fieldName: unknown = spec.field;
-  if (typeof fieldName === 'string' && fieldName.startsWith('$')) {
-    const shown = fieldPathDisplay(fieldName);
-    throw new MongoServerError(
-      `'${shown}' is a field path reference which is not allowed in this context. Did you mean {$literal: '${shown}'}?`,
-      4161108
-    );
-  }
-  if (isOperatorExpression(fieldName)) {
-    const opExpr = fieldName as Record<string, unknown>;
-    if (Object.keys(opExpr)[0] !== '$literal') {
-      throw new MongoServerError(
-        "$setField requires 'field' to evaluate to a constant, but got a non-constant argument",
-        4161106
-      );
-    }
-    fieldName = opExpr.$literal;
-  }
-  if (typeof fieldName !== 'string') {
-    throw new MongoServerError(
-      `$setField requires 'field' to evaluate to type String, but got ${getBSONTypeName(fieldName)}`,
-      4161107
-    );
-  }
+  const spec = parseSetField(args);
+  const fieldName = setFieldName(spec.field.expr);
 
   // Evaluate input document
-  const inputDoc = evaluate(spec.input, doc, vars);
+  const inputDoc = evaluate(spec.input.expr, doc, vars);
   if (inputDoc === null || inputDoc === undefined) {
     return null;
   }
@@ -156,13 +206,16 @@ export function evalSetField(
   }
 
   // Evaluate value
-  const value = evaluate(spec.value, doc, vars);
+  const value = evaluate(spec.value.expr, doc, vars);
 
   // Create a shallow copy of the input document
   const result = { ...inputDoc };
 
   // Check for $$REMOVE
-  if (value === vars?.['REMOVE'] || (typeof spec.value === 'string' && spec.value === '$$REMOVE')) {
+  if (
+    value === vars?.['REMOVE'] ||
+    (typeof spec.value.expr === 'string' && spec.value.expr === '$$REMOVE')
+  ) {
     delete result[fieldName];
   } else {
     setOwn(result, fieldName, value);
@@ -170,6 +223,9 @@ export function evalSetField(
 
   return result;
 }
+/** `{$mergeObjects: [a, b, ...]}` or `{$mergeObjects: a}`: any number of arguments, no checks. */
+export const parseMergeObjects = parseVariadic;
+
 /**
  * $mergeObjects - Combines multiple documents into a single document.
  *
@@ -183,18 +239,10 @@ export function evalMergeObjects(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  // Handle single document argument
-  let documents: unknown[];
-  if (Array.isArray(args)) {
-    documents = args;
-  } else {
-    documents = [args];
-  }
-
   const result: Record<string, unknown> = {};
 
-  for (const docExpr of documents) {
-    const evaluated = evaluate(docExpr, doc, vars);
+  for (const docExpr of parseMergeObjects(args).values) {
+    const evaluated = evaluate(docExpr.expr, doc, vars);
 
     // Null/undefined values are ignored
     if (evaluated === null || evaluated === undefined) {

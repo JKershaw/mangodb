@@ -169,6 +169,25 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Type conversion, object and trigonometry operators are parsed at the command** (MAN-93, part
+  of MAN-47). The wrong number of arguments to `$sin`, `$cos`, `$tan`, `$asin`, `$acos`, `$atan`,
+  `$atan2`, `$sinh`, `$cosh`, `$tanh`, `$asinh`, `$acosh`, `$atanh`, `$degreesToRadians`,
+  `$radiansToDegrees`, `$type`, `$isNumber` (16020) and `$toInt`, `$toDouble`, `$toBool`, `$toDate`,
+  `$toDecimal`, `$toLong`, `$toObjectId` (50723), the argument of `$convert` (code 9: not an
+  object, an unknown name, a missing `input` or `to`), of `$getField` (3041701-3041703) and of
+  `$setField` (4161100-4161103, and the constant `field` 4161106-4161108) is raised with the
+  server's code, message and prefix on an absent, empty or non-matching collection, in an untaken
+  branch and in `$expr`; so is an error inside any operand of these and of `$mergeObjects`.
+  Value-dependent errors (the type or range of a value, a value that does not convert, `$convert`'s
+  `to`, a `$getField` field that is not a string) stay per document. Valid input that used to
+  misbehave is now read as on the server: a list of one is the argument of a trigonometric
+  operator, `$type` and `$isNumber` (they evaluated the list itself, so `{$type: ['$a']}` answered
+  `array`), and the variables of an enclosing `$map`, `$let` or `$filter` reach those operators and
+  `$atan2` (they dropped them). Visible differences: `{$getField: {field: 'a'}}` (no `input`) is
+  refused (3041703), as on the server, where it used to read `$$CURRENT`; `$setField` reports a
+  missing `value` (4161103) before a missing `input` (4161109), and a `field` that is an object or
+  an array is 4161106 (it was 4161107). See
+  [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Date operators are parsed at the command** (MAN-92, part of MAN-47). The wrong argument to
   `$year`, `$month`, `$dayOfMonth`, `$hour`, `$minute`, `$second`, `$millisecond`, `$dayOfWeek`,
   `$dayOfYear`, `$week`, `$isoWeek`, `$isoWeekYear`, `$isoDayOfWeek` (40536 for a list that is not
