@@ -87,37 +87,31 @@ export function expressionParseError(
   return err;
 }
 
+/** The server's error for an operator name no expression has (168). */
+export function unknownOperatorError(op: string): MongoServerError {
+  return expressionParseError(`Unrecognized expression '${op}'`, 168, 'InvalidPipelineOperator');
+}
+
+/** The server's error for an unknown operator in a `$project` field position (31325). */
+export function unknownProjectionExpressionError(op: string): MongoServerError {
+  return expressionParseError(`Unknown expression ${op}`, 31325);
+}
+
 /**
  * Assertion ids the server raises while parsing expressions or stages. Each
  * Location code is a single server assertion, so its phase is fixed.
+ *
+ * Only for operators that have not moved to a parse function yet: a migrated operator, the
+ * expression walk and `unknownOperatorError` throw `expressionParseError`, which marks the
+ * phase itself. Do not add to this list; delete an operator's codes when it migrates (MAN-88).
  */
 const PARSE_CODES = new Set([
-  168, // Unrecognized expression
-  10065, // invalid parameter: expected an object
   15952, // unknown group operator
   15983, // an expression specification must contain exactly one field
   16020, // Expression $op takes exactly N arguments
   16410, // FieldPath field names may not start with '$'
   16411, // FieldPath field names may not contain '.'
-  16874,
-  16875,
-  16876,
-  16877, // $let
   17045, // $setEquals argument count
-  17080,
-  17081,
-  17082,
-  17083, // $switch
-  31325, // Unknown expression (projection)
-  40060,
-  40061,
-  40062,
-  40063,
-  40064,
-  40065,
-  40067,
-  40068, // $switch
-  1257300,
   3041701,
   3041702, // $getField
   4161100,
@@ -140,8 +134,6 @@ const PARSE_TIME_FAILED_TO_PARSE = [
   /^Missing '[^']+' parameter to \$/,
   / found an unknown argument: /,
   / expects an object of named arguments but found: /,
-  /invalid character for a (user )?variable name/,
-  /^empty variable names are not allowed$/,
 ];
 
 function isParseTime(err: MongoServerError): boolean {

@@ -48,6 +48,7 @@ import {
   stageError,
   typeName,
   wrapStageError,
+  unknownProjectionExpressionError,
 } from './stage-errors.ts';
 
 /** Stage names MangoDB implements. */
@@ -631,7 +632,7 @@ export class AggregationCursor<T extends Document = Document> {
     const first = Object.keys(value)[0];
     if (first?.startsWith('$')) {
       if (first !== '$literal' && !(first in operators)) {
-        throw stageError(`Invalid $project :: caused by :: Unknown expression ${first}`, 31325);
+        throw unknownProjectionExpressionError(first);
       }
       return;
     }

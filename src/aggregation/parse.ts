@@ -19,7 +19,12 @@
 import { isLeafValue } from '../bson-types.ts';
 import { operators, parsers } from './operators/index.ts';
 import { operandsOf, checkVariableName } from './operand.ts';
-import { expressionParseError, formatBson } from './stage-errors.ts';
+import {
+  expressionParseError,
+  formatBson,
+  unknownOperatorError,
+  unknownProjectionExpressionError,
+} from './stage-errors.ts';
 
 /** The variable names an expression may read. */
 export type Scope = ReadonlySet<string>;
@@ -134,7 +139,7 @@ function walk(expr: unknown, scope: Scope, strict: boolean): void {
 function walkOperator(op: string, args: unknown, scope: Scope): void {
   if (op === '$literal') return;
   if (!(op in operators)) {
-    throw expressionParseError(`Unrecognized expression '${op}'`, 168, 'InvalidPipelineOperator');
+    throw unknownOperatorError(op);
   }
   const parse = parsers[op];
   if (parse === undefined) {
@@ -194,7 +199,7 @@ function walkField(
           );
     }
     if (stage === '$project' && dollar !== '$literal' && !(dollar in operators)) {
-      throw expressionParseError(`Unknown expression ${dollar}`, 31325);
+      throw unknownProjectionExpressionError(dollar);
     }
     walk(value, scope, true);
     return;

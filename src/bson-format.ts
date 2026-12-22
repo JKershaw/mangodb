@@ -82,7 +82,7 @@ export function formatBsonValue(value: unknown): string {
  */
 export function formatBsonDocument(
   doc: Record<string, unknown>,
-  options: { keepUndefined?: boolean } = {},
+  options: { keepUndefined?: boolean } = {}
 ): string {
   const entries = Object.entries(doc).filter(([, v]) => options.keepUndefined || v !== undefined);
   if (entries.length === 0) return '{}';
