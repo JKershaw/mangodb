@@ -16,6 +16,9 @@ import {
   matchesOperators,
   matchesPullCondition,
   matchesFilter,
+  prepareFilter,
+  preparePullCondition,
+  pullConditionKind,
 } from './query-matcher.ts';
 import { compare, isBSONRegExpLike } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
@@ -528,6 +531,40 @@ function validateArrayFilterIdentifiers(path: string, arrayFilters?: ArrayFilter
 }
 
 /**
+ * Parse every array filter of an update the way the server does, first of all: a malformed
+ * one is refused even when the update never uses it, and ahead of any error in the update
+ * document. The server names them in its message (`Error parsing array filter :: caused by ::`).
+ */
+export function prepareArrayFilters(arrayFilters?: ArrayFilter[]): void {
+  for (const arrayFilter of arrayFilters ?? []) {
+    try {
+      prepareFilter(arrayFilter);
+    } catch (error) {
+      if (error instanceof MongoServerError && error.constructor === MongoServerError) {
+        throw new MongoServerError(
+          `Error parsing array filter :: caused by :: ${error.message}`,
+          error.code,
+          error.codeName
+        );
+      }
+      throw error;
+    }
+  }
+}
+
+/**
+ * Parse the `$pull` conditions of an update document, whether or not the array exists or any
+ * document matches: the server refuses a malformed condition with the bare query error.
+ * Called once per command, not per document (`applyUpdateOperators` evaluates them).
+ */
+export function prepareUpdatePulls(update: UpdateOperators): void {
+  if (update.$pull === null || typeof update.$pull !== 'object') return;
+  for (const condition of Object.values(update.$pull)) {
+    preparePullCondition(condition);
+  }
+}
+
+/**
  * Check an update document the way the server does while parsing it, before
  * any document is matched: these errors are raised even when nothing matches,
  * and carry no "Plan executor error" prefix.
@@ -749,28 +786,23 @@ export function applyUpdateOperators<T extends Document>(
         throw new MongoServerError('Cannot apply $pull to a non-array value', 2);
       }
 
+      const kind = pullConditionKind(condition);
       const filteredArray = currentValue.filter((elem) => {
-        if (isOperatorObject(condition)) {
-          const condObj = condition as Record<string, unknown>;
-          // Check if condition contains top-level logical operators
-          if ('$and' in condObj || '$or' in condObj || '$nor' in condObj) {
+        switch (kind) {
+          case 'logical':
             // Use matchesFilter to handle top-level logical operators
             // Treat the element as a document for matching
             if (elem !== null && typeof elem === 'object' && !Array.isArray(elem)) {
-              return !matchesFilter(elem as Document, condObj as Filter<Document>);
+              return !matchesFilter(elem as Document, condition as Filter<Document>);
             }
             // For primitives with logical operators, they can't match
             return true;
-          }
-          return !matchesOperators(elem, condition as QueryOperators);
-        } else if (
-          condition !== null &&
-          typeof condition === 'object' &&
-          !Array.isArray(condition)
-        ) {
-          return !matchesPullCondition(elem, condition as Record<string, unknown>);
-        } else {
-          return !valuesEqual(elem, condition);
+          case 'operators':
+            return !matchesOperators(elem, condition as QueryOperators);
+          case 'document':
+            return !matchesPullCondition(elem, condition as Record<string, unknown>);
+          case 'value':
+            return !valuesEqual(elem, condition);
         }
       });
 

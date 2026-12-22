@@ -4,6 +4,7 @@
 import {
   isBinaryValue,
   isBSONRegExpLike,
+  isCodeLike,
   isDecimal128Like,
   isDoubleLike,
   isInt32Like,
@@ -23,12 +24,20 @@ import type { BSONRegExp } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
 import { getOwn, getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
-import { evaluateGeoWithin, evaluateGeoIntersects } from './geo/index.ts';
-import { validateDocument } from './schema/index.ts';
+import {
+  evaluateGeoWithin,
+  evaluateGeoIntersects,
+  extractNearQuery,
+  parseNearSpec,
+  validateGeoWithinShape,
+  validateGeoIntersectsShape,
+} from './geo/index.ts';
+import { validateDocument, checkJsonSchema } from './schema/index.ts';
 import type { MongoJSONSchema } from './schema/types.ts';
 import { MongoServerError } from './errors.ts';
 import { assertSafeRegex } from './regex-guard.ts';
-import { formatServerElement, formatServerNumber } from './utils.ts';
+import { formatServerElement, formatServerNumber, serverTypeName } from './utils.ts';
+import { formatBsonDocument } from './bson-format.ts';
 
 // BSON type name to numeric code mapping (exported for schema validation)
 export const BSON_TYPE_ALIASES: Record<string, number> = {
@@ -394,6 +403,9 @@ function matchesSingleValue(
  * Also supports logical operators ($and, $or, $nor) at the element level.
  */
 function matchesElemMatchCondition(element: unknown, condition: Record<string, unknown>): boolean {
+  // The `$` operators of one condition are one operator object (`{$regex, $options}` is one
+  // test, not two), evaluated together once the logical operators and fields have passed.
+  const operators: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(condition)) {
     if (key === '$and') {
       // Handle $and inside $elemMatch
@@ -423,10 +435,8 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
         }
       }
     } else if (key.startsWith('$')) {
-      const operators: QueryOperators = { [key]: value };
-      if (!matchesOperators(element, operators, '', true)) {
-        return false;
-      }
+      checkElemMatchKey(key);
+      operators[key] = value;
     } else {
       if (element === null || typeof element !== 'object' || Array.isArray(element)) {
         return false;
@@ -444,6 +454,12 @@ function matchesElemMatchCondition(element: unknown, condition: Record<string, u
         }
       }
     }
+  }
+  if (
+    Object.keys(operators).length > 0 &&
+    !matchesOperators(element, operators as QueryOperators, '', true)
+  ) {
+    return false;
   }
   return true;
 }
@@ -526,41 +542,42 @@ export function matchesOperators(
         break;
 
       case '$ne':
+        checkNeArgument(opValue);
         if (matchesSingleValue(docValue, opValue, false, asElement)) return false;
         break;
 
       case '$gt': {
+        checkRangeArgument(opValue, path);
         if (!matchesRange(docValue, opValue, (cmp) => cmp > 0, asElement)) return false;
         break;
       }
 
       case '$gte': {
+        checkRangeArgument(opValue, path);
         if (!matchesRange(docValue, opValue, (cmp) => cmp >= 0, asElement)) return false;
         break;
       }
 
       case '$lt': {
+        checkRangeArgument(opValue, path);
         if (!matchesRange(docValue, opValue, (cmp) => cmp < 0, asElement)) return false;
         break;
       }
 
       case '$lte': {
+        checkRangeArgument(opValue, path);
         if (!matchesRange(docValue, opValue, (cmp) => cmp <= 0, asElement)) return false;
         break;
       }
 
       case '$in': {
-        if (!Array.isArray(opValue)) {
-          throw new MongoServerError('$in needs an array', 2);
-        }
+        checkInArgument('$in', opValue);
         if (!matchesIn(docValue, opValue, asElement)) return false;
         break;
       }
 
       case '$nin': {
-        if (!Array.isArray(opValue)) {
-          throw new MongoServerError('$nin needs an array', 2);
-        }
+        checkInArgument('$nin', opValue);
         if (matchesIn(docValue, opValue, asElement)) return false;
         break;
       }
@@ -573,10 +590,11 @@ export function matchesOperators(
       }
 
       case '$not': {
+        const notArgument = parseNotArgument(opValue);
         // Handle RegExp directly in $not
-        if (isRegexOperand(opValue)) {
+        if (isRegexOperand(notArgument)) {
           if (docValue === undefined) break;
-          const notRegex = toRegExp(opValue);
+          const notRegex = toRegExp(notArgument);
           if (typeof docValue === 'string' && notRegex.test(docValue)) {
             return false;
           }
@@ -590,54 +608,28 @@ export function matchesOperators(
           break;
         }
 
-        if (opValue === null || typeof opValue !== 'object' || Array.isArray(opValue)) {
-          throw new MongoServerError('$not argument must be a regex or an object', 2);
-        }
-        const notOps = opValue as QueryOperators;
-        const notKeys = Object.keys(notOps);
-        if (notKeys.length === 0) {
-          throw new MongoServerError('$not argument must be a non-empty object', 2);
-        }
-        const notField = notKeys.find((k) => !k.startsWith('$'));
-        if (notField !== undefined) {
-          throw new MongoServerError(`unknown operator: ${notField}`, 2);
-        }
         // No shortcut for a missing field: `{$gte: null}` matches it, so its `$not` does not
-        if (matchesOperators(docValue, notOps, path, asElement)) {
+        if (matchesOperators(docValue, notArgument, path, asElement)) {
           return false;
         }
         break;
       }
 
       case '$size': {
-        const sizeElement = formatServerElement('$size', opValue);
-        if (typeof opValue !== 'number') {
-          throw new MongoServerError(
-            `Failed to parse $size. Expected a number in: ${sizeElement}`,
-            2
-          );
-        }
-        const sizeError = nonNegativeIntegerError(opValue, sizeElement, true);
-        if (sizeError) {
-          throw new MongoServerError(`Failed to parse $size. ${sizeError}`, 2);
-        }
-        const size = opValue;
+        const size = parseSizeArgument(opValue);
         if (!Array.isArray(docValue)) return false;
         if (docValue.length !== size) return false;
         break;
       }
 
       case '$all': {
-        if (!Array.isArray(opValue)) {
-          throw new MongoServerError('$all needs an array', 2);
-        }
-        const allValues = opValue as unknown[];
+        const allValues = checkAllArgument(opValue);
         // Empty $all matches nothing (MongoDB behavior)
         if (allValues.length === 0) return false;
         const valueArray = Array.isArray(docValue) ? docValue : [docValue];
         for (const val of allValues) {
-          if (val && typeof val === 'object' && !Array.isArray(val) && '$elemMatch' in val) {
-            const elemMatchCond = (val as { $elemMatch: Record<string, unknown> }).$elemMatch;
+          if (isElemMatchEntry(val)) {
+            const elemMatchCond = val.$elemMatch as Record<string, unknown>;
             const hasMatch = valueArray.some((elem) =>
               matchesElemMatchCondition(elem, elemMatchCond)
             );
@@ -651,9 +643,7 @@ export function matchesOperators(
       }
 
       case '$elemMatch': {
-        if (opValue === null || typeof opValue !== 'object' || Array.isArray(opValue)) {
-          throw new MongoServerError('$elemMatch needs an Object', 2);
-        }
+        checkElemMatchArgument(opValue);
         if (!Array.isArray(docValue)) return false;
         if (docValue.length === 0) return false;
         const elemMatchCond = opValue as Record<string, unknown>;
@@ -666,26 +656,7 @@ export function matchesOperators(
       }
 
       case '$regex': {
-        const pattern = isBSONRegExpLike(opValue) ? toRegExp(opValue) : opValue;
-        const options = (operators as QueryOperators).$options;
-
-        if (!(pattern instanceof RegExp) && typeof pattern !== 'string') {
-          throw new MongoServerError('$regex has to be a string', 2);
-        }
-        if (options !== undefined) {
-          validateRegexOptions(String(options));
-          if (pattern instanceof RegExp && pattern.flags !== '') {
-            throw new MongoServerError('options set in both $regex and $options', 51075);
-          }
-        }
-
-        const regex =
-          pattern instanceof RegExp && options === undefined
-            ? pattern
-            : compileRegex(
-                pattern instanceof RegExp ? pattern.source : pattern,
-                String(options ?? '')
-              );
+        const regex = parseRegexOperand(opValue, (operators as QueryOperators).$options);
 
         // For string values
         if (typeof docValue === 'string') {
@@ -704,23 +675,14 @@ export function matchesOperators(
       case '$options': {
         // $options is handled in $regex case
         // If we get here without $regex, it's an error
-        if (!('$regex' in operators)) {
-          throw new MongoServerError('$options needs a $regex', 2);
-        }
+        checkOptionsOperator(operators);
         // Otherwise, it was already handled in $regex case
         break;
       }
 
       case '$type': {
         const typeSpec = opValue as string | number | (string | number)[];
-        if (Array.isArray(typeSpec)) {
-          if (typeSpec.length === 0) {
-            throw new MongoServerError(`${path || '(None)'} must match at least one type`, 9);
-          }
-          typeSpec.forEach(parseTypeSpec);
-        } else {
-          parseTypeSpec(typeSpec);
-        }
+        checkTypeArgument(typeSpec, path);
 
         // Missing fields (undefined) don't match any type
         if (docValue === undefined) return false;
@@ -751,33 +713,7 @@ export function matchesOperators(
       }
 
       case '$mod': {
-        // Validate $mod argument
-        if (!Array.isArray(opValue)) {
-          throw new MongoServerError('malformed mod, needs to be an array', 2);
-        }
-        if (opValue.length < 2) {
-          throw new MongoServerError('malformed mod, not enough elements', 2);
-        }
-        if (opValue.length > 2) {
-          throw new MongoServerError('malformed mod, too many elements', 2);
-        }
-
-        const [divisor, remainder] = opValue as [unknown, unknown];
-
-        // Validate divisor
-        if (typeof divisor !== 'number') {
-          throw new MongoServerError('malformed mod, divisor not a number', 2);
-        }
-        checkModArgument('divisor', divisor);
-        if (Math.trunc(divisor) === 0) {
-          throw new MongoServerError('divisor cannot be 0', 2);
-        }
-
-        // Validate remainder
-        if (typeof remainder !== 'number') {
-          throw new MongoServerError('malformed mod, remainder not a number', 2);
-        }
-        checkModArgument('remainder', remainder);
+        const [divisor, remainder] = parseModArgument(opValue);
 
         // Non-numeric document values don't match
         if (typeof docValue !== 'number' || !Number.isFinite(docValue)) {
@@ -818,7 +754,7 @@ export function matchesOperators(
       case '$and':
       case '$or':
       case '$nor':
-        throw new MongoServerError(`unknown operator: ${op}`, 2);
+        throw operatorError(op);
 
       case '$geoWithin': {
         // Note: Index validation happens at collection level, not here
@@ -837,13 +773,13 @@ export function matchesOperators(
       case '$nearSphere':
         // $near and $nearSphere are handled at collection level because they
         // require sorting by distance; anywhere else they aren't allowed.
-        throw new MongoServerError('geo $near must be top-level expr', 2);
+        throw operatorError(op);
 
       case '$where':
-        throw new MongoServerError('$where cannot be applied to a field', 2);
+        throw operatorError(op);
 
       default:
-        throw new MongoServerError(`unknown operator: ${op}`, 2);
+        throw operatorError(op);
     }
   }
   return true;
@@ -896,6 +832,11 @@ function checkLogicalArgument(
   }
   if (conditions.length === 0) {
     throw new MongoServerError(`${operator} argument must be a non-empty array`, 2);
+  }
+  for (const condition of conditions) {
+    if (condition === null || typeof condition !== 'object' || Array.isArray(condition)) {
+      throw new MongoServerError(`${operator} argument's entries must be objects`, 2);
+    }
   }
 }
 
@@ -987,6 +928,552 @@ function compileRegex(pattern: string, options: string): RegExp {
       REGEX_ERROR_TEXT.find(([re]) => re.test(jsMessage))?.[1] ??
       jsMessage.replace(/^Invalid regular expression: \/.*\/[a-z]*: /, '');
     throw new MongoServerError(`Regular expression is invalid: ${reason}`, 51091);
+  }
+}
+
+// ---- Argument checks: one definition of each rule -------------------------------------------
+//
+// The server rejects an operator's argument when it parses the command, with or without a
+// document to test. MangoDB's evaluator and `prepareFilter` (below) call the same small
+// functions for the same rules, so a rule has one text and one place. The evaluator still
+// calls them per document, which keeps `matchesFilter` raising what it always did where no
+// command prepared the filter (an aggregation `$match`, an index's partial filter).
+
+/** The error for an operator the filter position does not allow (or does not know). */
+function operatorError(op: string): MongoServerError {
+  switch (op) {
+    case '$and':
+    case '$or':
+    case '$nor':
+    default:
+      return new MongoServerError(`unknown operator: ${op}`, 2);
+    case '$near':
+    case '$nearSphere':
+      return new MongoServerError('geo $near must be top-level expr', 2);
+    case '$where':
+      return new MongoServerError('$where cannot be applied to a field', 2);
+  }
+}
+
+/** Keys that only make sense at the top of a query, and say so inside `$elemMatch`. */
+function checkElemMatchKey(key: string): void {
+  if (key === '$text' || key === '$where' || key === '$expr') {
+    throw new MongoServerError(`${key} can only be applied to the top-level document`, 2);
+  }
+}
+
+/** `$ne` takes any value but a regex. */
+function checkNeArgument(value: unknown): void {
+  if (isRegexOperand(value)) throw new MongoServerError("Can't have regex as arg to $ne.", 2);
+}
+
+/** `$gt`, `$gte`, `$lt`, `$lte` order values: a regex has no place in that order. */
+function checkRangeArgument(value: unknown, path: string): void {
+  if (isRegexOperand(value)) {
+    throw new MongoServerError(
+      `Can't have RegEx as arg to non-equality predicate over field '${path || '(None)'}'.`,
+      2
+    );
+  }
+}
+
+/** `$in` / `$nin`: an array with no operator document in it, and every regex in it valid. */
+function checkInArgument(op: '$in' | '$nin', value: unknown): asserts value is unknown[] {
+  if (!Array.isArray(value)) {
+    throw new MongoServerError(`${op} needs an array`, 2);
+  }
+  for (const entry of value) {
+    if (isRegexOperand(entry)) {
+      toRegExp(entry);
+    } else if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+      if (Object.keys(entry)[0]?.startsWith('$')) {
+        throw new MongoServerError('cannot nest $ under $in', 2);
+      }
+    }
+  }
+}
+
+/** `$not` takes a regex or a non-empty object of operators; returns it. */
+function parseNotArgument(value: unknown): RegExp | BSONRegExp | QueryOperators {
+  if (isRegexOperand(value)) return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MongoServerError('$not argument must be a regex or an object', 2);
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0) {
+    throw new MongoServerError('$not argument must be a non-empty object', 2);
+  }
+  const notField = keys.find((k) => !k.startsWith('$'));
+  if (notField !== undefined) {
+    throw new MongoServerError(`unknown operator: ${notField}`, 2);
+  }
+  return value as QueryOperators;
+}
+
+/** `$size` takes a non-negative integer that fits an int; returns it. */
+function parseSizeArgument(value: unknown): number {
+  const element = formatServerElement('$size', value);
+  if (typeof value !== 'number') {
+    throw new MongoServerError(`Failed to parse $size. Expected a number in: ${element}`, 2);
+  }
+  const error = nonNegativeIntegerError(value, element, true);
+  if (error) {
+    throw new MongoServerError(`Failed to parse $size. ${error}`, 2);
+  }
+  return value;
+}
+
+/** An `$all` entry of the `{$elemMatch: ...}` form. */
+function isElemMatchEntry(entry: unknown): entry is { $elemMatch: unknown } {
+  return (
+    entry !== null && typeof entry === 'object' && !Array.isArray(entry) && '$elemMatch' in entry
+  );
+}
+
+/**
+ * `$all` takes an array that is all `$elemMatch` documents or none, and no operator
+ * document otherwise; the `$elemMatch` bodies are `prepareFilter`'s to descend into.
+ */
+function checkAllArgument(value: unknown): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new MongoServerError('$all needs an array', 2);
+  }
+  let elemMatches = 0;
+  for (const entry of value) {
+    if (isElemMatchEntry(entry)) {
+      checkElemMatchArgument(entry.$elemMatch);
+      elemMatches++;
+    } else if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+      if (Object.keys(entry)[0]?.startsWith('$')) {
+        throw new MongoServerError('no $ expressions in $all', 2);
+      }
+    }
+  }
+  if (elemMatches > 0 && elemMatches < value.length) {
+    throw new MongoServerError('$all/$elemMatch has to be consistent', 2);
+  }
+  return value;
+}
+
+/** `$elemMatch` takes an object (its body is `prepareFilter`'s to descend into). */
+function checkElemMatchArgument(value: unknown): void {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MongoServerError('$elemMatch needs an Object', 2);
+  }
+}
+
+/**
+ * `$regex` takes a string or a regex, and `$options` (a string of valid flags, not set on
+ * both); returns the RegExp to test with.
+ */
+function parseRegexOperand(opValue: unknown, options: unknown): RegExp {
+  const pattern = isBSONRegExpLike(opValue) ? toRegExp(opValue) : opValue;
+
+  if (!(pattern instanceof RegExp) && typeof pattern !== 'string') {
+    throw new MongoServerError('$regex has to be a string', 2);
+  }
+  if (options !== undefined) {
+    if (typeof options !== 'string') {
+      throw new MongoServerError('$options has to be a string', 2);
+    }
+    validateRegexOptions(options);
+    if (pattern instanceof RegExp && pattern.flags !== '') {
+      throw new MongoServerError('options set in both $regex and $options', 51075);
+    }
+  }
+
+  return pattern instanceof RegExp && options === undefined
+    ? pattern
+    : compileRegex(pattern instanceof RegExp ? pattern.source : pattern, String(options ?? ''));
+}
+
+/** `$options` only means something beside a `$regex`. */
+function checkOptionsOperator(operators: object): void {
+  if (!('$regex' in operators)) {
+    throw new MongoServerError('$options needs a $regex', 2);
+  }
+}
+
+/** `$type` takes a type alias or code, or a non-empty array of them. */
+function checkTypeArgument(typeSpec: unknown, path: string): void {
+  if (Array.isArray(typeSpec)) {
+    if (typeSpec.length === 0) {
+      throw new MongoServerError(`${path || '(None)'} must match at least one type`, 9);
+    }
+    typeSpec.forEach(parseTypeSpec);
+  } else {
+    parseTypeSpec(typeSpec);
+  }
+}
+
+/** `$mod` takes `[divisor, remainder]`, numbers the server can truncate; returns them. */
+function parseModArgument(opValue: unknown): [number, number] {
+  if (!Array.isArray(opValue)) {
+    throw new MongoServerError('malformed mod, needs to be an array', 2);
+  }
+  if (opValue.length < 2) {
+    throw new MongoServerError('malformed mod, not enough elements', 2);
+  }
+  if (opValue.length > 2) {
+    throw new MongoServerError('malformed mod, too many elements', 2);
+  }
+
+  const [divisor, remainder] = opValue as [unknown, unknown];
+
+  if (typeof divisor !== 'number') {
+    throw new MongoServerError('malformed mod, divisor not a number', 2);
+  }
+  checkModArgument('divisor', divisor);
+  if (Math.trunc(divisor) === 0) {
+    throw new MongoServerError('divisor cannot be 0', 2);
+  }
+
+  if (typeof remainder !== 'number') {
+    throw new MongoServerError('malformed mod, remainder not a number', 2);
+  }
+  checkModArgument('remainder', remainder);
+  return [divisor, remainder];
+}
+
+/** The number a BSON numeric value holds, or undefined for anything else. */
+function numberOf(value: unknown): number | undefined {
+  if (typeof value === 'number') return value;
+  if (isInt32Like(value) || isDoubleLike(value)) return Number(value.valueOf());
+  if (isLongLike(value)) return value.toNumber();
+  return undefined;
+}
+
+/** `$alwaysTrue` / `$alwaysFalse` take the integer 1. */
+function checkAlwaysArgument(op: string, value: unknown): void {
+  const n = numberOf(value);
+  if (n === undefined) {
+    throw new MongoServerError(`Expected a number in: ${formatServerElement(op, value)}`, 9);
+  }
+  if (n !== 1) {
+    throw new MongoServerError(`${op} must be an integer value of 1`, 9);
+  }
+}
+
+/** `$sampleRate` takes a number in [0, 1]. */
+function checkSampleRateArgument(value: unknown): void {
+  const n = numberOf(value);
+  if (n === undefined) {
+    throw new MongoServerError('argument to $sampleRate must be a numeric type', 2);
+  }
+  if (!(n >= 0 && n <= 1)) {
+    throw new MongoServerError('numeric argument to $sampleRate must be in [0, 1]', 2);
+  }
+}
+
+/** Where a filter is parsed: `listCollections` refuses the operators that need a collection scan. */
+export type FilterContext = 'query' | 'listCollections';
+
+/** `$where` takes JavaScript: a string or code (it is not run here: see COMPATIBILITY). */
+function checkWhereArgument(value: unknown, context: FilterContext): void {
+  if (context === 'listCollections') {
+    throw new MongoServerError('$where is not allowed in this context', 2);
+  }
+  if (typeof value !== 'string' && typeof value !== 'function' && !isCodeLike(value)) {
+    throw new MongoServerError('$where got bad type', 2);
+  }
+}
+
+/** The field types `$text` takes. */
+const TEXT_FIELDS: [string, string][] = [
+  ['$search', 'string'],
+  ['$language', 'string'],
+  ['$caseSensitive', 'bool'],
+  ['$diacriticSensitive', 'bool'],
+];
+
+/** `$text` takes `{$search: <string>, $language?, $caseSensitive?, $diacriticSensitive?}`. */
+function checkTextArgument(value: unknown, context: FilterContext): void {
+  if (context === 'listCollections') {
+    throw new MongoServerError('$text is not allowed in this context', 2);
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MongoServerError('$text expects an object', 2);
+  }
+  const text = value as Record<string, unknown>;
+  for (const [name, expected] of TEXT_FIELDS) {
+    if (text[name] === undefined) continue;
+    const found = serverTypeName(text[name]);
+    if (found !== expected) {
+      throw new MongoServerError(
+        `"${name}" had the wrong type. Expected ${expected}, found ${found}`,
+        14
+      );
+    }
+  }
+  if (text.$search === undefined) {
+    throw new MongoServerError('Missing expected field "$search"', 4);
+  }
+  if (Object.keys(text).some((key) => !TEXT_FIELDS.some(([name]) => name === key))) {
+    throw new MongoServerError('extra fields in $text', 2);
+  }
+}
+
+/** The error for a top-level `$` key that is no operator. */
+function unknownTopLevelOperator(key: string): MongoServerError {
+  return new MongoServerError(
+    `unknown top level operator: ${key}. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.`,
+    2
+  );
+}
+
+// ---- Filter preparation ---------------------------------------------------------------------
+
+/** How many times `prepareFilter` has walked a filter (the walk-once test reads it). */
+let filterWalks = 0;
+
+/** @internal The number of filter walks so far, for the test that a command walks once. */
+export function filterWalkCount(): number {
+  return filterWalks;
+}
+
+/**
+ * Parse a filter the way the server does when it receives the command: descend into every
+ * operator, every branch of `$and`/`$or`/`$nor` and every `$elemMatch` body, and raise the
+ * first malformed argument, whether or not any document would reach it. Valid filters pass
+ * untouched; nothing is evaluated.
+ *
+ * Every non-aggregate entry point calls this once, at the command, before it plans, streams
+ * or reads an index (see `MangoCollection`); aggregation `$match` is MAN-95's. The checks
+ * are the evaluator's own (above): this adds only the descent.
+ */
+export function prepareFilter(filter: unknown, context: FilterContext = 'query'): void {
+  filterWalks++;
+  walkFilter(filter, context, true);
+}
+
+/**
+ * Prepare the body of an `$elemMatch` (the `$elemMatch` projection and `$pull` conditions
+ * are parsed like it): fields, logical operators and bare operators.
+ */
+export function prepareElemMatchBody(body: unknown): void {
+  checkElemMatchArgument(body);
+  walkElemMatchBody(body as Record<string, unknown>, 'query');
+}
+
+/**
+ * How a `$pull` condition is read: the one rule `applyUpdateOperators` (per element) and
+ * `preparePullCondition` (at the command) both follow.
+ *  - `logical`: operators with a top-level `$and`/`$or`/`$nor` among them, a whole filter;
+ *  - `operators`: operators on the element itself;
+ *  - `document`: any other object, an `$elemMatch` body;
+ *  - `value`: anything else, compared for equality.
+ */
+export function pullConditionKind(
+  condition: unknown
+): 'logical' | 'operators' | 'document' | 'value' {
+  if (isOperatorObject(condition)) {
+    return '$and' in condition || '$or' in condition || '$nor' in condition
+      ? 'logical'
+      : 'operators';
+  }
+  if (condition !== null && typeof condition === 'object' && !Array.isArray(condition)) {
+    return 'document';
+  }
+  return 'value';
+}
+
+/** Prepare a `$pull` condition (see `pullConditionKind`). */
+export function preparePullCondition(condition: unknown): void {
+  switch (pullConditionKind(condition)) {
+    case 'logical':
+      walkFilter(condition, 'query', false);
+      break;
+    case 'operators':
+      walkOperators(condition as QueryOperators, '', 'query', false);
+      break;
+    case 'document':
+      walkElemMatchBody(condition as Record<string, unknown>, 'query');
+      break;
+    case 'value':
+      if (isRegexOperand(condition)) toRegExp(condition);
+  }
+}
+
+/** Parse the keys of a filter document: `topLevel` is the command's own filter. */
+function walkFilter(filter: unknown, context: FilterContext, topLevel: boolean): void {
+  if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) return;
+  for (const [key, value] of Object.entries(filter)) {
+    switch (key) {
+      case '$and':
+      case '$or':
+      case '$nor':
+        checkLogicalArgument(key, value);
+        for (const branch of value) walkFilter(branch, context, false);
+        break;
+      case '$expr':
+        // MAN-88 wires this to the expression walk; until then the argument passes unchecked.
+        break;
+      case '$comment':
+        break;
+      case '$jsonSchema':
+        checkJsonSchema(value);
+        break;
+      case '$text':
+        checkTextArgument(value, context);
+        break;
+      case '$where':
+        checkWhereArgument(value, context);
+        break;
+      case '$alwaysTrue':
+      case '$alwaysFalse':
+        checkAlwaysArgument(key, value);
+        break;
+      case '$sampleRate':
+        checkSampleRateArgument(value);
+        break;
+      default:
+        if (key.startsWith('$')) throw unknownTopLevelOperator(key);
+        walkField(key, value, context, topLevel);
+    }
+  }
+}
+
+/** Parse the condition on one field: an operator document, or a value to compare. */
+function walkField(path: string, value: unknown, context: FilterContext, topLevel: boolean): void {
+  if (isRegexOperand(value)) {
+    toRegExp(value);
+  } else if (isOperatorObject(value)) {
+    walkOperators(value, path, context, topLevel);
+  }
+}
+
+/**
+ * Parse an operator document. `topLevelField` is a field of the command's own filter: only
+ * there are `$near` / `$nearSphere` read (the collection takes them out and sorts by
+ * distance, as `extractNearQuery` does); elsewhere the evaluator refuses them.
+ */
+function walkOperators(
+  operators: QueryOperators,
+  path: string,
+  context: FilterContext,
+  topLevelField: boolean
+): void {
+  const near = topLevelField ? extractNearQuery({ [path]: operators }) : null;
+  if (near) {
+    // The collection's near query takes the whole field out of the filter: nothing else on
+    // it is read.
+    if (context === 'listCollections') throw nearNotAllowedError();
+    const op = near.spherical ? '$nearSphere' : '$near';
+    const argument = (operators as Record<string, unknown>)[op];
+    if (argument === null || typeof argument !== 'object') {
+      throw new MongoServerError(
+        `near must be first in: ${formatBsonDocument({ [op]: argument })}`,
+        2
+      );
+    }
+    parseNearSpec(near.nearSpec);
+    return;
+  }
+  for (const [rawOp, value] of Object.entries(operators)) {
+    walkOperator(rawOp, value, operators, path, context);
+  }
+}
+
+/** The error for `$near` in a context that cannot sort (`listCollections`). */
+function nearNotAllowedError(): MongoServerError {
+  return new MongoServerError(
+    '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.',
+    5626500
+  );
+}
+
+/** Parse one operator of an operator document (`siblings` is the whole document). */
+function walkOperator(
+  rawOp: string,
+  value: unknown,
+  siblings: QueryOperators,
+  path: string,
+  context: FilterContext
+): void {
+  // $within is the deprecated spelling of $geoWithin
+  const op = rawOp === '$within' ? '$geoWithin' : rawOp;
+  switch (op) {
+    case '$eq':
+    case '$exists':
+      break;
+    case '$ne':
+      checkNeArgument(value);
+      break;
+    case '$gt':
+    case '$gte':
+    case '$lt':
+    case '$lte':
+      checkRangeArgument(value, path);
+      break;
+    case '$in':
+    case '$nin':
+      checkInArgument(op, value);
+      break;
+    case '$not': {
+      const argument = parseNotArgument(value);
+      if (isRegexOperand(argument)) toRegExp(argument);
+      else walkOperators(argument, path, context, false);
+      break;
+    }
+    case '$size':
+      parseSizeArgument(value);
+      break;
+    case '$all':
+      for (const entry of checkAllArgument(value)) {
+        if (isElemMatchEntry(entry)) {
+          walkElemMatchBody(entry.$elemMatch as Record<string, unknown>, context);
+        }
+      }
+      break;
+    case '$elemMatch':
+      checkElemMatchArgument(value);
+      walkElemMatchBody(value as Record<string, unknown>, context);
+      break;
+    case '$regex':
+      parseRegexOperand(value, siblings.$options);
+      break;
+    case '$options':
+      checkOptionsOperator(siblings);
+      break;
+    case '$type':
+      checkTypeArgument(value, path);
+      break;
+    case '$mod':
+      parseModArgument(value);
+      break;
+    case '$bitsAllSet':
+    case '$bitsAllClear':
+    case '$bitsAnySet':
+    case '$bitsAnyClear':
+      parseBitOperatorArgument(value, op, path);
+      break;
+    case '$geoWithin':
+      validateGeoWithinShape(value);
+      break;
+    case '$geoIntersects':
+      validateGeoIntersectsShape(value);
+      break;
+    default:
+      throw operatorError(op);
+  }
+}
+
+/** Parse the body of an `$elemMatch`, which `matchesElemMatchCondition` evaluates. */
+function walkElemMatchBody(body: Record<string, unknown>, context: FilterContext): void {
+  for (const [key, value] of Object.entries(body)) {
+    if (key === '$and' || key === '$or' || key === '$nor') {
+      checkLogicalArgument(key, value);
+      for (const branch of value) {
+        if (branch !== null && typeof branch === 'object') {
+          walkElemMatchBody(branch as Record<string, unknown>, context);
+        }
+      }
+    } else if (key.startsWith('$')) {
+      checkElemMatchKey(key);
+      walkOperator(key, value, body as QueryOperators, '', context);
+    } else {
+      walkField(key, value, context, false);
+    }
   }
 }
 
@@ -1092,10 +1579,7 @@ export function matchesFilter<T extends Document>(doc: T, filter: Filter<T>): bo
     }
 
     if (key.startsWith('$') && !TOP_LEVEL_PASSTHROUGH.has(key)) {
-      throw new MongoServerError(
-        `unknown top level operator: ${key}. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.`,
-        2
-      );
+      throw unknownTopLevelOperator(key);
     }
 
     const docValues = getValuesByPath(doc, key);

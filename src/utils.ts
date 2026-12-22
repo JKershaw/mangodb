@@ -12,7 +12,7 @@ import {
   type ProjectionElemMatch,
   type ProjectionMeta,
 } from './types.ts';
-import { matchesFilter } from './query-matcher.ts';
+import { matchesFilter, prepareElemMatchBody } from './query-matcher.ts';
 import { MongoServerError } from './errors.ts';
 
 type Document = Record<string, unknown>;
@@ -313,6 +313,24 @@ function applyElemMatchProjection(
     }
   }
   return [];
+}
+
+/**
+ * Parse the filters inside a projection (`{arr: {$elemMatch: <filter>}}`) the way the server
+ * does when it receives the command, whether or not any document reaches them. Called once
+ * per command, not per document (`applyProjection` evaluates them).
+ */
+export function prepareProjection(projection: ProjectionSpec | null | undefined): void {
+  if (!projection) return;
+  for (const value of Object.values(projection)) {
+    if (value !== null && typeof value === 'object' && '$elemMatch' in value) {
+      const body = (value as { $elemMatch: unknown }).$elemMatch;
+      // A projection `$elemMatch` that is no object is `applyProjection`'s to refuse.
+      if (body !== null && typeof body === 'object' && !Array.isArray(body)) {
+        prepareElemMatchBody(body);
+      }
+    }
+  }
 }
 
 /**

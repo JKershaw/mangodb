@@ -12,7 +12,7 @@ import { ObjectId } from 'bson';
 import { isObjectIdLike } from './bson-types.ts';
 import { MangoCursor, IndexCursor } from './cursor.ts';
 import { AggregationCursor, type AggregationDbContext } from './aggregation/index.ts';
-import { applyProjection, compareValuesForSort } from './utils.ts';
+import { applyProjection, compareValuesForSort, prepareProjection } from './utils.ts';
 import { mkdir, unlink, rename as renameFile, access, stat } from 'node:fs/promises';
 import {
   appendFrame,
@@ -81,13 +81,15 @@ import {
   type UpdateCommand,
 } from './update-pipeline.ts';
 
-import { matchesFilter, matchedArrayIndex } from './query-matcher.ts';
+import { matchesFilter, matchedArrayIndex, prepareFilter } from './query-matcher.ts';
 
 import {
   applyUpdateOperators,
   checkReplacementFields,
   createDocumentFromFilter,
   idFromFilter,
+  prepareArrayFilters,
+  prepareUpdatePulls,
   validateReplacement,
   validateUpdateDocument,
 } from './update-operators.ts';
@@ -444,6 +446,38 @@ export class MangoCollection<T extends Document = Document> {
     } catch (error) {
       throw asWriteError(error);
     }
+  }
+
+  /**
+   * Parse a write command's filter (MAN-87) and report a malformed one as the write error the
+   * server sends: no `codeName`.
+   */
+  private prepareWriteFilter(filter: Filter<T>): void {
+    try {
+      prepareFilter(filter);
+    } catch (error) {
+      throw asWriteError(error);
+    }
+  }
+
+  /**
+   * An update command's own parse, in the server's order: the array filters, the update
+   * document (or pipeline), its `$pull` conditions, then the filter. All of it precedes the
+   * hint check and any read, and it is raised even when no document matches.
+   */
+  private async prepareUpdate(
+    filter: Filter<T>,
+    update: UpdateDocument,
+    options: Pick<UpdateCoreOptions, 'arrayFilters' | 'command'>
+  ): Promise<void> {
+    prepareArrayFilters(options.arrayFilters);
+    if (isPipelineUpdate(update)) {
+      await validateUpdatePipeline(update, options);
+    } else {
+      validateUpdateDocument(update, options.arrayFilters);
+      prepareUpdatePulls(update);
+    }
+    prepareFilter(filter);
   }
 
   /** A copy of `doc` with an `_id`: its own, or a new ObjectId. */
@@ -1364,6 +1398,13 @@ export class MangoCollection<T extends Document = Document> {
     // The same check the other hint-taking methods run (`assertHint`).
     const hintValidator = (hint: HintSpec): Promise<boolean> => this.hintIsValid(hint);
 
+    // The command's own parse of the filter and the filters in the projection: once, at the
+    // first read, before anything is planned, streamed or read from an index (MAN-87).
+    const prepare = (): void => {
+      prepareFilter(filter);
+      prepareProjection(options.projection);
+    };
+
     // Check if this is a $near or $nearSphere query
     const nearQuery = extractNearQuery(filter as Record<string, unknown>);
 
@@ -1381,7 +1422,7 @@ export class MangoCollection<T extends Document = Document> {
         },
         options.projection || null,
         hintValidator,
-        { geoSorted: true }
+        { geoSorted: true, prepare }
       );
     } else {
       cursor = new MangoCursor<T>(
@@ -1408,6 +1449,7 @@ export class MangoCollection<T extends Document = Document> {
           // Iteration reads the file as it goes when the query is a plain scan;
           // toArray() always takes the materialized path above.
           streamSource: () => this.streamIfScan(filter),
+          prepare,
         }
       );
     }
@@ -1556,8 +1598,10 @@ export class MangoCollection<T extends Document = Document> {
     options: CountDocumentsOptions = {}
   ): Promise<number> {
     validateOptions('countDocuments', options);
-    // The server runs [$match, $skip, $limit, $group]: skip and limit are checked as
-    // the pipeline checks them, before the hint is planned.
+    // The server runs [$match, $skip, $limit, $group]: the filter is parsed first (it beats a
+    // bad skip, limit or hint), then skip and limit are checked as the pipeline checks them,
+    // before the hint is planned.
+    prepareFilter(filter);
     const { skip, limit } = countWindow(options);
     await this.assertHint(options.hint);
 
@@ -1598,6 +1642,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async deleteOne(filter: Filter<T>, options: DeleteOptions = {}): Promise<DeleteResult> {
     validateOptions('deleteOne', options);
+    this.prepareWriteFilter(filter);
     await this.assertWriteHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
@@ -1645,6 +1690,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async deleteMany(filter: Filter<T>, options: DeleteOptions = {}): Promise<DeleteResult> {
     validateOptions('deleteMany', options);
+    this.prepareWriteFilter(filter);
     await this.assertWriteHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
@@ -1674,19 +1720,14 @@ export class MangoCollection<T extends Document = Document> {
    * The one update entry point: updateOne, updateMany and findOneAndUpdate (and so
    * bulk writes, which call the verbs) all run it, so an option or an operator form
    * is honoured by all of them or by none. The verb keeps only what is its own: how
-   * the result is shaped and how its errors are reported.
+   * the result is shaped and how its errors are reported, and the command's own parse
+   * (`prepareUpdate`), which it makes ahead of the hint check.
    */
   private async runUpdate(
     filter: Filter<T>,
     update: UpdateDocument,
     options: UpdateCoreOptions
   ): Promise<UpdateRun<T>> {
-    // Errors in the update document itself are raised even if nothing matches.
-    if (isPipelineUpdate(update)) {
-      await validateUpdatePipeline(update, options);
-    } else {
-      validateUpdateDocument(update, options.arrayFilters);
-    }
     return withLocks([this.lockKey], () => this.updateLocked(filter, update, options));
   }
 
@@ -1812,6 +1853,11 @@ export class MangoCollection<T extends Document = Document> {
     limitOne: boolean
   ): Promise<UpdateResult> {
     validateOptions(limitOne ? 'updateOne' : 'updateMany', options);
+    // Errors in the update document itself are raised even if nothing matches.
+    await this.prepareUpdate(filter, update, {
+      arrayFilters: options.arrayFilters,
+      command: 'update',
+    });
     await this.assertWriteHint(options.hint, options.upsert);
     const run = await this.runUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
@@ -1966,6 +2012,7 @@ export class MangoCollection<T extends Document = Document> {
     replacement: T,
     options: ReplaceOptions
   ): Promise<UpdateResult> {
+    prepareFilter(filter);
     await this.assertWriteHint(options.hint, options.upsert);
     return withLocks([this.lockKey], () => this.replaceLocked(filter, replacement, options));
   }
@@ -2152,6 +2199,8 @@ export class MangoCollection<T extends Document = Document> {
     options: FindOneAndDeleteOptions = {}
   ): Promise<T | null> {
     validateOptions('findOneAndDelete', options);
+    prepareFilter(filter);
+    prepareProjection(options.projection);
     await this.assertHint(options.hint);
     return withLocks([this.lockKey], async () => {
       const documents = await this.readDocuments();
@@ -2233,6 +2282,8 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<T | null> {
     validateOptions('findOneAndReplace', options);
     validateReplacement(replacement);
+    prepareFilter(filter);
+    prepareProjection(options.projection);
     await this.assertHint(options.hint, options.upsert);
 
     return withLocks([this.lockKey], async () => {
@@ -2365,6 +2416,11 @@ export class MangoCollection<T extends Document = Document> {
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
     validateOptions('findOneAndUpdate', options);
+    await this.prepareUpdate(filter, update, {
+      arrayFilters: options.arrayFilters,
+      command: 'findAndModify',
+    });
+    prepareProjection(options.projection);
     await this.assertHint(options.hint, options.upsert);
     const run = await this.runUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
@@ -2626,6 +2682,7 @@ export class MangoCollection<T extends Document = Document> {
     options: DistinctOptions = {}
   ): Promise<unknown[]> {
     validateOptions('distinct', options);
+    prepareFilter(filter);
     await this.assertHint(options.hint);
     const filtered: AsyncIterable<T> | T[] = hasTextSearch(filter)
       ? await this.filterWithTextSupport(await this.readDocuments(), filter)
