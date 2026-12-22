@@ -119,9 +119,10 @@ const NO_COLLECTIONS: AggregationDbContext = {
  * the first stage that is not allowed (72). The texts for `arrayFilters` differ by
  * command.
  *
- * MangoDB's expression parser raises few errors at parse time, so an expression
- * the server refuses (`{ $bogusOp: 1 }`) is raised only when a document is
- * processed; the stage-level errors above are raised whether or not anything matches.
+ * The allowed stages run on an empty input, so what the engine checks at parse time is
+ * raised whether or not anything matches: the stage-level errors above and the expressions of
+ * `$project`, `$addFields` and `$set` (`{ $bogusOp: 1 }`). Other operators' argument checks
+ * are still per document (docs/COMPATIBILITY.md, "Expressions are parsed at the command").
  * A disallowed stage whose own specification is also invalid is refused as
  * not allowed, not for its specification.
  */

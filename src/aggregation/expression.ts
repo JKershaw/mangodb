@@ -8,7 +8,7 @@ import { getOwn, setOwn } from '../document-utils.ts';
 import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
-import { finalError } from './stage-errors.ts';
+import { finalError, unknownOperatorError } from './stage-errors.ts';
 
 /**
  * Evaluate an aggregation expression against a document.
@@ -81,7 +81,7 @@ export function evaluateExpression(expr: unknown, doc: Document, vars?: Variable
     }
 
     if (!(op in operators)) {
-      throw new MongoServerError(`Unrecognized expression '${op}'`, 168, 'InvalidPipelineOperator');
+      throw unknownOperatorError(op);
     }
 
     const handler = operators[op as keyof typeof operators];
