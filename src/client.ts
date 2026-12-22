@@ -1,6 +1,10 @@
 import { MangoDb } from './db.ts';
 import { mkdir } from 'node:fs/promises';
-import { resolveWarnOnCollectionSize, type MangoClientOptions } from './size-warning.ts';
+import {
+  resolveClientOptions,
+  type MangoClientOptions,
+  type ResolvedClientOptions,
+} from './size-warning.ts';
 
 /**
  * MangoClient is the entry point for using MangoDB.
@@ -19,7 +23,7 @@ export class MangoClient {
   private readonly dataDir: string;
   private connected = false;
   private databases = new Map<string, MangoDb>();
-  private readonly warnOnCollectionSize: boolean;
+  private readonly options: ResolvedClientOptions;
 
   /**
    * Create a new MangoClient.
@@ -35,7 +39,7 @@ export class MangoClient {
    * ```
    */
   constructor(dataDir: string, options?: MangoClientOptions) {
-    this.warnOnCollectionSize = resolveWarnOnCollectionSize(options);
+    this.options = resolveClientOptions(options);
     this.dataDir = dataDir;
   }
 
@@ -86,12 +90,7 @@ export class MangoClient {
    */
   db(name: string): MangoDb {
     if (!this.databases.has(name)) {
-      this.databases.set(
-        name,
-        new MangoDb(this.dataDir, name, {
-          warnOnCollectionSize: this.warnOnCollectionSize,
-        })
-      );
+      this.databases.set(name, new MangoDb(this.dataDir, name, this.options));
     }
     return this.databases.get(name)!;
   }

@@ -36,14 +36,19 @@ export interface MangoClientOptions {
   warnOnCollectionSize?: boolean;
 }
 
+/** `MangoClientOptions` after validation, defaults filled in: the one shape handles pass down. */
+export type ResolvedClientOptions = Readonly<Required<MangoClientOptions>>;
+
 /**
- * Check `options` and return whether the warning is on. An unknown key or a
+ * Check `options` and return them resolved. Each of `MangoClient`, `MangoDb`
+ * and `MangoCollection` keeps this one object and hands it to every handle it
+ * builds, so a new option is added here and nowhere else. An unknown key or a
  * non-boolean value throws: a misspelt option that quietly left the warning
  * on is the bug this option exists to prevent (MAN-74: options are honoured
- * or refused).
+ * or refused). Resolving an already resolved object returns an equal one.
  */
-export function resolveWarnOnCollectionSize(options: unknown): boolean {
-  if (options === undefined) return true;
+export function resolveClientOptions(options: unknown): ResolvedClientOptions {
+  if (options === undefined) return Object.freeze({ warnOnCollectionSize: true });
   if (options === null || typeof options !== 'object' || Array.isArray(options)) {
     throw new MongoInvalidArgumentError('MangoDB options must be an object');
   }
@@ -55,11 +60,10 @@ export function resolveWarnOnCollectionSize(options: unknown): boolean {
     }
   }
   const value = (options as MangoClientOptions).warnOnCollectionSize;
-  if (value === undefined) return true;
-  if (typeof value !== 'boolean') {
+  if (value !== undefined && typeof value !== 'boolean') {
     throw new MongoInvalidArgumentError("Option 'warnOnCollectionSize' must be a boolean");
   }
-  return value;
+  return Object.freeze({ warnOnCollectionSize: value ?? true });
 }
 
 // For the life of the process: drop and recreate does not warn again.

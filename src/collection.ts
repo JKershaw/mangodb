@@ -99,9 +99,10 @@ import { IndexManager } from './index-manager.ts';
 import { withLocks, fileLockKey } from './lock-registry.ts';
 import {
   noteCollectionSize,
-  resolveWarnOnCollectionSize,
+  resolveClientOptions,
   COLLECTION_SIZE_WARNING_THRESHOLD,
   type MangoClientOptions,
+  type ResolvedClientOptions,
 } from './size-warning.ts';
 import {
   type KeyState,
@@ -363,8 +364,8 @@ export class MangoCollection<T extends Document = Document> {
    * handle and client on this file shares it.
    */
   private readonly lockKey: string;
-  /** Whether this handle reports the collection size (`src/size-warning.ts`). */
-  private readonly warnOnCollectionSize: boolean;
+  /** Resolved client options; handed to every handle this one builds (`src/size-warning.ts`). */
+  private readonly options: ResolvedClientOptions;
 
   /**
    * Create a new MangoCollection instance.
@@ -385,7 +386,7 @@ export class MangoCollection<T extends Document = Document> {
     collectionName: string,
     options?: MangoClientOptions
   ) {
-    this.warnOnCollectionSize = resolveWarnOnCollectionSize(options);
+    this.options = resolveClientOptions(options);
     // Both names are caller input that becomes a path (MAN-59): validated
     // here, and every path built through `src/storage-paths.ts`, so each way
     // to reach a file (CRUD, drop, indexes, rename, the aggregation stages)
@@ -412,14 +413,15 @@ export class MangoCollection<T extends Document = Document> {
     return `${this.dbName}.${this.name}`;
   }
 
-  /** The options a handle built from this one inherits (`$lookup`, `$out`, `$merge`, `rename`). */
-  private sizeOptions(): MangoClientOptions {
-    return { warnOnCollectionSize: this.warnOnCollectionSize };
-  }
-
   /** Report a live-document count seen at a read or write (`src/size-warning.ts`). */
   private noteSize(count: number, exact: boolean): void {
-    noteCollectionSize(this.warnOnCollectionSize, this.lockKey, this.namespace, count, exact);
+    noteCollectionSize(
+      this.options.warnOnCollectionSize,
+      this.lockKey,
+      this.namespace,
+      count,
+      exact
+    );
   }
 
   /** Whether the collection exists: a data file or an index file is there. */
@@ -1608,7 +1610,7 @@ export class MangoCollection<T extends Document = Document> {
       // Prefixes runtime errors the way the server does (MAN-13).
       namespace: `${this.dbName}.${this.name}`,
       getCollection: (name: string, db?: string) => {
-        return new MangoCollection(this.dataDir, db ?? this.dbName, name, this.sizeOptions());
+        return new MangoCollection(this.dataDir, db ?? this.dbName, name, this.options);
       },
       getGeoIndexes: async () => {
         return this.indexManager.getGeoIndexes();
@@ -2960,7 +2962,7 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       // Return new collection instance
-      return new MangoCollection(this.dataDir, this.dbName, newName, this.sizeOptions());
+      return new MangoCollection(this.dataDir, this.dbName, newName, this.options);
     });
   }
 }
