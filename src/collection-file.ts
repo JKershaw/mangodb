@@ -43,7 +43,7 @@
  * `streamStoredEntries` is the only parser of collection files; `readDocuments`,
  * cursors, counters and `db.stats()` all go through it.
  */
-import { createReadStream } from 'node:fs';
+import { createReadStream, type BigIntStats } from 'node:fs';
 import { open, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -485,8 +485,7 @@ export async function writeCollectionFile(
  */
 export async function fileStamp(path: string): Promise<string> {
   try {
-    const s = await stat(path, { bigint: true });
-    return `${s.ino}:${s.size}:${s.mtimeNs}`;
+    return stampOf(await stat(path, { bigint: true }));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
     throw error;
@@ -712,7 +711,7 @@ export async function appendFrame(
     at += await writeAt(handle, 'commit', commitLine(documentLines.length) + '\n', at);
     await appendStep('sync-commit');
     await handle.sync();
-    rememberClean(key, await stampOf(handle));
+    rememberClean(key, stampOf(await handle.stat({ bigint: true })));
     return 'appended';
   } catch (error) {
     if (rollbackTo >= 0) {
@@ -720,7 +719,7 @@ export async function appendFrame(
         await appendStep('truncate');
         await handle.truncate(rollbackTo);
         await handle.sync();
-        rememberClean(key, await stampOf(handle));
+        rememberClean(key, stampOf(await handle.stat({ bigint: true })));
       } catch {
         // Cannot take the bytes back: they may or may not be a whole frame. Not
         // knowing the file's end, the next writer recovers it before writing.
@@ -734,7 +733,7 @@ export async function appendFrame(
   }
 }
 
-async function stampOf(handle: FileHandle): Promise<string> {
-  const s = await handle.stat({ bigint: true });
+/** The one spelling of a stamp, from a `stat` taken with `bigint: true`. */
+function stampOf(s: BigIntStats): string {
   return `${s.ino}:${s.size}:${s.mtimeNs}`;
 }
