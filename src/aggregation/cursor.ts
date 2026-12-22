@@ -30,6 +30,7 @@ import {
   parseAccumulator,
   parseAccumulatorFields,
   parseGroupSpec,
+  type Accumulator,
   type AccumulatorField,
 } from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
@@ -94,9 +95,7 @@ const KNOWN_STAGES = new Set([
 ]);
 
 /** A fresh accumulator for each parsed field of a group, bucket or output specification. */
-function buildAccumulators(
-  fields: readonly AccumulatorField[]
-): Map<string, ReturnType<typeof createAccumulator>> {
+function buildAccumulators(fields: readonly AccumulatorField[]): Map<string, Accumulator> {
   return new Map(fields.map(({ field, accumulator }) => [field, accumulatorFor(accumulator)]));
 }
 
@@ -1033,10 +1032,7 @@ export class AggregationCursor<T extends Document = Document> {
     // raised before any document is read. An accumulator is parsed once and built per group.
     const accumulatorFields = parseGroupSpec(groupSpec);
 
-    const groups = new Map<
-      string,
-      { _id: unknown; accumulators: Map<string, ReturnType<typeof createAccumulator>> }
-    >();
+    const groups = new Map<string, { _id: unknown; accumulators: Map<string, Accumulator> }>();
 
     for (const doc of docs) {
       // A key that evaluates to missing groups under null, as on the server.
@@ -2753,7 +2749,7 @@ export class AggregationCursor<T extends Document = Document> {
       {
         _id: unknown;
         docs: Document[];
-        accumulators: Map<string, ReturnType<typeof createAccumulator>>;
+        accumulators: Map<string, Accumulator>;
       }
     >();
 
@@ -2927,7 +2923,7 @@ export class AggregationCursor<T extends Document = Document> {
       min: unknown;
       max: unknown;
       docs: Document[];
-      accumulators: Map<string, ReturnType<typeof createAccumulator>>;
+      accumulators: Map<string, Accumulator>;
     }> = [];
 
     for (let i = 0; i < numBuckets; i++) {

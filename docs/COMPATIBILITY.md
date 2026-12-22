@@ -667,7 +667,7 @@ Known gaps in the parse:
   `$dateFromParts`, `$dateToParts`, `$dateFromString` and `$dateToString`, whose result is
   therefore always UTC; `$year` and the other extractors refuse the `{date, timezone}` form that
   names one (code 72). `$dateFromString` also ignores `format`.
-- A stage other than those three, a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
+- A stage other than `$project`, `$addFields`, `$set`, `$group` and `$setWindowFields` (the last two only for their accumulators), a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
   `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
 - When one expression has two errors, the walk raises an operator's argument error before one
   inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the
