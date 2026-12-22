@@ -1,5 +1,48 @@
 /**
- * Operator registry - maps operator names to handler functions.
+ * Operator registry - maps operator names to handler functions, and the migrated ones to
+ * their parse functions.
+ *
+ * The parse contract (MAN-47, piece 3)
+ * ------------------------------------
+ * The server parses a command's expressions before it runs anything: an invalid argument is
+ * refused on an absent collection, an empty one, or in a branch no document takes. MangoDB
+ * keeps one definition of each operator's argument rules and reads them twice, with and
+ * without a document:
+ *
+ * 1. An operator owns ONE parse function, `parseX(args: unknown): XParsed`, in its own file.
+ *    It never sees a document, evaluates nothing and has no side effects. It holds every
+ *    argument check that does not need a value: arity, named parameters, argument form,
+ *    which sub-values are expressions, the names it binds, and checks on a constant argument
+ *    (a regex, a `$type` alias, a date format). It throws `expressionParseError` (so the
+ *    stage prefix and the parse phase are the error's own, not a list of codes) with the
+ *    server's code and message, probed from a server (docs/areas/errors.md).
+ * 2. It returns a plain object. Each sub-expression of the operator is an `Operand`
+ *    (`operand(expr, binds?)`), alone, in an array or in a nested plain object; other fields
+ *    are data. Operands are set in the order the server parses them, which is the order the
+ *    walk descends in. `binds` lists the variables the operator binds INSIDE that operand,
+ *    in order, and nothing else is in scope there beyond what the enclosing expression has.
+ * 3. The handler `evalX(args, doc, vars, evaluate)` calls `parseX(args)` first, then
+ *    evaluates only the operands it was given, and gets the variables it binds from
+ *    `bound(vars, operand, values)`, one value per name in `operand.binds`. So the evaluator
+ *    cannot bind a name the walk does not know, and the walk cannot miss an operand the
+ *    evaluator reads.
+ * 4. `parsers` below lists the operators that follow 1-3. the walk
+ *    (`../parse.ts`) calls them without a document, descends into every operand (the untaken
+ *    branch of a `$cond` too) with the names in scope, treats `$literal` and BSON values as
+ *    data, and adds only what no operator owns: unknown operators (168), field path and
+ *    variable name syntax, undefined variables (17276) and object literals. An operator
+ *    that is not in `parsers` is descended into leniently and keeps its per-document
+ *    checks; the allow-list in test/integration/errors/parse-time-allow-list.ts names them.
+ *
+ * To migrate an operator: add its oracle rows first (red, `owner` set), write `parseX`,
+ * make the handler use it, add it to `parsers`, delete its allow-list entry and the rows'
+ * `owner`. Exemplars: `$cond`, `$ifNull`, `$switch`, `$let` (conditional.ts), `$map`,
+ * `$filter` and `$reduce` (array.ts); `test/unit/expression-parse.test.ts` pins that the
+ * handler and the walk agree for them.
+ *
+ * Known limit: when one expression has two errors the walk raises its own first (an
+ * operator's argument errors before any error inside its operands), where the server
+ * interleaves them in its parse order. A single error is always the server's.
  */
 import * as arithmetic from './arithmetic.ts';
 import * as string from './string.ts';
@@ -174,4 +217,18 @@ export const operators = {
   $atanh: trigonometry.evalAtanh,
   $degreesToRadians: trigonometry.evalDegreesToRadians,
   $radiansToDegrees: trigonometry.evalRadiansToDegrees,
+};
+
+/**
+ * Parse functions of the migrated operators (see the contract at the top). A parse function
+ * returns the operator's operands; the walk visits every one of them.
+ */
+export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | undefined>> = {
+  $cond: conditional.parseCond,
+  $ifNull: conditional.parseIfNull,
+  $switch: conditional.parseSwitch,
+  $let: conditional.parseLet,
+  $map: array.parseMap,
+  $filter: array.parseFilter,
+  $reduce: array.parseReduce,
 };

@@ -7,6 +7,8 @@ import { compareValues, getOwn, setOwn } from '../../document-utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { operand, bound, checkVariableName, type Operand } from '../operand.ts';
 
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
@@ -243,16 +245,58 @@ export function evalConcatArrays(
   return (arrays as unknown[][]).flat();
 }
 
+/**
+ * The name `$map` and `$filter` bind, from their `as` parameter: `this` when absent. The
+ * server reads anything but a string as an empty name.
+ */
+function parseAs(args: Record<string, unknown>): string {
+  if (!('as' in args)) return 'this';
+  const name = typeof args.as === 'string' ? args.as : '';
+  checkVariableName(name, 'write');
+  return name;
+}
+
+function isObjectArgument(args: unknown): args is Record<string, unknown> {
+  return typeof args === 'object' && args !== null && !Array.isArray(args);
+}
+
+export interface FilterParsed {
+  input: Operand;
+  /** Binds `as` (`this` by default). */
+  cond: Operand;
+  /** Accepted, as the server does, and not yet acted on (see `evalFilter`). */
+  limit?: Operand;
+}
+
+/** `{$filter: {input, as, cond, limit}}`. */
+export function parseFilter(args: unknown): FilterParsed {
+  if (!isObjectArgument(args)) {
+    throw expressionParseError('$filter only supports an object as its argument', 28646);
+  }
+  for (const key of Object.keys(args)) {
+    if (key !== 'input' && key !== 'as' && key !== 'cond' && key !== 'limit') {
+      throw expressionParseError(`Unrecognized parameter to $filter: ${key}`, 28647);
+    }
+  }
+  if (!('input' in args)) throw expressionParseError("Missing 'input' parameter to $filter", 28648);
+  if (!('cond' in args)) throw expressionParseError("Missing 'cond' parameter to $filter", 28650);
+  const name = parseAs(args);
+  const parsed: FilterParsed = {
+    input: operand(args.input),
+    cond: operand(args.cond, [name]),
+  };
+  if ('limit' in args) parsed.limit = operand(args.limit);
+  return parsed;
+}
+
 export function evalFilter(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const spec = args as { input: unknown; as?: string; cond: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const varName = spec.as || 'this';
-  const condExpr = spec.cond;
+  const parsed = parseFilter(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
 
   if (input === null || input === undefined) {
     return null;
@@ -265,14 +309,33 @@ export function evalFilter(
 
   const result: unknown[] = [];
   for (const item of input) {
-    const newVars = { ...vars, [varName]: item };
-    const condResult = evaluate(condExpr, doc, newVars);
-    if (condResult) {
+    if (evaluate(parsed.cond.expr, doc, bound(vars, parsed.cond, [item]))) {
       result.push(item);
     }
   }
 
   return result;
+}
+
+export interface MapParsed {
+  input: Operand;
+  /** Binds `as` (`this` by default). */
+  in: Operand;
+}
+
+/** `{$map: {input, as, in}}`. */
+export function parseMap(args: unknown): MapParsed {
+  if (!isObjectArgument(args)) {
+    throw expressionParseError('$map only supports an object as its argument', 16878);
+  }
+  for (const key of Object.keys(args)) {
+    if (key !== 'input' && key !== 'as' && key !== 'in') {
+      throw expressionParseError(`Unrecognized parameter to $map: ${key}`, 16879);
+    }
+  }
+  if (!('input' in args)) throw expressionParseError("Missing 'input' parameter to $map", 16880);
+  if (!('in' in args)) throw expressionParseError("Missing 'in' parameter to $map", 16882);
+  return { input: operand(args.input), in: operand(args.in, [parseAs(args)]) };
 }
 
 export function evalMap(
@@ -281,10 +344,8 @@ export function evalMap(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const spec = args as { input: unknown; as?: string; in: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const varName = spec.as || 'this';
-  const inExpr = spec.in;
+  const parsed = parseMap(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
 
   if (input === null || input === undefined) {
     return null;
@@ -297,12 +358,40 @@ export function evalMap(
 
   const result: unknown[] = [];
   for (const item of input) {
-    const newVars = { ...vars, [varName]: item };
-    const mappedValue = evaluate(inExpr, doc, newVars);
-    result.push(mappedValue);
+    result.push(evaluate(parsed.in.expr, doc, bound(vars, parsed.in, [item])));
   }
 
   return result;
+}
+
+export interface ReduceParsed {
+  input: Operand;
+  initialValue: Operand;
+  /** Binds `value` (the accumulator) and `this` (the element). */
+  in: Operand;
+}
+
+/** `{$reduce: {input, initialValue, in}}`; operands in the order written. */
+export function parseReduce(args: unknown): ReduceParsed {
+  if (!isObjectArgument(args)) {
+    throw expressionParseError(
+      `$reduce requires an object as an argument, found: ${getBSONTypeName(args)}`,
+      40075
+    );
+  }
+  const parsed: Partial<ReduceParsed> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'input') parsed.input = operand(value);
+    else if (key === 'initialValue') parsed.initialValue = operand(value);
+    else if (key === 'in') parsed.in = operand(value, ['value', 'this']);
+    else throw expressionParseError(`$reduce found an unknown argument: ${key}`, 40076);
+  }
+  if (!parsed.input) throw expressionParseError("$reduce requires 'input' to be specified", 40077);
+  if (!parsed.initialValue) {
+    throw expressionParseError("$reduce requires 'initialValue' to be specified", 40078);
+  }
+  if (!parsed.in) throw expressionParseError("$reduce requires 'in' to be specified", 40079);
+  return parsed as ReduceParsed;
 }
 
 export function evalReduce(
@@ -311,10 +400,9 @@ export function evalReduce(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  const spec = args as { input: unknown; initialValue: unknown; in: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const initialValue = evaluate(spec.initialValue, doc, vars);
-  const inExpr = spec.in;
+  const parsed = parseReduce(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
+  const initialValue = evaluate(parsed.initialValue.expr, doc, vars);
 
   if (input === null || input === undefined) {
     return null;
@@ -333,8 +421,7 @@ export function evalReduce(
 
   let value = initialValue;
   for (const item of input) {
-    const newVars = { ...vars, value, this: item };
-    value = evaluate(inExpr, doc, newVars);
+    value = evaluate(parsed.in.expr, doc, bound(vars, parsed.in, [value, item]));
   }
 
   return value;

@@ -20,6 +20,7 @@ import type {
 } from '../types.ts';
 import type { AggregationDbContext, MergeDecision } from './types.ts';
 import { evaluateExpression } from './expression.ts';
+import { EXPRESSION_STAGES, prepareStageExpressions } from './parse.ts';
 import { resolveFieldPath } from './field-path.ts';
 import { createAccumulator } from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
@@ -341,6 +342,26 @@ export class AggregationCursor<T extends Document = Document> {
   }
 
   /**
+   * Parse the expressions of `$project`, `$addFields` and `$set` before any stage runs, as
+   * the server does: a malformed one is refused whether or not a document reaches it. Other
+   * stages are not prepared yet (MAN-47 piece 10). A sub-pipeline is not either: its `$lookup`
+   * `let` values are substituted into it as data, so its scope is the parent's to prepare.
+   */
+  private prepareExpressions(): void {
+    if (this.subPipeline) return;
+    for (const stage of this.pipeline) {
+      const name = Object.keys(stage)[0];
+      if (!EXPRESSION_STAGES.has(name)) continue;
+      const spec = (stage as unknown as Record<string, unknown>)[name];
+      try {
+        prepareStageExpressions(name as '$project' | '$addFields' | '$set', spec);
+      } catch (err) {
+        throw wrapStageError(err, name, this.namespace, spec);
+      }
+    }
+  }
+
+  /**
    * Get system variables for a document.
    * Uses shared $$NOW date for consistency across pipeline.
    */
@@ -353,6 +374,7 @@ export class AggregationCursor<T extends Document = Document> {
     this.pipelineNow = new Date();
 
     this.validatePipeline();
+    this.prepareExpressions();
 
     // $merge can only be the last stage. The server checks its target before any
     // stage runs, so an upstream failure comes after a missing unique index.
