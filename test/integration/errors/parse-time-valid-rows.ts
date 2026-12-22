@@ -1034,4 +1034,136 @@ lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
 lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);
 
+// Family 4f: accumulators (MAN-94). Valid in `$group`, in window functions, in `$bucket` and
+// `$bucketAuto` `output`, and as expressions; the arguments the new parse must still accept.
+valid('accumulators/group-every-accumulator', [
+  {
+    $group: {
+      _id: '$b',
+      sum: { $sum: '$a' },
+      sumOne: { $sum: 1 },
+      sumExpr: { $sum: { $ifNull: ['$a', 1] } },
+      avg: { $avg: '$a' },
+      min: { $min: '$a' },
+      max: { $max: '$a' },
+      first: { $first: '$a' },
+      last: { $last: '$a' },
+      push: { $push: '$a' },
+      pushObject: { $push: { a: '$a', n: { $ifNull: ['$a', 1] }, b: '$$CURRENT.b' } },
+      pushLiteral: { $push: { $literal: { $x: 1 } } },
+      pushRoot: { $push: '$$ROOT' },
+      set: { $addToSet: '$b' },
+      count: { $count: {} },
+      sdPop: { $stdDevPop: '$a' },
+      sdSamp: { $stdDevSamp: '$a' },
+      merged: { $mergeObjects: '$o' },
+      sumArray: { $sum: '$arr' },
+    },
+  },
+  SORT_ID,
+]);
+valid('accumulators/group-id-forms', [
+  {
+    $group: {
+      _id: { k: '$k', n: { $ifNull: ['$a', 1] }, now: { $literal: '$$no' } },
+      c: { $sum: 1 },
+    },
+  },
+  { $sort: { c: 1, '_id.k': 1 } },
+]);
+valid('accumulators/group-count-only', [{ $group: { _id: null, n: { $count: {} } } }]);
+valid('accumulators/group-no-accumulators', [{ $group: { _id: '$k' } }, SORT_ID]);
+valid('accumulators/group-in-untaken-branch', [
+  {
+    $group: {
+      _id: { $cond: [true, 1, { $sum: ['$a'] }] },
+      n: { $sum: { $cond: [true, 1, { $sum: '$a' }] } },
+    },
+  },
+]);
+valid('accumulators/expression-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      list: { $sum: ['$a', '$b'] },
+      one: { $sum: '$a' },
+      array: { $avg: '$arr' },
+      listOfArray: { $sum: [['$a', '$b']] },
+      emptyList: { $sum: [] },
+      min: { $min: ['$a', '$b'] },
+      max: { $max: '$arr' },
+      sdPop: { $stdDevPop: '$arr' },
+      sdSamp: { $stdDevSamp: ['$arr'] },
+      object: { $sum: { a: 1 } },
+      untaken: { $cond: [true, 1, { $avg: ['$a', '$b'] }] },
+    },
+  },
+]);
+valid('accumulators/window-functions', [
+  {
+    $setWindowFields: {
+      partitionBy: '$k',
+      sortBy: { a: 1 },
+      output: {
+        sum: { $sum: '$a', window: { documents: ['unbounded', 'current'] } },
+        sumList: { $sum: ['$a', '$b'], window: { documents: ['unbounded', 'current'] } },
+        avg: { $avg: '$a', window: { documents: ['unbounded', 'current'] } },
+        min: { $min: '$a' },
+        max: { $max: '$arr' },
+        first: { $first: '$a', window: { documents: ['unbounded', 'current'] } },
+        last: { $last: '$a', window: { documents: ['unbounded', 'current'] } },
+        push: { $push: { a: '$a' }, window: { documents: ['unbounded', 'current'] } },
+        set: { $addToSet: '$b', window: { documents: ['unbounded', 'current'] } },
+        count: { $count: {}, window: { documents: ['unbounded', 'current'] } },
+        sdPop: { $stdDevPop: '$a', window: { documents: ['unbounded', 'current'] } },
+        sdSamp: { $stdDevSamp: '$a', window: { documents: ['unbounded', 'current'] } },
+      },
+    },
+  },
+  SORT_ID,
+]);
+valid('accumulators/bucket-output', [
+  {
+    $bucket: {
+      groupBy: '$a',
+      boundaries: [0, 3, 10],
+      default: 'other',
+      output: { n: { $sum: 1 }, total: { $sum: '$a' }, c: { $count: {} }, all: { $push: '$a' } },
+    },
+  },
+]);
+valid('accumulators/bucketAuto-output', [
+  {
+    $bucketAuto: {
+      groupBy: '$a',
+      buckets: 1,
+      output: { n: { $sum: 1 }, total: { $sum: '$a' }, all: { $push: '$a' } },
+    },
+  },
+]);
+valid('accumulators/group-in-facet', [
+  { $facet: { f: [{ $group: { _id: null, n: { $sum: 1 }, all: { $push: '$a' } } }] } },
+]);
+valid('accumulators/group-in-unionWith', [
+  { $unionWith: { coll: OTHER, pipeline: [{ $group: { _id: null, t: { $sum: '$v' } } }] } },
+  SORT_ID,
+]);
+// A `$lookup` `let` value is substituted into the sub-pipeline as data before it runs; the
+// sub-pipeline's `$group` is parsed, never walked, so the value is not read as an expression.
+valid('accumulators/group-in-lookup-with-let', [
+  {
+    $lookup: {
+      from: OTHER,
+      let: { kv: '$k' },
+      pipeline: [
+        { $match: { $expr: { $eq: ['$k', '$$kv'] } } },
+        { $group: { _id: '$$kv', total: { $sum: '$v' }, keys: { $push: '$$kv' } } },
+      ],
+      as: 'joined',
+    },
+  },
+  SORT_ID,
+]);
+
 export const VALID_ROWS: readonly ValidRow[] = rows;

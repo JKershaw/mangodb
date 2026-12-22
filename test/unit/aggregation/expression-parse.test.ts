@@ -128,6 +128,13 @@ const SAMPLES: Record<string, unknown[]> = {
     { value: '$$REMOVE', input: { a: '$a' }, field: 'a' },
   ],
   $mergeObjects: [[], { a: '$$outerVar' }, [{ a: '$a' }, { b: '$$outerVar' }, null]],
+  // Accumulators as expressions (MAN-94): a list of operands, or one
+  $sum: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]], { a: '$$outerVar' }],
+  $avg: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]]],
+  $min: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]]],
+  $max: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]]],
+  $stdDevPop: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]]],
+  $stdDevSamp: [[], '$a', ['$a', '$$outerVar'], [['$a', 1]]],
   $cond: [['$a', 1, 2], { if: '$a', then: 'yes', else: 'no' }, [0, 1, 2]],
   $ifNull: [
     ['$missing', '$a'],

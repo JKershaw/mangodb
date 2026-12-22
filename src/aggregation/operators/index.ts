@@ -356,6 +356,13 @@ export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | und
   $atanh: trigonometry.parseAtanh,
   $degreesToRadians: trigonometry.parseDegreesToRadians,
   $radiansToDegrees: trigonometry.parseRadiansToDegrees,
+  // Accumulators as expressions (MAN-94)
+  $sum: accumulators.parseSum,
+  $avg: accumulators.parseAvg,
+  $min: accumulators.parseMin,
+  $max: accumulators.parseMax,
+  $stdDevPop: accumulators.parseStdDevPop,
+  $stdDevSamp: accumulators.parseStdDevSamp,
   // Conditional and array exemplars (MAN-88)
   $cond: conditional.parseCond,
   $ifNull: conditional.parseIfNull,

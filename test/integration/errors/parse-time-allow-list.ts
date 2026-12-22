@@ -19,14 +19,6 @@
 import type { Owner } from './parse-time-oracle-rows.ts';
 
 export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
-  'piece-9': [
-    'operator:$avg',
-    'operator:$max',
-    'operator:$min',
-    'operator:$stdDevPop',
-    'operator:$stdDevSamp',
-    'operator:$sum',
-  ],
   'piece-10': [
     'stage:$bucket',
     'stage:$bucketAuto',
