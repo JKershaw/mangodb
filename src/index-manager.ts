@@ -18,6 +18,7 @@ import { documentKeys } from './index-keys.ts';
 
 import { matchesFilter } from './query-matcher.ts';
 import type { RangeBounds } from './query-analyzer.ts';
+import type { KeyState } from './key-state.ts';
 
 /**
  * Result of getGeoIndexInfo() describing a geo index.
@@ -1224,15 +1225,76 @@ export class IndexManager {
   }
 
   /**
+   * Add the unique keys of stored documents to `sets` (one set per unique
+   * index, already present), skipping the documents named in `excludeIds`.
+   * The one place a stored document becomes keys, whether the documents are an
+   * array a write already holds or what a streaming read yields.
+   */
+  private addStoredKeys<T extends Document>(
+    sets: Map<string, Set<string>>,
+    uniqueIndexes: IndexInfo[],
+    docs: Iterable<T>,
+    excludeIds: Set<string> = new Set()
+  ): void {
+    for (const doc of docs) {
+      const docId = (doc as { _id?: unknown })._id;
+      if (docId !== undefined && excludeIds.size > 0) {
+        const idStr = isObjectIdLike(docId) ? docId.toHexString() : String(docId);
+        if (excludeIds.has(idStr)) {
+          continue;
+        }
+      }
+      for (const idx of uniqueIndexes) {
+        let docKeys: IndexKey[];
+        try {
+          docKeys = this.indexKeysFor(doc, idx);
+        } catch (error) {
+          // A document already stored with parallel arrays (an older data file)
+          // has no keys to clash with; it is not the write's failure.
+          if (error instanceof MongoServerError && error.code === 171) continue;
+          throw error;
+        }
+        const keys = sets.get(idx.name)!;
+        for (const key of docKeys) keys.add(key.keyStr);
+      }
+    }
+  }
+
+  /**
+   * The key state of a collection's stored documents: for each unique index
+   * (the _id index included), the keys they hold. `docs` is the collection as
+   * one read gave it, an array or a stream.
+   */
+  async buildKeySets<T extends Document>(
+    docs: Iterable<T> | AsyncIterable<T>
+  ): Promise<Map<string, Set<string>>> {
+    const indexes = await this.loadIndexes();
+    const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
+    const sets = new Map<string, Set<string>>();
+    for (const idx of uniqueIndexes) sets.set(idx.name, new Set());
+    if (Symbol.asyncIterator in docs) {
+      for await (const doc of docs) this.addStoredKeys(sets, uniqueIndexes, [doc]);
+    } else {
+      this.addStoredKeys(sets, uniqueIndexes, docs);
+    }
+    return sets;
+  }
+
+  /**
    * Like {@link checkUniqueConstraints}, but reports which documents fail:
    * each document is checked against the existing ones and the documents
    * before it that passed (as a bulk insert would apply them).
+   *
+   * The existing keys come from `existing`: the stored documents (updates,
+   * deletes, `$out`), or a {@link KeyState} when the caller holds one (inserts),
+   * in which case the keys of the documents accepted here are added to it.
+   * Everything after that is one body, so both sources give the same errors.
    * @param stopAtFirst - Stop at the first failure (an ordered write)
    * @returns The failures, by position in `docs`
    */
   async collectWriteErrors<T extends Document>(
     docs: T[],
-    existingDocs: T[],
+    existing: T[] | KeyState,
     excludeIds: Set<string> = new Set(),
     stopAtFirst = false
   ): Promise<Array<{ index: number; error: MongoServerError }>> {
@@ -1245,30 +1307,22 @@ export class IndexManager {
     // The _id index is always unique.
     const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
 
-    const existingValues = new Map<string, Set<string>>();
-    if (docs.length > 0) {
+    let existingValues: Map<string, Set<string>>;
+    if (Array.isArray(existing)) {
+      existingValues = new Map();
+      if (docs.length > 0) {
+        for (const idx of uniqueIndexes) existingValues.set(idx.name, new Set());
+        this.addStoredKeys(existingValues, uniqueIndexes, existing, excludeIds);
+      }
+    } else {
+      // Key state: the sets are the stored keys already. The loop below adds
+      // the keys of the documents it accepts, so the state ends up as the
+      // array source would have after the same write.
+      existingValues = existing.sets;
       for (const idx of uniqueIndexes) {
-        const keys = new Set<string>();
-        for (const doc of existingDocs) {
-          const docId = (doc as { _id?: unknown })._id;
-          if (docId !== undefined && excludeIds.size > 0) {
-            const idStr = isObjectIdLike(docId) ? docId.toHexString() : String(docId);
-            if (excludeIds.has(idStr)) {
-              continue;
-            }
-          }
-          let docKeys: IndexKey[];
-          try {
-            docKeys = this.indexKeysFor(doc, idx);
-          } catch (error) {
-            // A document already stored with parallel arrays (an older data file)
-            // has no keys to clash with; it is not the write's failure.
-            if (error instanceof MongoServerError && error.code === 171) continue;
-            throw error;
-          }
-          for (const key of docKeys) keys.add(key.keyStr);
+        if (!existingValues.has(idx.name)) {
+          throw new Error(`Key state does not cover unique index ${idx.name}`);
         }
-        existingValues.set(idx.name, keys);
       }
     }
 
