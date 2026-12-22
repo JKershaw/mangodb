@@ -1979,7 +1979,7 @@ add({
     16020,
     'Invalid $set :: caused by :: Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.'
   ),
-  note: 'green since MAN-91: validating an update pipeline runs the cursor, whose expression walk reaches $arrayElemAt',
+  note: 'green since MAN-91, kept green by MAN-96: the update command prepares its stages with the walk aggregate makes, which reaches $arrayElemAt',
 });
 add({
   id: 'update-pipeline/$set/unknown-operator',
@@ -1987,7 +1987,7 @@ add({
   operand: [{ $set: { x: { $nope: 1 } } }],
   covers: ['stage:$set'],
   expected: write(168, "Invalid $set :: caused by :: Unrecognized expression '$nope'"),
-  note: 'green since MAN-88: validating an update pipeline runs the cursor, whose expression walk raises it',
+  note: 'green since MAN-88, kept green by MAN-96: the update command prepares its stages with the walk aggregate makes, which raises it',
 });
 
 // MAN-96 (piece 11): the same malformed update pipeline through every entry point that takes
