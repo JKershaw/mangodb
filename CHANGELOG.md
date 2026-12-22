@@ -64,7 +64,9 @@ named when it is cut.
   earlier version, or a `mongoexport --jsonArray` file) is still read, and its first write
   converts it. Back up the data folder before upgrading: 0.2.0 throws `SyntaxError: Expected a
   JSON array in <file>` on a converted file and leaves it alone. To go back, or to give a tool an
-  array, convert a file that no process is writing:
+  array, convert a file that no process is writing and whose line 1 is the header
+  `{"mangodb":"ndjson","v":1}` (a file that is still a JSON array needs no conversion, and the
+  command below would drop its first document):
 
   ```bash
   tail -n +2 users.json | grep -v '^\[' | jq -s . > users.array.json
