@@ -105,8 +105,9 @@ function fieldPathDisplay(path: string): string {
 /**
  * The name `$setField`'s `field` stands for: a constant string, a plain one or `{$literal: s}`.
  * The server checks this once every operand is parsed, so an error inside another operand comes
- * first (the walk runs this as the operand's `check`; the handler runs it again, which is where
- * a field path to a variable only a binder defines is refused). A field path is 4161108,
+ * first (the walk runs this as the operand's `check`, so a field path to a variable a binder defines
+ * is refused at the command too; the handler runs it again before it uses the value). A field
+ * path is 4161108,
  * any other expression (an object, an array, an operator but `$literal`) 4161106, and a
  * constant that is not a string 4161107.
  */
