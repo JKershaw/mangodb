@@ -32,6 +32,7 @@ import {
   type TestCollection,
 } from '../../test-harness.ts';
 import { ScanBaseline, indexLookups, scanOnTwin } from './scan-baseline.ts';
+import { makeRandom } from './seeded-random.ts';
 
 type Doc = { _id: unknown; [field: string]: unknown };
 type Filter = Record<string, unknown>;
@@ -96,18 +97,6 @@ async function assertSameAsScan(
 }
 
 // ==================== seeded generator ====================
-
-/** mulberry32: small deterministic PRNG. */
-function makeRandom(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 class Gen {
   private readonly next: () => number;

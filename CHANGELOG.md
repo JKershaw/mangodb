@@ -124,6 +124,12 @@ named when it is cut.
 
 ### Changed
 
+- `insertOne` and `insertMany` check `_id` and unique keys against resident key state (one set of
+  keys per unique index and collection, valid only for the stamp of the files it was built from)
+  instead of the stored documents, so a warm insert no longer rebuilds every key set. Errors,
+  their order and partial-success rules are unchanged; at most 1,000,000 keys stay resident, least
+  recently used first out, and an outside edit of the files rebuilds the state. No file-format
+  change (MAN-82, the first step of MAN-44).
 - `find()` cursors that are iterated (`for await`, `next`, `hasNext`, `forEach`, `stream`) on a
   plain scan read the file as they go and stop once `skip` + `limit` matches are found, and
   `findOne()` without a sort stops at the first match. `countDocuments`, `distinct`,

@@ -87,6 +87,13 @@ import {
 
 import { IndexManager } from './index-manager.ts';
 import { withLocks, fileLockKey } from './lock-registry.ts';
+import {
+  type KeyState,
+  takeKeyState,
+  putKeyState,
+  discardKeyState,
+  buildKeyState,
+} from './key-state.ts';
 import type { MergeDecision } from './aggregation/types.ts';
 import { analyzeQuery, type IndexScanPlan } from './query-analyzer.ts';
 
@@ -555,6 +562,10 @@ export class MangoCollection<T extends Document = Document> {
   }
 
   private async writeDocuments(documents: T[]): Promise<void> {
+    // Every rewrite changes the keys of the file in ways the key state does
+    // not follow (updates, deletes, `$out`): forget it before the file moves.
+    // Inserts hold their state outside the map and put it back afterwards.
+    discardKeyState(this.lockKey);
     await mkdir(this.dbDir, { recursive: true });
 
     // Atomic write: write to temp file, then rename
@@ -1095,19 +1106,87 @@ export class MangoCollection<T extends Document = Document> {
    * when given, is the collection as it read it under that hold.
    */
   private async insertOneLocked(doc: T, documents?: T[]): Promise<InsertOneResult> {
-    documents ??= await this.readDocuments();
-
     const docWithId = this.withGeneratedId(doc);
+    const checked = await this.validateInserts([docWithId], true, documents);
+    if (checked.errors.length > 0) {
+      // The validator took back the keys it had added: the state is as it was.
+      this.keepKeyState(checked.state);
+      throw checked.errors[0].error;
+    }
 
-    await this.indexManager.checkUniqueConstraints([docWithId], documents);
-
-    documents.push(docWithId);
-    await this.writeDocuments(documents);
+    await this.appendDocuments(checked, [docWithId]);
 
     return {
       acknowledged: true,
       insertedId: (docWithId as unknown as { _id: ObjectId })._id,
     };
+  }
+
+  /**
+   * Check `docs` for insertion against the collection's unique indexes
+   * (`_id` included). The caller holds this file's lock.
+   *
+   * With `documents` (the caller already read the collection) the keys come
+   * from them. Otherwise they come from resident key state when it was built
+   * from the files as they are now (no read at all); failing that the
+   * collection is read once, the state is built from that read, and the
+   * same validator runs on it. Either way `collectWriteErrors` is the one body
+   * (MAN-82). `state` is the state the validator updated, or null when there
+   * is none (the documents were given, or the files changed during the read);
+   * the caller owns it and must `keepKeyState` it, or drop it by not doing so.
+   */
+  private async validateInserts(
+    docs: T[],
+    ordered: boolean,
+    documents?: T[]
+  ): Promise<{
+    errors: Array<{ index: number; error: MongoServerError }>;
+    state: KeyState | null;
+    documents: T[] | undefined;
+  }> {
+    let state: KeyState | null = null;
+    if (documents === undefined) {
+      const stamp = await this.storageStamp();
+      state = takeKeyState(this.lockKey, stamp) ?? null;
+      if (!state) {
+        const read = await this.readDocumentsWithStamp();
+        const stored = read.documents;
+        documents = stored;
+        if (read.stamp !== null) {
+          state = await buildKeyState(read.stamp, () => this.indexManager.buildKeySets(stored));
+        }
+      }
+    }
+    const errors = await this.indexManager.collectWriteErrors(
+      docs,
+      state ?? documents!,
+      new Set(),
+      ordered
+    );
+    return { errors, state, documents };
+  }
+
+  /** Put key state back after a validation that wrote nothing (its stamp still holds). */
+  private keepKeyState(state: KeyState | null): void {
+    if (state) putKeyState(this.lockKey, state);
+  }
+
+  /**
+   * Add `inserted` to the collection and publish the key state the validation
+   * staged, under the stamp of what was written. If anything here throws the
+   * state is not put back: it holds keys that may not be stored.
+   */
+  private async appendDocuments(
+    checked: { state: KeyState | null; documents: T[] | undefined },
+    inserted: T[]
+  ): Promise<void> {
+    const documents = checked.documents ?? (await this.readDocuments());
+    documents.push(...inserted);
+    await this.writeDocuments(documents);
+    if (checked.state) {
+      checked.state.stamp = await this.storageStamp();
+      putKeyState(this.lockKey, checked.state);
+    }
   }
 
   /**
@@ -1139,7 +1218,6 @@ export class MangoCollection<T extends Document = Document> {
     validateOptions('insertMany', options);
     const ordered = options.ordered !== false;
     return withLocks([this.lockKey], async () => {
-      const documents = await this.readDocuments();
       const insertedIds: Record<number, ObjectId> = {};
       const docsWithIds: T[] = [];
 
@@ -1148,12 +1226,8 @@ export class MangoCollection<T extends Document = Document> {
         docsWithIds.push(docWithId);
       }
 
-      const errors = await this.indexManager.collectWriteErrors(
-        docsWithIds,
-        documents,
-        new Set(),
-        ordered
-      );
+      const checked = await this.validateInserts(docsWithIds, ordered);
+      const errors = checked.errors;
       const failed = new Set(errors.map((e) => e.index));
       const lastToTry = ordered && errors.length > 0 ? errors[0].index : docsWithIds.length;
       const inserted: T[] = [];
@@ -1164,8 +1238,9 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       if (inserted.length > 0) {
-        documents.push(...inserted);
-        await this.writeDocuments(documents);
+        await this.appendDocuments(checked, inserted);
+      } else {
+        this.keepKeyState(checked.state);
       }
 
       if (errors.length > 0) {
@@ -2616,6 +2691,7 @@ export class MangoCollection<T extends Document = Document> {
    */
   async drop(): Promise<boolean> {
     return withLocks([this.lockKey], async () => {
+      discardKeyState(this.lockKey);
       // Delete data file
       try {
         await unlink(this.filePath);
@@ -2735,6 +2811,9 @@ export class MangoCollection<T extends Document = Document> {
     // to the target must not land in the file `dropTarget` is deleting, and a
     // write to the source must not land in the file being moved.
     return withLocks([this.lockKey, fileLockKey(newFilePath)], async () => {
+      // Both files change under their names: nothing known of either holds.
+      discardKeyState(this.lockKey);
+      discardKeyState(fileLockKey(newFilePath));
       // Check source exists
       try {
         await access(this.filePath);
