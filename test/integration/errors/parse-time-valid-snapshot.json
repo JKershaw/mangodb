@@ -2269,5 +2269,375 @@
   "upsertedCount": 0,
   "matchedCount": 1
  },
- "filter/listCollections-name": []
+ "filter/listCollections-name": [],
+ "accumulators/group-every-accumulator": [
+  {
+   "_id": 2,
+   "sum": 5,
+   "sumOne": 2,
+   "sumExpr": 5,
+   "avg": 2.5,
+   "min": 1,
+   "max": 4,
+   "first": 1,
+   "last": 4,
+   "push": [
+    1,
+    4
+   ],
+   "pushObject": [
+    {
+     "a": 1,
+     "n": 1,
+     "b": 2
+    },
+    {
+     "a": 4,
+     "n": 4,
+     "b": 2
+    }
+   ],
+   "pushLiteral": [
+    {
+     "$x": 1
+    },
+    {
+     "$x": 1
+    }
+   ],
+   "pushRoot": [
+    {
+     "_id": 1,
+     "a": 1,
+     "b": 2,
+     "s": "abc",
+     "arr": [
+      1,
+      2,
+      3
+     ],
+     "tags": [
+      "x",
+      "y"
+     ],
+     "o": {
+      "p": 1
+     },
+     "k": "k1"
+    },
+    {
+     "_id": 2,
+     "a": 4,
+     "b": 2,
+     "s": "def",
+     "arr": [
+      4,
+      5
+     ],
+     "tags": [],
+     "o": {
+      "p": 2
+     },
+     "k": "k2"
+    }
+   ],
+   "set": [
+    2
+   ],
+   "count": 2,
+   "sdPop": 1.5,
+   "sdSamp": 2.1213203435596424,
+   "merged": {
+    "p": 2
+   },
+   "sumArray": 0
+  }
+ ],
+ "accumulators/group-id-forms": [
+  {
+   "_id": {
+    "k": "k1",
+    "n": 1,
+    "now": "$$no"
+   },
+   "c": 1
+  },
+  {
+   "_id": {
+    "k": "k2",
+    "n": 4,
+    "now": "$$no"
+   },
+   "c": 1
+  }
+ ],
+ "accumulators/group-count-only": [
+  {
+   "_id": null,
+   "n": 2
+  }
+ ],
+ "accumulators/group-no-accumulators": [
+  {
+   "_id": "k1"
+  },
+  {
+   "_id": "k2"
+  }
+ ],
+ "accumulators/group-in-untaken-branch": [
+  {
+   "_id": 1,
+   "n": 2
+  }
+ ],
+ "accumulators/expression-forms": [
+  {
+   "list": 3,
+   "one": 1,
+   "array": 2,
+   "listOfArray": 3,
+   "emptyList": 0,
+   "min": 1,
+   "max": 3,
+   "sdPop": 0.816496580927726,
+   "sdSamp": 1,
+   "object": 0,
+   "untaken": 1
+  },
+  {
+   "list": 6,
+   "one": 4,
+   "array": 4.5,
+   "listOfArray": 6,
+   "emptyList": 0,
+   "min": 2,
+   "max": 5,
+   "sdPop": 0.5,
+   "sdSamp": 0.7071067811865476,
+   "object": 0,
+   "untaken": 1
+  }
+ ],
+ "accumulators/window-functions": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1",
+   "sum": 1,
+   "sumList": 0,
+   "avg": 1,
+   "min": 1,
+   "max": [
+    1,
+    2,
+    3
+   ],
+   "first": 1,
+   "last": 1,
+   "push": [
+    {
+     "a": 1
+    }
+   ],
+   "set": [
+    2
+   ],
+   "count": 1,
+   "sdPop": 0,
+   "sdSamp": null
+  },
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2",
+   "sum": 4,
+   "sumList": 0,
+   "avg": 4,
+   "min": 4,
+   "max": [
+    4,
+    5
+   ],
+   "first": 4,
+   "last": 4,
+   "push": [
+    {
+     "a": 4
+    }
+   ],
+   "set": [
+    2
+   ],
+   "count": 1,
+   "sdPop": 0,
+   "sdSamp": null
+  }
+ ],
+ "accumulators/bucket-output": [
+  {
+   "_id": 0,
+   "n": 1,
+   "total": 1,
+   "c": 1,
+   "all": [
+    1
+   ]
+  },
+  {
+   "_id": 3,
+   "n": 1,
+   "total": 4,
+   "c": 1,
+   "all": [
+    4
+   ]
+  }
+ ],
+ "accumulators/bucketAuto-output": [
+  {
+   "_id": {
+    "min": 1,
+    "max": 4
+   },
+   "n": 2,
+   "total": 5,
+   "all": [
+    1,
+    4
+   ]
+  }
+ ],
+ "accumulators/group-in-facet": [
+  {
+   "f": [
+    {
+     "_id": null,
+     "n": 2,
+     "all": [
+      1,
+      4
+     ]
+    }
+   ]
+  }
+ ],
+ "accumulators/group-in-unionWith": [
+  {
+   "_id": null,
+   "t": 30
+  },
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  },
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "accumulators/group-in-lookup-with-let": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1",
+   "joined": [
+    {
+     "_id": "k1",
+     "total": 10,
+     "keys": [
+      "k1"
+     ]
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2",
+   "joined": [
+    {
+     "_id": "k2",
+     "total": 20,
+     "keys": [
+      "k2"
+     ]
+    }
+   ]
+  }
+ ]
 }

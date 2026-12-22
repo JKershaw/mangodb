@@ -20,9 +20,18 @@ import type {
 } from '../types.ts';
 import type { AggregationDbContext, MergeDecision } from './types.ts';
 import { evaluateExpression } from './expression.ts';
-import { EXPRESSION_STAGES, prepareStageExpressions } from './parse.ts';
+import type { Operand } from './operand.ts';
+import { EXPRESSION_STAGES, prepareExpression, prepareStageExpressions } from './parse.ts';
 import { resolveFieldPath } from './field-path.ts';
-import { createAccumulator } from './accumulators.ts';
+import {
+  WINDOW_ACCUMULATORS,
+  accumulatorFor,
+  createAccumulator,
+  parseAccumulator,
+  parseAccumulatorFields,
+  parseGroupSpec,
+  type AccumulatorField,
+} from './accumulators.ts';
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
 import { traverseDocument } from './traverse.ts';
 import { partitionDocuments, sortPartition } from './partition.ts';
@@ -83,6 +92,13 @@ const KNOWN_STAGES = new Set([
   '$geoNear',
   '$documents',
 ]);
+
+/** A fresh accumulator for each parsed field of a group, bucket or output specification. */
+function buildAccumulators(
+  fields: readonly AccumulatorField[]
+): Map<string, ReturnType<typeof createAccumulator>> {
+  return new Map(fields.map(({ field, accumulator }) => [field, accumulatorFor(accumulator)]));
+}
 
 /** Window functions MangoDB implements. */
 const WINDOW_FUNCTIONS = new Set([
@@ -343,22 +359,42 @@ export class AggregationCursor<T extends Document = Document> {
   }
 
   /**
-   * Parse the expressions of `$project`, `$addFields` and `$set` before any stage runs, as
-   * the server does: a malformed one is refused whether or not a document reaches it. Other
-   * stages are not prepared yet (MAN-47 piece 10). A sub-pipeline is not either: its `$lookup`
-   * `let` values are substituted into it as data, so its scope is the parent's to prepare.
+   * Parse the expressions of `$project`, `$addFields`, `$set`, `$group` and `$setWindowFields`
+   * accumulators before any stage runs, as the server does: a malformed one is refused
+   * whether or not a document reaches it. Other stages are not prepared yet (MAN-47 piece 10;
+   * `$bucket` and `$bucketAuto` read their `output` when they run). A sub-pipeline is not
+   * either: its `$lookup` `let` values are substituted into it as data, so its scope is the
+   * parent's to prepare; its `$group` is parsed (not walked) when it runs.
    */
   private prepareExpressions(): void {
     if (this.subPipeline) return;
     for (const stage of this.pipeline) {
       const name = Object.keys(stage)[0];
-      if (!EXPRESSION_STAGES.has(name)) continue;
       const spec = (stage as unknown as Record<string, unknown>)[name];
       try {
-        prepareStageExpressions(name as '$project' | '$addFields' | '$set', spec);
+        if (EXPRESSION_STAGES.has(name)) {
+          prepareStageExpressions(name as '$project' | '$addFields' | '$set', spec);
+        } else if (name === '$group' && isPlainObject(spec)) {
+          parseGroupSpec(spec, (expr) => prepareExpression(expr));
+        } else if (name === '$setWindowFields') {
+          this.prepareWindowOutput(spec);
+        }
       } catch (err) {
         throw wrapStageError(err, name, this.namespace, spec);
       }
+    }
+  }
+
+  /**
+   * Parse and walk the window functions of `$setWindowFields` `output`, in key order. A field
+   * the stage itself refuses is refused by `validateWindowField`, as it is when the stage
+   * runs; the other window functions' arguments are the stage-preparation piece's.
+   */
+  private prepareWindowOutput(spec: unknown): void {
+    if (!isPlainObject(spec) || !isPlainObject(spec.output)) return;
+    for (const [field, opSpec] of Object.entries(spec.output)) {
+      const argument = this.validateWindowField(field, opSpec, spec.sortBy as SortSpec | undefined);
+      if (argument) prepareExpression(argument.expr);
     }
   }
 
@@ -992,31 +1028,15 @@ export class AggregationCursor<T extends Document = Document> {
     groupSpec: { _id: unknown; [key: string]: unknown },
     docs: Document[]
   ): Document[] {
-    if (!('_id' in groupSpec)) {
-      throw stageError('a group specification must include an _id', 15955);
-    }
-    for (const [field, expr] of Object.entries(groupSpec)) {
-      if (field === '_id') continue;
-      const opKeys = isPlainObject(expr) ? Object.keys(expr) : [];
-      if (!opKeys[0]?.startsWith('$')) {
-        throw stageError(`The field '${field}' must be an accumulator object`, 40234);
-      }
-      if (opKeys.length !== 1) {
-        throw stageError(
-          `The field '${field}' must specify one accumulator: ${field}: ${formatBson(expr)}`,
-          40238
-        );
-      }
-      // Rejects unknown accumulators before any document is read
-      createAccumulator(opKeys[0], (expr as Record<string, unknown>)[opKeys[0]]);
-    }
+    // The command parsed the spec already (`prepareExpressions`); this parse is the same
+    // function, and is what a nested pipeline gets, so the shape and accumulator errors are
+    // raised before any document is read. An accumulator is parsed once and built per group.
+    const accumulatorFields = parseGroupSpec(groupSpec);
 
     const groups = new Map<
       string,
       { _id: unknown; accumulators: Map<string, ReturnType<typeof createAccumulator>> }
     >();
-
-    const accumulatorFields = Object.entries(groupSpec).filter(([key]) => key !== '_id');
 
     for (const doc of docs) {
       // A key that evaluates to missing groups under null, as on the server.
@@ -1024,15 +1044,7 @@ export class AggregationCursor<T extends Document = Document> {
       const groupKey = valueKey(groupId);
 
       if (!groups.has(groupKey)) {
-        const accumulators = new Map<string, ReturnType<typeof createAccumulator>>();
-        for (const [field, expr] of accumulatorFields) {
-          const exprObj = expr as Record<string, unknown>;
-          const opKeys = Object.keys(exprObj);
-          if (opKeys.length === 1 && opKeys[0].startsWith('$')) {
-            accumulators.set(field, createAccumulator(opKeys[0], exprObj[opKeys[0]]));
-          }
-        }
-        groups.set(groupKey, { _id: groupId, accumulators });
+        groups.set(groupKey, { _id: groupId, accumulators: buildAccumulators(accumulatorFields) });
       }
 
       const group = groups.get(groupKey)!;
@@ -1644,8 +1656,15 @@ export class AggregationCursor<T extends Document = Document> {
     return results;
   }
 
-  /** Parse one $setWindowFields output field as the server does. */
-  private validateWindowField(field: string, opSpec: unknown, sortBy?: SortSpec): void {
+  /**
+   * Parse one $setWindowFields output field as the server does. Returns the argument of a
+   * window function that is an accumulator, for the walk to parse.
+   */
+  private validateWindowField(
+    field: string,
+    opSpec: unknown,
+    sortBy?: SortSpec
+  ): Operand | undefined {
     const failed = (message: string) => stageError(message, 9);
     if (!isPlainObject(opSpec)) {
       throw failed(`The field '${field}' must be an object`);
@@ -1669,6 +1688,10 @@ export class AggregationCursor<T extends Document = Document> {
     const fn = functions[0];
     if (!WINDOW_FUNCTIONS.has(fn)) {
       throw failed(`Unrecognized window function, ${fn}`);
+    }
+    if (WINDOW_ACCUMULATORS.has(fn)) {
+      // The same parse the engine builds from: `$count`'s argument, and the operand the walk reads.
+      return parseAccumulator(fn, opSpec[fn], 'window').argument;
     }
     if (fn === '$expMovingAvg') {
       const args = opSpec[fn];
@@ -1709,6 +1732,7 @@ export class AggregationCursor<T extends Document = Document> {
         }
       }
     }
+    return undefined;
   }
 
   /**
@@ -2195,7 +2219,7 @@ export class AggregationCursor<T extends Document = Document> {
       case '$stdDevPop':
       case '$stdDevSamp': {
         // The same engine as $group: one accumulator per frame, fed the frame's documents.
-        const accumulator = createAccumulator(operatorName, operatorArg);
+        const accumulator = createAccumulator(operatorName, operatorArg, 'window');
         for (const doc of windowDocs) {
           accumulator.accumulate(doc, this.getSystemVars(doc));
         }
@@ -2647,6 +2671,21 @@ export class AggregationCursor<T extends Document = Document> {
   }
 
   /**
+   * The accumulators of `$bucket`/`$bucketAuto` `output` (a count by default), parsed by the
+   * same functions as `$group`'s. A command that is not a nested pipeline walks their
+   * expressions here too; a nested pipeline's `$lookup` `let` values are substituted as data
+   * (see `prepareExpressions`), so it is only parsed.
+   */
+  private accumulatorOutput(output: unknown): AccumulatorField[] {
+    if (!output) return [{ field: 'count', accumulator: parseAccumulator('$sum', 1) }];
+    if (!isPlainObject(output)) return [];
+    return parseAccumulatorFields(
+      output,
+      this.subPipeline ? undefined : (expr) => prepareExpression(expr)
+    );
+  }
+
+  /**
    * $bucket - Categorizes documents into groups (buckets) based on boundaries.
    */
   private execBucket(
@@ -2706,6 +2745,8 @@ export class AggregationCursor<T extends Document = Document> {
       }
     }
 
+    const outputFields = this.accumulatorOutput(spec.output);
+
     const hasDefault = spec.default !== undefined;
     const buckets = new Map<
       string,
@@ -2719,20 +2760,7 @@ export class AggregationCursor<T extends Document = Document> {
     // Initialize buckets for each boundary range
     for (let i = 0; i < spec.boundaries.length - 1; i++) {
       const key = JSON.stringify(spec.boundaries[i]);
-      const accumulators = new Map<string, ReturnType<typeof createAccumulator>>();
-
-      if (spec.output) {
-        for (const [field, expr] of Object.entries(spec.output)) {
-          const exprObj = expr as Record<string, unknown>;
-          const opKeys = Object.keys(exprObj);
-          if (opKeys.length === 1 && opKeys[0].startsWith('$')) {
-            accumulators.set(field, createAccumulator(opKeys[0], exprObj[opKeys[0]]));
-          }
-        }
-      } else {
-        // Default output: just count
-        accumulators.set('count', createAccumulator('$sum', 1));
-      }
+      const accumulators = buildAccumulators(outputFields);
 
       buckets.set(key, {
         _id: spec.boundaries[i],
@@ -2744,19 +2772,7 @@ export class AggregationCursor<T extends Document = Document> {
     // Initialize default bucket if specified
     if (hasDefault) {
       const defaultKey = JSON.stringify(spec.default);
-      const accumulators = new Map<string, ReturnType<typeof createAccumulator>>();
-
-      if (spec.output) {
-        for (const [field, expr] of Object.entries(spec.output)) {
-          const exprObj = expr as Record<string, unknown>;
-          const opKeys = Object.keys(exprObj);
-          if (opKeys.length === 1 && opKeys[0].startsWith('$')) {
-            accumulators.set(field, createAccumulator(opKeys[0], exprObj[opKeys[0]]));
-          }
-        }
-      } else {
-        accumulators.set('count', createAccumulator('$sum', 1));
-      }
+      const accumulators = buildAccumulators(outputFields);
 
       buckets.set(defaultKey, {
         _id: spec.default,
@@ -2873,6 +2889,8 @@ export class AggregationCursor<T extends Document = Document> {
       throw stageError("$bucketAuto requires 'groupBy' and 'buckets' to be specified", 40246);
     }
 
+    const outputFields = this.accumulatorOutput(spec.output);
+
     if (docs.length === 0) {
       return [];
     }
@@ -2919,18 +2937,7 @@ export class AggregationCursor<T extends Document = Document> {
 
       if (bucketDocs.length === 0) continue;
 
-      const accumulators = new Map<string, ReturnType<typeof createAccumulator>>();
-      if (spec.output) {
-        for (const [field, expr] of Object.entries(spec.output)) {
-          const exprObj = expr as Record<string, unknown>;
-          const opKeys = Object.keys(exprObj);
-          if (opKeys.length === 1 && opKeys[0].startsWith('$')) {
-            accumulators.set(field, createAccumulator(opKeys[0], exprObj[opKeys[0]]));
-          }
-        }
-      } else {
-        accumulators.set('count', createAccumulator('$sum', 1));
-      }
+      const accumulators = buildAccumulators(outputFields);
 
       // Accumulate for each doc in bucket
       for (const { doc } of bucketDocs) {
