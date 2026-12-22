@@ -1926,7 +1926,7 @@ add({
   expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$toUpper', 1, 0)}`),
 });
 
-// ---- Stage arguments and nested pipelines (piece 10) -------------------------------------
+// ---- Stage arguments and nested pipelines (MAN-95): the rows that were known-red -------------------------------------
 
 add({
   id: 'stage/$match/in-not-array',
@@ -1934,7 +1934,6 @@ add({
   operand: [{ $match: IN_BAD }],
   covers: ['stage:$match', 'matcher:$in'],
   expected: BAD_VALUE(NOT_ARRAY),
-  owner: 'piece-10',
 });
 add({
   id: 'stage/$lookup/pipeline-bad-filter',
@@ -1942,7 +1941,6 @@ add({
   operand: [{ $lookup: { from: OTHER, pipeline: [{ $match: IN_BAD }], as: 'j' } }],
   covers: ['stage:$lookup', 'stage:$match'],
   expected: BAD_VALUE(NOT_ARRAY),
-  owner: 'piece-10',
   note: 'empty outer input: no document ever runs the inner pipeline',
 });
 add({
@@ -1951,7 +1949,6 @@ add({
   operand: [{ $facet: { f: [{ $match: IN_BAD }] } }],
   covers: ['stage:$facet', 'stage:$match'],
   expected: BAD_VALUE(NOT_ARRAY),
-  owner: 'piece-10',
 });
 add({
   // Not a baseline row: the plan names $lookup and $facet. $unionWith is the third stage
@@ -3329,7 +3326,7 @@ add({
   operand: [{ $bucket: { groupBy: '$a', boundaries: [0, 1], output: { n: { $sum: 1 }, x: 1 } } }],
   covers: ['operator:$sum'],
   expected: cmd(40234, loc(40234), "The field 'x' must be an accumulator object"),
-  note: 'the $bucket stage itself is piece 10 (so it is not `covers`); its output is read by the one accumulator parse',
+  note: 'the $bucket stage itself has its own rows (stage/$bucket/*, so it is not `covers`); its output is read by the one accumulator parse',
 });
 add({
   id: 'accumulator/bucket/output-count-argument',
@@ -3384,13 +3381,12 @@ add({
   ],
   covers: ['stage:$lookup', 'operator:$sum'],
   expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
-  owner: 'piece-10',
-  note: 'empty outer input: no document ever runs the inner pipeline; piece 10 prepares a $lookup pipeline, with `let` in scope',
+  note: 'empty outer input: no document ever runs the inner pipeline; the command prepares a $lookup pipeline, with `let` in scope',
 });
 
 // Window functions: the argument is one operand (an array is an array expression); `$count`
-// takes only `{}`. The window stage's own checks are piece 10's, so these rows name only the
-// operator.
+// takes only `{}`. The window stage's own checks have their own rows (stage/$setWindowFields/*), so these rows
+// name only the operator.
 const WINDOW_ACCUMULATORS = [
   '$sum',
   '$avg',
@@ -3412,7 +3408,7 @@ function windowRow(
   message: string
 ): void {
   // `$push`, `$addToSet` and `$count` are not in the inventory's vocabulary (`stage:$count` is
-  // the other stage), and the window stage's own entry is piece 10's: such a row is filed
+  // the other stage), and the window stage's own entry has its own rows (stage/$setWindowFields/*): such a row is filed
   // under `$sum`, with a valid window `$sum` field beside the one under test.
   const filed = covers.length > 0;
   add({
@@ -3519,5 +3515,2276 @@ for (const op of ['$push', '$addToSet', '$count']) {
     `Unknown expression ${op}`
   );
 }
+
+// ---- Stage arguments and nested pipelines (MAN-95, piece 10) ---------------------------------
+//
+// Probed on mongod 8.2.4 (CI's mongo:8.3 is the oracle that decides), on an empty collection.
+// The server parses every stage of the command, and every nested pipeline of `$lookup`,
+// `$facet` and `$unionWith`, before it runs the first one, so none of these needs a document.
+// A nested pipeline's error carries its own stage's prefix (`Invalid $project :: caused by ::`
+// for `$project`, `$addFields`, `$set`, `$unset`; none for `$match`), never the outer stage's.
+// Some rows are green on MangoDB already, because the stage reads its argument before it
+// looks at a document; they are here for the nested form and as the inventory's rows.
+
+add({
+  id: 'stage/$match/expr-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $match: { $expr: { $nope: 1 } } }],
+  covers: ['stage:$match', 'top:$expr'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$match/expr-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $match: { $expr: '$$nope' } }],
+  covers: ['stage:$match', 'top:$expr'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$match/expr-arity',
+  entry: 'aggregate',
+  operand: [{ $match: { $expr: { $gt: ['$a', { $abs: [] }] } } }],
+  covers: ['stage:$match', 'top:$expr', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$match/expr-let-name-out-of-scope',
+  entry: 'aggregate',
+  operand: [{ $match: { $expr: { $let: { vars: { x: 1 }, in: '$$y' } } } }],
+  covers: ['stage:$match', 'top:$expr'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: y'),
+});
+add({
+  id: 'stage/$match/unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $match: { a: { $bogus: 1 } } }],
+  covers: ['stage:$match'],
+  expected: cmd(2, 'BadValue', 'unknown operator: $bogus'),
+});
+add({
+  id: 'stage/$match/unknown-top-level-operator',
+  entry: 'aggregate',
+  operand: [{ $match: { $nope: 1 } }],
+  covers: ['stage:$match'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "unknown top level operator: $nope. If you have a field name that starts with a '$' symbol, consider using $getField or $setField."
+  ),
+});
+add({
+  id: 'stage/$match/and-not-array',
+  entry: 'aggregate',
+  operand: [{ $match: { $and: 5 } }],
+  covers: ['stage:$match', 'top:$and'],
+  expected: cmd(2, 'BadValue', '$and argument must be an array'),
+});
+add({
+  id: 'stage/$match/in-nested-in-and',
+  entry: 'aggregate',
+  operand: [{ $match: { $and: [{ a: { $in: 1 } }] } }],
+  covers: ['stage:$match', 'top:$and', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'stage/$match/regex-unclosed',
+  entry: 'aggregate',
+  operand: [{ $match: { a: { $regex: '(' } } }],
+  covers: ['stage:$match', 'matcher:$regex'],
+  expected: cmd(
+    51091,
+    'Location51091',
+    'Regular expression is invalid: missing closing parenthesis'
+  ),
+});
+add({
+  id: 'stage/$match/type-unknown-alias',
+  entry: 'aggregate',
+  operand: [{ $match: { a: { $type: 'bogus' } } }],
+  covers: ['stage:$match', 'matcher:$type'],
+  expected: cmd(2, 'BadValue', 'Unknown type name alias: bogus'),
+});
+add({
+  id: 'nested/$lookup/match-expr-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $match: { $expr: { $nope: 1 } } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$match', 'top:$expr'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'nested/$lookup/match-absent-from',
+  entry: 'aggregate',
+  operand: [
+    { $lookup: { from: 'no_such_collection', pipeline: [{ $match: { a: { $in: 1 } } }], as: 'j' } },
+  ],
+  covers: ['stage:$lookup', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$lookup/match-with-local-and-foreign-field',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        localField: 'a',
+        foreignField: 'a',
+        pipeline: [{ $match: { a: { $in: 1 } } }],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$lookup/project-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $project: { a: { $nope: 1 } } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$project'],
+  expected: cmd(
+    31325,
+    'Location31325',
+    'Invalid $project :: caused by :: Unknown expression $nope'
+  ),
+});
+add({
+  id: 'nested/$lookup/addFields-arity',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $addFields: { a: { $abs: [] } } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$addFields', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Invalid $addFields :: caused by :: Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'nested/$lookup/set-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $set: { a: '$$nope' } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$set'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $set :: caused by :: Use of undefined variable: nope'
+  ),
+});
+add({
+  id: 'nested/$lookup/set-undefined-variable-other-let-name',
+  entry: 'aggregate',
+  operand: [
+    { $lookup: { from: OTHER, pipeline: [{ $set: { a: '$$y' } }], as: 'j', let: { x: '$a' } } },
+  ],
+  covers: ['stage:$lookup', 'stage:$set'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $set :: caused by :: Use of undefined variable: y'
+  ),
+});
+add({
+  id: 'nested/$lookup/match-expr-undefined-let-name',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $match: { $expr: { $eq: ['$k', '$$y'] } } }],
+        as: 'j',
+        let: { x: '$a' },
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$match', 'top:$expr'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: y'),
+});
+add({
+  id: 'nested/$lookup/group-id-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $group: { _id: { $nope: 1 } } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$group'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'nested/$lookup/replaceRoot-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    { $lookup: { from: OTHER, pipeline: [{ $replaceRoot: { newRoot: { $nope: 1 } } }], as: 'j' } },
+  ],
+  covers: ['stage:$lookup', 'stage:$replaceRoot'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'nested/$lookup/bucket-group-by-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $bucket: { groupBy: { $nope: 1 }, boundaries: [1, 2] } }],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$bucket'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'nested/$lookup/sort-bad-direction',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $sort: { a: 'x' } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "x"'),
+});
+add({
+  id: 'nested/$lookup/limit-not-a-number',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $limit: 'x' }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$limit'],
+  expected: cmd(
+    5107201,
+    'Location5107201',
+    'invalid argument to $limit stage: Expected a number in: $limit: "x"'
+  ),
+});
+add({
+  id: 'nested/$lookup/skip-negative',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $skip: -1 }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$skip'],
+  expected: cmd(
+    5107200,
+    'Location5107200',
+    'invalid argument to $skip stage: Expected a non-negative number in: $skip: -1'
+  ),
+});
+add({
+  id: 'nested/$lookup/unwind-not-a-path',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $unwind: 5 }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$unwind'],
+  expected: cmd(
+    15981,
+    'Location15981',
+    'expected either a string or an object as specification for $unwind stage, got int'
+  ),
+});
+add({
+  id: 'nested/$lookup/count-empty-name',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $count: '' }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$count'],
+  expected: cmd(40157, 'Location40157', 'the count field must be a non-empty string'),
+});
+add({
+  id: 'nested/$lookup/sample-no-size',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $sample: {} }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$sample'],
+  expected: cmd(28749, 'Location28749', '$sample stage must specify a size'),
+});
+add({
+  id: 'nested/$lookup/unset-dollar-field',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $unset: '$a' }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$unset'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Invalid $unset :: caused by :: Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$a'."
+  ),
+});
+add({
+  id: 'nested/$lookup/lookup-match',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [
+          { $lookup: { from: OTHER, pipeline: [{ $match: { a: { $in: 1 } } }], as: 'k' } },
+        ],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$lookup/facet-match',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $facet: { f: [{ $match: { a: { $in: 1 } } }] } }],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$facet', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$lookup/unionWith-match',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $unionWith: { coll: OTHER, pipeline: [{ $match: { a: { $in: 1 } } }] } }],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'stage:$unionWith', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$lookup/facet-in-facet',
+  entry: 'aggregate',
+  operand: [
+    { $lookup: { from: OTHER, pipeline: [{ $facet: { f: [{ $facet: { g: [] } }] } }], as: 'j' } },
+  ],
+  covers: ['stage:$lookup', 'stage:$facet'],
+  expected: cmd(40600, 'Location40600', '$facet is not allowed to be used within a $facet stage'),
+});
+add({
+  id: 'nested/$lookup/documents-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $lookup: { pipeline: [{ $documents: [{ a: { $nope: 1 } }] }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$documents'],
+  expected: cmd(
+    168,
+    'InvalidPipelineOperator',
+    "Invalid $documents :: caused by :: Unrecognized expression '$nope'"
+  ),
+});
+add({
+  id: 'nested/$lookup/let-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [], as: 'j', let: { x: { $nope: 1 } } } }],
+  covers: ['stage:$lookup'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'nested/$lookup/let-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [], as: 'j', let: { x: '$$nope' } } }],
+  covers: ['stage:$lookup'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'nested/$lookup/let-arity',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [], as: 'j', let: { x: { $abs: [] } } } }],
+  covers: ['stage:$lookup', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'nested/$lookup/let-name-upper-case',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [], as: 'j', let: { X: 1 } } }],
+  covers: ['stage:$lookup'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "'X' starts with an invalid character for a user variable name"
+  ),
+});
+add({
+  id: 'nested/$lookup/let-name-digit',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [], as: 'j', let: { '1x': 1 } } }],
+  covers: ['stage:$lookup'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "'1x' starts with an invalid character for a user variable name"
+  ),
+});
+add({
+  id: 'nested/$lookup/let-value-in-nested-lookup-let',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $lookup: { from: OTHER, let: { y: '$$z' }, pipeline: [], as: 'k' } }],
+        as: 'j',
+        let: { x: '$a' },
+      },
+    },
+  ],
+  covers: ['stage:$lookup'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: z'),
+});
+add({
+  id: 'nested/$lookup/descend-is-not-defined-outside-redact',
+  entry: 'aggregate',
+  operand: [{ $lookup: { from: OTHER, pipeline: [{ $set: { a: '$$DESCEND' } }], as: 'j' } }],
+  covers: ['stage:$lookup', 'stage:$set'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $set :: caused by :: Use of undefined variable: DESCEND'
+  ),
+});
+add({
+  id: 'nested/$facet/second-facet-bad-filter',
+  entry: 'aggregate',
+  operand: [{ $facet: { f: [], g: [{ $match: { a: { $in: 1 } } }] } }],
+  covers: ['stage:$facet', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$facet/set-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $facet: { f: [{ $set: { a: '$$nope' } }] } }],
+  covers: ['stage:$facet', 'stage:$set'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $set :: caused by :: Use of undefined variable: nope'
+  ),
+});
+add({
+  id: 'nested/$facet/sort-bad-direction',
+  entry: 'aggregate',
+  operand: [{ $facet: { f: [{ $sort: { a: 'x' } }] } }],
+  covers: ['stage:$facet', 'stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "x"'),
+});
+add({
+  id: 'nested/$facet/lookup-match',
+  entry: 'aggregate',
+  operand: [
+    {
+      $facet: {
+        f: [{ $lookup: { from: OTHER, pipeline: [{ $match: { a: { $in: 1 } } }], as: 'k' } }],
+      },
+    },
+  ],
+  covers: ['stage:$facet', 'stage:$lookup', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$facet/project-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $facet: { f: [{ $project: { a: { $nope: 1 } } }] } }],
+  covers: ['stage:$facet', 'stage:$project'],
+  expected: cmd(
+    31325,
+    'Location31325',
+    'Invalid $project :: caused by :: Unknown expression $nope'
+  ),
+});
+add({
+  id: 'nested/$unionWith/set-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $unionWith: { coll: OTHER, pipeline: [{ $set: { a: '$$nope' } }] } }],
+  covers: ['stage:$unionWith', 'stage:$set'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $set :: caused by :: Use of undefined variable: nope'
+  ),
+});
+add({
+  id: 'nested/$unionWith/sort-bad-direction',
+  entry: 'aggregate',
+  operand: [{ $unionWith: { coll: OTHER, pipeline: [{ $sort: { a: 'x' } }] } }],
+  covers: ['stage:$unionWith', 'stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "x"'),
+});
+add({
+  id: 'nested/$unionWith/match-absent-coll',
+  entry: 'aggregate',
+  operand: [
+    { $unionWith: { coll: 'no_such_collection', pipeline: [{ $match: { a: { $in: 1 } } }] } },
+  ],
+  covers: ['stage:$unionWith', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'nested/$unionWith/lookup-match',
+  entry: 'aggregate',
+  operand: [
+    {
+      $unionWith: {
+        coll: OTHER,
+        pipeline: [
+          { $lookup: { from: OTHER, pipeline: [{ $match: { a: { $in: 1 } } }], as: 'k' } },
+        ],
+      },
+    },
+  ],
+  covers: ['stage:$unionWith', 'stage:$lookup', 'stage:$match', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'stage/$sort/not-an-object',
+  entry: 'aggregate',
+  operand: [{ $sort: 'x' }],
+  covers: ['stage:$sort'],
+  expected: cmd(15973, 'Location15973', 'the $sort key specification must be an object'),
+});
+add({
+  id: 'stage/$sort/number',
+  entry: 'aggregate',
+  operand: [{ $sort: 5 }],
+  covers: ['stage:$sort'],
+  expected: cmd(15973, 'Location15973', 'the $sort key specification must be an object'),
+});
+add({
+  id: 'stage/$sort/empty',
+  entry: 'aggregate',
+  operand: [{ $sort: {} }],
+  covers: ['stage:$sort'],
+  expected: cmd(15976, 'Location15976', '$sort stage must have at least one sort key'),
+});
+add({
+  id: 'stage/$sort/bad-direction-string',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: 'x' } }],
+  covers: ['stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "x"'),
+});
+add({
+  id: 'stage/$sort/bad-direction-asc',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: 'asc' } }],
+  covers: ['stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "asc"'),
+});
+add({
+  id: 'stage/$sort/bad-direction-bool',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: true } }],
+  covers: ['stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: true'),
+});
+add({
+  id: 'stage/$sort/bad-direction-null',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: null } }],
+  covers: ['stage:$sort'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: null'),
+});
+add({
+  id: 'stage/$sort/zero',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: 0 } }],
+  covers: ['stage:$sort'],
+  expected: cmd(
+    15975,
+    'Location15975',
+    '$sort key ordering must be 1 (for ascending) or -1 (for descending)'
+  ),
+});
+add({
+  id: 'stage/$sort/two',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: 2 } }],
+  covers: ['stage:$sort'],
+  expected: cmd(
+    15975,
+    'Location15975',
+    '$sort key ordering must be 1 (for ascending) or -1 (for descending)'
+  ),
+});
+add({
+  id: 'stage/$sort/meta-not-a-name',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: { $meta: 5 } } }],
+  covers: ['stage:$sort'],
+  expected: cmd(31138, 'Location31138', 'Illegal $meta sort: $meta: 5'),
+});
+add({
+  id: 'stage/$sort/object-not-meta',
+  entry: 'aggregate',
+  operand: [{ $sort: { a: { x: 1 } } }],
+  covers: ['stage:$sort'],
+  expected: cmd(
+    17312,
+    'Location17312',
+    '$meta is the only expression supported by $sort right now'
+  ),
+});
+add({
+  id: 'stage/$sort/dollar-field',
+  entry: 'aggregate',
+  operand: [{ $sort: { $a: 1 } }],
+  covers: ['stage:$sort'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$a'."
+  ),
+});
+add({
+  id: 'stage/$sort/trailing-dot',
+  entry: 'aggregate',
+  operand: [{ $sort: { 'a.': 1 } }],
+  covers: ['stage:$sort'],
+  expected: cmd(40353, 'Location40353', "FieldPath must not end with a '.'."),
+});
+add({
+  id: 'stage/$sort/empty-field',
+  entry: 'aggregate',
+  operand: [{ $sort: { '': 1 } }],
+  covers: ['stage:$sort'],
+  expected: cmd(40352, 'Location40352', 'FieldPath cannot be constructed with empty string'),
+});
+add({
+  id: 'stage/$count/null-byte',
+  entry: 'aggregate',
+  operand: [{ $count: 'a\u0000' }],
+  covers: ['stage:$count'],
+  expected: cmd(40159, 'Location40159', 'the count field cannot contain a null byte'),
+});
+add({
+  id: 'stage/$replaceRoot/missing-new-root',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: {} }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(
+    40414,
+    'IDLFailedToParse',
+    "BSON field '$replaceRoot.newRoot' is missing but a required field"
+  ),
+});
+add({
+  id: 'stage/$replaceRoot/unknown-field',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: '$a', x: 1 } }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$replaceRoot.x' is an unknown field."),
+});
+add({
+  id: 'stage/$replaceRoot/not-an-object',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: '$a' }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(
+    40229,
+    'Location40229',
+    'expected an object as specification for $replaceRoot stage, got string'
+  ),
+});
+add({
+  id: 'stage/$replaceRoot/number',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: 5 }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(
+    40229,
+    'Location40229',
+    'expected an object as specification for $replaceRoot stage, got int'
+  ),
+});
+add({
+  id: 'stage/$replaceRoot/unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: { $nope: 1 } } }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$replaceRoot/undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: '$$nope' } }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$replaceRoot/arity',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: { $abs: [] } } }],
+  covers: ['stage:$replaceRoot', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$replaceRoot/unknown-operator-in-object',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: { a: { $nope: 1 } } } }],
+  covers: ['stage:$replaceRoot'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$replaceRoot/unknown-field-before-expression',
+  entry: 'aggregate',
+  operand: [{ $replaceRoot: { newRoot: { $abs: [] }, x: 1 } }],
+  covers: ['stage:$replaceRoot', 'operator:$abs'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$replaceRoot.x' is an unknown field."),
+});
+add({
+  id: 'stage/$replaceWith/unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: { $nope: 1 } }],
+  covers: ['stage:$replaceWith'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$replaceWith/undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: '$$nope' }],
+  covers: ['stage:$replaceWith'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$replaceWith/arity',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: { $abs: [] } }],
+  covers: ['stage:$replaceWith', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$replaceWith/unknown-operator-in-object',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: { a: { $nope: 1 } } }],
+  covers: ['stage:$replaceWith'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$replaceWith/two-keys',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: { $abs: [], x: 1 } }],
+  covers: ['stage:$replaceWith', 'operator:$abs'],
+  expected: cmd(
+    15983,
+    'Location15983',
+    'An object representing an expression must have exactly one field: { $abs: [], x: 1 }'
+  ),
+});
+add({
+  id: 'stage/$replaceWith/undefined-variable-in-object',
+  entry: 'aggregate',
+  operand: [{ $replaceWith: { x: '$$nope' } }],
+  covers: ['stage:$replaceWith'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$unset/dollar-field',
+  entry: 'aggregate',
+  operand: [{ $unset: '$a' }],
+  covers: ['stage:$unset'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Invalid $unset :: caused by :: Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$a'."
+  ),
+});
+add({
+  id: 'stage/$unset/dollar-field-in-array',
+  entry: 'aggregate',
+  operand: [{ $unset: ['$a'] }],
+  covers: ['stage:$unset'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Invalid $unset :: caused by :: Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$a'."
+  ),
+});
+add({
+  id: 'stage/$sortByCount/unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: { $nope: 1 } }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$sortByCount/undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: '$$nope' }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$sortByCount/arity',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: { $abs: [] } }],
+  covers: ['stage:$sortByCount', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/number',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: 5 }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(
+    40149,
+    'Location40149',
+    'the sortByCount field must be specified as a string or as an object'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/null',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: null }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(
+    40149,
+    'Location40149',
+    'the sortByCount field must be specified as a string or as an object'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/array',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: [1] }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(
+    40149,
+    'Location40149',
+    'the sortByCount field must be specified as a string or as an object'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/object-not-expression',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: { a: 1 } }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(
+    40147,
+    'Location40147',
+    'the sortByCount field must be defined as a $-prefixed path or an expression inside an object'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/string-not-a-path',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: 'a' }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(
+    40148,
+    'Location40148',
+    'the sortByCount field must be defined as a $-prefixed path or an expression inside an object'
+  ),
+});
+add({
+  id: 'stage/$sortByCount/trailing-dot',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: '$a.' }],
+  covers: ['stage:$sortByCount'],
+  expected: cmd(40353, 'Location40353', "FieldPath must not end with a '.'."),
+});
+add({
+  id: 'stage/$sortByCount/arity-two',
+  entry: 'aggregate',
+  operand: [{ $sortByCount: { $abs: [1, 2] } }],
+  covers: ['stage:$sortByCount', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 2 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$redact/unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $redact: { $nope: 1 } }],
+  covers: ['stage:$redact'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$redact/undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $redact: '$$nope' }],
+  covers: ['stage:$redact'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$redact/arity',
+  entry: 'aggregate',
+  operand: [{ $redact: { $abs: [] } }],
+  covers: ['stage:$redact', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$redact/undefined-variable-in-untaken-branch',
+  entry: 'aggregate',
+  operand: [{ $redact: { $cond: [{ $gt: ['$a', 1] }, '$$KEEP', '$$nope'] } }],
+  covers: ['stage:$redact', 'operator:$cond'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$redact/cond-arity',
+  entry: 'aggregate',
+  operand: [{ $redact: { $cond: [1, 2] } }],
+  covers: ['stage:$redact', 'operator:$cond'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $cond takes exactly 3 arguments. 2 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$bucket/group-by-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: { $nope: 1 }, boundaries: [1, 2] } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$bucket/group-by-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$$nope', boundaries: [1, 2] } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$bucket/default-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1, 2], default: { $nope: 1 } } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$bucket/default-is-a-path',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1, 2], default: '$a' } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40195,
+    'Location40195',
+    'The $bucket \'default\' field must be a constant expression, but found: "$a".'
+  ),
+});
+add({
+  id: 'stage/$bucket/default-inside-boundaries',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1, 2], default: 1 } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40199,
+    'Location40199',
+    "The $bucket 'default' field must be less than the lowest boundary or greater than or equal to the highest boundary."
+  ),
+});
+add({
+  id: 'stage/$bucket/boundary-is-a-path',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: ['$a', 2] } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40191,
+    'Location40191',
+    'The $bucket \'boundaries\' field must be an array of constant values, but found value: "$a".'
+  ),
+});
+add({
+  id: 'stage/$bucket/boundaries-not-sorted',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [2, 1] } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40194,
+    'Location40194',
+    "The 'boundaries' option to $bucket must be sorted, but elements 0 and 1 are not in ascending order (2 is not less than 1)."
+  ),
+});
+add({
+  id: 'stage/$bucketAuto/group-by-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: { $nope: 1 }, buckets: 2 } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$bucketAuto/group-by-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$$nope', buckets: 2 } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$bucketAuto/granularity-unknown',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, granularity: 'x' } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(40257, 'Location40257', "Unknown rounding granularity 'x'"),
+});
+add({
+  id: 'stage/$bucketAuto/granularity-not-a-string',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, granularity: 5 } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(
+    40261,
+    'Location40261',
+    "The $bucketAuto 'granularity' field must be a string, but found type: int"
+  ),
+});
+add({
+  id: 'stage/$bucketAuto/unknown-option',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, x: 1 } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(40245, 'Location40245', 'Unrecognized option to $bucketAuto: x'),
+});
+add({
+  id: 'stage/$bucketAuto/group-by-unknown-operator-before-buckets-type',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: { $nope: 1 }, buckets: 'x' } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$densify/unknown-field',
+  entry: 'aggregate',
+  operand: [{ $densify: { field: 'a', range: { step: 1, bounds: 'full' }, x: 1 } }],
+  covers: ['stage:$densify'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$densify.x' is an unknown field."),
+});
+add({
+  id: 'stage/$densify/unknown-range-field',
+  entry: 'aggregate',
+  operand: [{ $densify: { field: 'a', range: { step: 1, bounds: 'full', x: 1 } } }],
+  covers: ['stage:$densify'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$densify.range.x' is an unknown field."),
+});
+add({
+  id: 'stage/$densify/partition-field-dollar',
+  entry: 'aggregate',
+  operand: [
+    { $densify: { field: 'a', range: { step: 1, bounds: 'full' }, partitionByFields: ['$b'] } },
+  ],
+  covers: ['stage:$densify'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$b'."
+  ),
+});
+add({
+  id: 'stage/$densify/partition-field-not-a-string',
+  entry: 'aggregate',
+  operand: [
+    { $densify: { field: 'a', range: { step: 1, bounds: 'full' }, partitionByFields: [1] } },
+  ],
+  covers: ['stage:$densify'],
+  expected: cmd(
+    14,
+    'TypeMismatch',
+    "BSON field '$densify.partitionByFields.0' is the wrong type 'int', expected type 'string'"
+  ),
+});
+add({
+  id: 'stage/$densify/step-zero',
+  entry: 'aggregate',
+  operand: [{ $densify: { field: 'a', range: { step: 0, bounds: 'full' } } }],
+  covers: ['stage:$densify'],
+  expected: cmd(
+    5733401,
+    'Location5733401',
+    'The step parameter in a range statement must be a strictly positive numeric value'
+  ),
+});
+add({
+  id: 'stage/$fill/unknown-field',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'locf' } }, x: 1 } }],
+  covers: ['stage:$fill'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$fill.x' is an unknown field."),
+});
+add({
+  id: 'stage/$fill/value-arity',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { value: { $abs: [] } } } } }],
+  covers: ['stage:$fill', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Invalid $addFields :: caused by :: Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$fill/value-unknown-operator-in-object',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { value: { x: { $nope: 1 } } } } } }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    168,
+    'InvalidPipelineOperator',
+    "Invalid $addFields :: caused by :: Unrecognized expression '$nope'"
+  ),
+});
+add({
+  id: 'stage/$fill/value-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { value: '$$nope' } } } }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    17276,
+    'Location17276',
+    'Invalid $addFields :: caused by :: Use of undefined variable: nope'
+  ),
+});
+add({
+  id: 'stage/$fill/partition-by-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'locf' } }, partitionBy: { $nope: 1 } } }],
+  covers: ['stage:$fill'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$fill/partition-by-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'locf' } }, partitionBy: '$$nope' } }],
+  covers: ['stage:$fill'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$fill/partition-field-dollar',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'locf' } }, partitionByFields: ['$x'] } }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$x'."
+  ),
+});
+add({
+  id: 'stage/$fill/partition-field-not-a-string',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'locf' } }, partitionByFields: [1] } }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    14,
+    'TypeMismatch',
+    "BSON field '$fill.partitionByFields.0' is the wrong type 'int', expected type 'string'"
+  ),
+});
+add({
+  id: 'stage/$fill/output-not-an-object',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: 5 } } }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    6050200,
+    'Location6050200',
+    'Each fill output specification must be an object with exactly one field'
+  ),
+});
+add({
+  id: 'stage/$fill/method-unknown',
+  entry: 'aggregate',
+  operand: [{ $fill: { output: { a: { method: 'x' } } } }],
+  covers: ['stage:$fill'],
+  expected: cmd(6050202, 'Location6050202', 'Method must be either locf or linear'),
+});
+add({
+  id: 'stage/$setWindowFields/partition-by-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { partitionBy: { $nope: 1 }, output: { a: { $sum: 1 } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$setWindowFields/partition-by-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { partitionBy: '$$nope', output: { a: { $sum: 1 } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$setWindowFields/partition-by-arity',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { partitionBy: { $abs: [] }, output: { a: { $sum: 1 } } } }],
+  covers: ['stage:$setWindowFields', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$setWindowFields/window-bound-not-a-keyword',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $sum: '$a', window: { documents: ['x', 1] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(9, 'FailedToParse', "Window bounds must be 'unbounded', 'current', or a number."),
+});
+add({
+  id: 'stage/$setWindowFields/window-bounds-reversed',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $sum: '$a', window: { documents: [1, 0] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(5339900, 'Location5339900', 'Lower bound must not exceed upper bound: [1, 0]'),
+});
+add({
+  id: 'stage/$setWindowFields/window-bounds-one-element',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $sum: '$a', window: { documents: [1] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(9, 'FailedToParse', 'Window bounds must be a 2-element array: documents: [ 1 ]'),
+});
+add({
+  id: 'stage/$setWindowFields/window-documents-and-range',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $sum: '$a', window: { documents: [1, 2], range: [1, 2] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "Window bounds can specify either 'documents' or 'unit', not both."
+  ),
+});
+add({
+  id: 'stage/$setWindowFields/window-unknown-key',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $sum: '$a', window: { foo: [1, 2] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "'window' field can only contain 'documents' as the only argument or 'range' with an optional 'unit' field"
+  ),
+});
+add({
+  id: 'stage/$setWindowFields/window-not-an-object',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { sortBy: { a: 1 }, output: { a: { $sum: '$a', window: 5 } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(9, 'FailedToParse', "'window' field must be an object"),
+});
+add({
+  id: 'stage/$setWindowFields/range-needs-one-sort-field',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1, b: 1 },
+        output: { a: { $sum: '$a', window: { range: [1, 2] } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(5339902, 'Location5339902', 'Range-based bounds require sortBy a single field'),
+});
+add({
+  id: 'stage/$setWindowFields/range-without-sort',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { output: { a: { $sum: '$a', window: { range: [1, 2] } } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(5339902, 'Location5339902', 'Range-based bounds require sortBy a single field'),
+});
+add({
+  id: 'stage/$setWindowFields/sort-by-bad-direction',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { sortBy: { a: 'x' }, output: { a: { $sum: '$a' } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(15974, 'Location15974', 'Illegal key in $sort specification: a: "x"'),
+});
+add({
+  id: 'stage/$setWindowFields/sort-by-not-an-object',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { sortBy: 5, output: { a: { $sum: 1 } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(
+    14,
+    'TypeMismatch',
+    "BSON field '$setWindowFields.sortBy' is the wrong type 'int', expected type 'object'"
+  ),
+});
+add({
+  id: 'stage/$setWindowFields/derivative-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    {
+      $setWindowFields: {
+        sortBy: { a: 1 },
+        output: { a: { $derivative: { input: { $nope: 1 } } } },
+      },
+    },
+  ],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$setWindowFields/locf-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { sortBy: { a: 1 }, output: { a: { $locf: { $nope: 1 } } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$graphLookup/restrict-in-not-array',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { a: { $in: 1 } },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'matcher:$in'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: $in needs an array"
+  ),
+});
+add({
+  id: 'stage/$graphLookup/restrict-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { a: { $bogus: 1 } },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: unknown operator: $bogus"
+  ),
+});
+add({
+  id: 'stage/$graphLookup/restrict-unknown-top-level-operator',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { $nope: 1 },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: unknown top level operator: $nope. If you have a field name that starts with a '$' symbol, consider using $getField or $setField."
+  ),
+});
+add({
+  id: 'stage/$graphLookup/restrict-and-not-array',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { $and: 5 },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'top:$and'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: $and argument must be an array"
+  ),
+});
+add({
+  id: 'stage/$graphLookup/restrict-near',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { a: { $near: [0, 0] } },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'matcher:$near'],
+  expected: cmd(
+    5626500,
+    'Location5626500',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: $geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details."
+  ),
+});
+add({
+  id: 'stage/$graphLookup/restrict-text',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { $text: { $search: 'x' } },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'top:$text'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: $text is not allowed in this context"
+  ),
+});
+add({
+  id: 'stage/$graphLookup/start-with-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: { $nope: 1 },
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$graphLookup/start-with-undefined-variable',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$$nope',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$graphLookup/start-with-arity',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: { $abs: [] },
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'operator:$abs'],
+  expected: cmd(
+    16020,
+    'Location16020',
+    'Expression $abs takes exactly 1 arguments. 0 were passed in.'
+  ),
+});
+add({
+  id: 'stage/$graphLookup/start-with-undefined-variable-in-object',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: { a: '$$nope' },
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(17276, 'Location17276', 'Use of undefined variable: nope'),
+});
+add({
+  id: 'stage/$graphLookup/start-with-before-restrict',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: { $nope: 1 },
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { a: { $in: 1 } },
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'matcher:$in'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$graphLookup/depth-field-dollar',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        depthField: '$x',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$x'."
+  ),
+});
+add({
+  id: 'stage/$graphLookup/depth-field-not-a-string',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        depthField: 5,
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(40103, 'Location40103', 'expected string as argument for depthField, found: int'),
+});
+add({
+  id: 'stage/$graphLookup/as-dollar',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: '$x',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    16410,
+    'Location16410',
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$x'."
+  ),
+});
+add({
+  id: 'stage/$graphLookup/connect-to-not-a-string',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 5,
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    40103,
+    'Location40103',
+    'expected string as argument for connectToField, found: int'
+  ),
+});
+add({
+  id: 'stage/$graphLookup/max-depth-negative',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        maxDepth: -1,
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(40101, 'Location40101', 'maxDepth requires a nonnegative argument, found: -1'),
+});
+add({
+  id: 'stage/$graphLookup/restrict-before-max-depth',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        restrictSearchWithMatch: { a: { $in: 1 } },
+        maxDepth: -1,
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup', 'matcher:$in'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: $in needs an array"
+  ),
+});
+add({
+  id: 'stage/$geoNear/query-in-not-array',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', query: { a: { $in: 1 } } } }],
+  covers: ['stage:$geoNear', 'matcher:$in'],
+  expected: cmd(2, 'BadValue', '$in needs an array'),
+});
+add({
+  id: 'stage/$geoNear/query-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', query: { $nope: 1 } } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "unknown top level operator: $nope. If you have a field name that starts with a '$' symbol, consider using $getField or $setField."
+  ),
+});
+add({
+  id: 'stage/$geoNear/query-not-an-object',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', query: 5 } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(14, 'TypeMismatch', 'query must be an object'),
+});
+add({
+  id: 'stage/$geoNear/query-expr-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', query: { $expr: { $nope: 1 } } } }],
+  covers: ['stage:$geoNear', 'top:$expr'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$geoNear/key-not-a-string',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', key: 5 } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(
+    14,
+    'TypeMismatch',
+    "$geoNear parameter 'key' must be of type string but found type: int"
+  ),
+});
+add({
+  id: 'stage/$geoNear/unknown-argument',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', x: 1 } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(2, 'BadValue', 'Unknown argument to $geoNear: x'),
+});
+add({
+  id: 'stage/$geoNear/distance-multiplier-not-a-number',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { near: [0, 0], distanceField: 'd', distanceMultiplier: 'x' } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(14, 'TypeMismatch', 'distanceMultiplier must be a number'),
+});
+add({
+  id: 'stage/$geoNear/missing-near',
+  entry: 'aggregate',
+  operand: [{ $geoNear: { distanceField: 'd' } }],
+  covers: ['stage:$geoNear'],
+  expected: cmd(5860400, 'Location5860400', "$geoNear requires a 'near' argument"),
+});
+add({
+  id: 'stage/$merge/let-with-merge-mode',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, let: { x: { $nope: 1 } } } }],
+  covers: ['stage:$merge'],
+  expected: cmd(
+    51199,
+    'Location51199',
+    "Cannot use 'let' variables with 'whenMatched: merge' mode"
+  ),
+});
+add({
+  id: 'stage/$merge/let-with-explicit-merge-mode',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, let: { x: 1 }, whenMatched: 'merge' } }],
+  covers: ['stage:$merge'],
+  expected: cmd(
+    51199,
+    'Location51199',
+    "Cannot use 'let' variables with 'whenMatched: merge' mode"
+  ),
+});
+add({
+  id: 'stage/$merge/let-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    { $merge: { into: OTHER, let: { x: { $nope: 1 } }, whenMatched: [{ $set: { a: '$$x' } }] } },
+  ],
+  covers: ['stage:$merge', 'stage:$set'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$merge/let-not-an-object',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, let: 5, whenMatched: [{ $set: { a: 1 } }] } }],
+  covers: ['stage:$merge', 'stage:$set'],
+  expected: cmd(
+    14,
+    'TypeMismatch',
+    "BSON field '$merge.let' is the wrong type 'int', expected type 'object'"
+  ),
+});
+add({
+  id: 'stage/$merge/let-name-upper-case',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, let: { X: 1 }, whenMatched: [{ $set: { a: 1 } }] } }],
+  covers: ['stage:$merge', 'stage:$set'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "'X' starts with an invalid character for a user variable name"
+  ),
+});
+add({
+  id: 'stage/$merge/when-matched-number',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, whenMatched: 5 } }],
+  covers: ['stage:$merge'],
+  expected: cmd(
+    51191,
+    'Location51191',
+    "$merge 'whenMatched' field  must be either a string or an array, but found int"
+  ),
+});
+add({
+  id: 'stage/$merge/on-number',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, on: 5 } }],
+  covers: ['stage:$merge'],
+  expected: cmd(
+    51186,
+    'Location51186',
+    "$merge 'on' field  must be either a string or an array of strings, but found int"
+  ),
+});
+add({
+  id: 'stage/$merge/when-not-matched-unknown',
+  entry: 'aggregate',
+  operand: [{ $merge: { into: OTHER, whenNotMatched: 'x' } }],
+  covers: ['stage:$merge'],
+  expected: cmd(
+    2,
+    'BadValue',
+    "Enumeration value 'x' for field '$merge.whenNotMatched' is not a valid value."
+  ),
+});
+add({
+  id: 'stage/$out/number',
+  entry: 'aggregate',
+  operand: [{ $out: 5 }],
+  covers: ['stage:$out'],
+  expected: cmd(
+    16990,
+    'Location16990',
+    '$out only supports a string or object argument, but found int'
+  ),
+});
+add({
+  id: 'stage/$out/missing-coll',
+  entry: 'aggregate',
+  operand: [{ $out: {} }],
+  covers: ['stage:$out'],
+  expected: cmd(
+    40414,
+    'IDLFailedToParse',
+    "BSON field '$out.coll' is missing but a required field"
+  ),
+});
+add({
+  id: 'stage/$out/unknown-field',
+  entry: 'aggregate',
+  operand: [{ $out: { db: 'x', coll: 'x', x: 1 } }],
+  covers: ['stage:$out'],
+  expected: cmd(40415, 'IDLUnknownField', "BSON field '$out.x' is an unknown field."),
+});
+add({
+  id: 'stage/$out/special-collection',
+  entry: 'aggregate',
+  operand: [{ $out: 'system.x' }],
+  covers: ['stage:$out'],
+  expected: cmd(17385, 'Location17385', "Can't $out to special collection: system.x"),
+});
+add({
+  id: 'stage/$limit/not-a-number',
+  entry: 'aggregate',
+  operand: [{ $limit: 'x' }],
+  covers: ['stage:$limit'],
+  expected: cmd(
+    5107201,
+    'Location5107201',
+    'invalid argument to $limit stage: Expected a number in: $limit: "x"'
+  ),
+});
+add({
+  id: 'stage/$limit/negative',
+  entry: 'aggregate',
+  operand: [{ $limit: -1 }],
+  covers: ['stage:$limit'],
+  expected: cmd(
+    5107201,
+    'Location5107201',
+    'invalid argument to $limit stage: Expected a non-negative number in: $limit: -1'
+  ),
+});
+add({
+  id: 'stage/$limit/zero',
+  entry: 'aggregate',
+  operand: [{ $limit: 0 }],
+  covers: ['stage:$limit'],
+  expected: cmd(15958, 'Location15958', 'the limit must be positive'),
+});
+add({
+  id: 'stage/$limit/fraction',
+  entry: 'aggregate',
+  operand: [{ $limit: 1.5 }],
+  covers: ['stage:$limit'],
+  expected: cmd(
+    5107201,
+    'Location5107201',
+    'invalid argument to $limit stage: Expected an integer: $limit: 1.5'
+  ),
+});
+add({
+  id: 'stage/$skip/not-a-number',
+  entry: 'aggregate',
+  operand: [{ $skip: 'x' }],
+  covers: ['stage:$skip'],
+  expected: cmd(
+    5107200,
+    'Location5107200',
+    'invalid argument to $skip stage: Expected a number in: $skip: "x"'
+  ),
+});
+add({
+  id: 'stage/$skip/negative',
+  entry: 'aggregate',
+  operand: [{ $skip: -1 }],
+  covers: ['stage:$skip'],
+  expected: cmd(
+    5107200,
+    'Location5107200',
+    'invalid argument to $skip stage: Expected a non-negative number in: $skip: -1'
+  ),
+});
+add({
+  id: 'stage/$skip/fraction',
+  entry: 'aggregate',
+  operand: [{ $skip: 1.5 }],
+  covers: ['stage:$skip'],
+  expected: cmd(
+    5107200,
+    'Location5107200',
+    'invalid argument to $skip stage: Expected an integer: $skip: 1.5'
+  ),
+});
+add({
+  id: 'stage/$count/empty',
+  entry: 'aggregate',
+  operand: [{ $count: '' }],
+  covers: ['stage:$count'],
+  expected: cmd(40157, 'Location40157', 'the count field must be a non-empty string'),
+});
+add({
+  id: 'stage/$count/dotted',
+  entry: 'aggregate',
+  operand: [{ $count: 'a.b' }],
+  covers: ['stage:$count'],
+  expected: cmd(40160, 'Location40160', "the count field cannot contain '.'"),
+});
+add({
+  id: 'stage/$count/dollar',
+  entry: 'aggregate',
+  operand: [{ $count: '$a' }],
+  covers: ['stage:$count'],
+  expected: cmd(40158, 'Location40158', 'the count field cannot be a $-prefixed path'),
+});
+add({
+  id: 'stage/$count/number',
+  entry: 'aggregate',
+  operand: [{ $count: 5 }],
+  covers: ['stage:$count'],
+  expected: cmd(40156, 'Location40156', 'the count field must be a non-empty string'),
+});
+add({
+  id: 'stage/$unwind/number',
+  entry: 'aggregate',
+  operand: [{ $unwind: 5 }],
+  covers: ['stage:$unwind'],
+  expected: cmd(
+    15981,
+    'Location15981',
+    'expected either a string or an object as specification for $unwind stage, got int'
+  ),
+});
+add({
+  id: 'stage/$unwind/no-path',
+  entry: 'aggregate',
+  operand: [{ $unwind: {} }],
+  covers: ['stage:$unwind'],
+  expected: cmd(28812, 'Location28812', 'no path specified to $unwind stage'),
+});
+add({
+  id: 'stage/$unwind/path-without-dollar',
+  entry: 'aggregate',
+  operand: [{ $unwind: { path: 'a' } }],
+  covers: ['stage:$unwind'],
+  expected: cmd(
+    28818,
+    'Location28818',
+    "path option to $unwind stage should be prefixed with a '$': a"
+  ),
+});
+add({
+  id: 'stage/$unwind/index-with-dollar',
+  entry: 'aggregate',
+  operand: [{ $unwind: { path: '$a', includeArrayIndex: '$x' } }],
+  covers: ['stage:$unwind'],
+  expected: cmd(
+    28822,
+    'Location28822',
+    "includeArrayIndex option to $unwind stage should not be prefixed with a '$': $x"
+  ),
+});
+add({
+  id: 'stage/$unwind/preserve-not-a-bool',
+  entry: 'aggregate',
+  operand: [{ $unwind: { path: '$a', preserveNullAndEmptyArrays: 1 } }],
+  covers: ['stage:$unwind'],
+  expected: cmd(
+    28809,
+    'Location28809',
+    'expected a boolean for the preserveNullAndEmptyArrays option to $unwind stage, got int'
+  ),
+});
+add({
+  id: 'stage/$unwind/unknown-option',
+  entry: 'aggregate',
+  operand: [{ $unwind: { path: '$a', foo: 1 } }],
+  covers: ['stage:$unwind'],
+  expected: cmd(28811, 'Location28811', 'unrecognized option to $unwind stage: foo'),
+});
+add({
+  id: 'stage/$sample/no-size',
+  entry: 'aggregate',
+  operand: [{ $sample: {} }],
+  covers: ['stage:$sample'],
+  expected: cmd(28749, 'Location28749', '$sample stage must specify a size'),
+});
+add({
+  id: 'stage/$sample/size-not-a-number',
+  entry: 'aggregate',
+  operand: [{ $sample: { size: 'x' } }],
+  covers: ['stage:$sample'],
+  expected: cmd(28746, 'Location28746', 'size argument to $sample must be a number'),
+});
+add({
+  id: 'stage/$sample/size-negative',
+  entry: 'aggregate',
+  operand: [{ $sample: { size: -1 } }],
+  covers: ['stage:$sample'],
+  expected: cmd(28747, 'Location28747', 'size argument to $sample must be a positive integer'),
+});
+add({
+  id: 'stage/$sample/unknown-option',
+  entry: 'aggregate',
+  operand: [{ $sample: { size: 1, x: 1 } }],
+  covers: ['stage:$sample'],
+  expected: cmd(28748, 'Location28748', 'unrecognized option to $sample: x'),
+});
+add({
+  id: 'stage/$sample/number',
+  entry: 'aggregate',
+  operand: [{ $sample: 5 }],
+  covers: ['stage:$sample'],
+  expected: cmd(28745, 'Location28745', 'the $sample stage specification must be an object'),
+});
+add({
+  id: 'stage/$unset/number',
+  entry: 'aggregate',
+  operand: [{ $unset: 5 }],
+  covers: ['stage:$unset'],
+  expected: cmd(31002, 'Location31002', '$unset specification must be a string or an array'),
+});
+add({
+  id: 'stage/$unset/empty-array',
+  entry: 'aggregate',
+  operand: [{ $unset: [] }],
+  covers: ['stage:$unset'],
+  expected: cmd(
+    31119,
+    'Location31119',
+    '$unset specification must be a string or an array with at least one field'
+  ),
+});
+add({
+  id: 'stage/$unset/array-of-numbers',
+  entry: 'aggregate',
+  operand: [{ $unset: [1] }],
+  covers: ['stage:$unset'],
+  expected: cmd(
+    31120,
+    'Location31120',
+    '$unset specification must be a string or an array containing only string values'
+  ),
+});
+add({
+  id: 'stage/$unset/empty-string',
+  entry: 'aggregate',
+  operand: [{ $unset: '' }],
+  covers: ['stage:$unset'],
+  expected: cmd(
+    40352,
+    'Location40352',
+    'Invalid $unset :: caused by :: FieldPath cannot be constructed with empty string'
+  ),
+});
+add({
+  id: 'stage/$bucket/empty',
+  entry: 'aggregate',
+  operand: [{ $bucket: {} }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40198,
+    'Location40198',
+    "$bucket requires 'groupBy' and 'boundaries' to be specified."
+  ),
+});
+add({
+  id: 'stage/$bucket/one-boundary',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1] } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(
+    40192,
+    'Location40192',
+    "The $bucket 'boundaries' field must have at least 2 values, but found 1 value(s)."
+  ),
+});
+add({
+  id: 'stage/$bucket/unknown-option',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1, 2], x: 1 } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(40197, 'Location40197', 'Unrecognized option to $bucket: x.'),
+});
+add({
+  id: 'stage/$bucket/unknown-accumulator',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [1, 2], output: { x: { $bogus: 1 } } } }],
+  covers: ['stage:$bucket'],
+  expected: cmd(15952, 'Location15952', "unknown group operator '$bogus'"),
+});
+add({
+  id: 'stage/$bucket/accumulator-unknown-operator',
+  entry: 'aggregate',
+  operand: [
+    { $bucket: { groupBy: '$a', boundaries: [1, 2], output: { x: { $sum: { $nope: 1 } } } } },
+  ],
+  covers: ['stage:$bucket'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$bucketAuto/empty',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: {} }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(
+    40246,
+    'Location40246',
+    "$bucketAuto requires 'groupBy' and 'buckets' to be specified"
+  ),
+});
+add({
+  id: 'stage/$bucketAuto/buckets-zero',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 0 } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(
+    40243,
+    'Location40243',
+    "The $bucketAuto 'buckets' field must be greater than 0, but found: 0"
+  ),
+});
+add({
+  id: 'stage/$bucketAuto/unknown-accumulator',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, output: { x: { $bogus: 1 } } } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(15952, 'Location15952', "unknown group operator '$bogus'"),
+});
+add({
+  id: 'stage/$bucketAuto/accumulator-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, output: { x: { $sum: { $nope: 1 } } } } }],
+  covers: ['stage:$bucketAuto'],
+  expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
+});
+add({
+  id: 'stage/$graphLookup/empty',
+  entry: 'aggregate',
+  operand: [{ $graphLookup: {} }],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(
+    9,
+    'FailedToParse',
+    "missing 'from' option to $graphLookup stage specification: {}"
+  ),
+});
+add({
+  id: 'stage/$graphLookup/max-depth-string',
+  entry: 'aggregate',
+  operand: [
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$a',
+        connectFromField: 'a',
+        connectToField: 'a',
+        as: 'j',
+        maxDepth: 'x',
+      },
+    },
+  ],
+  covers: ['stage:$graphLookup'],
+  expected: cmd(40100, 'Location40100', 'maxDepth must be numeric, found type: string'),
+});
+add({
+  id: 'stage/$setWindowFields/empty',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: {} }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(
+    40414,
+    'IDLFailedToParse',
+    "BSON field '$setWindowFields.output' is missing but a required field"
+  ),
+});
+add({
+  id: 'stage/$setWindowFields/unknown-window-function',
+  entry: 'aggregate',
+  operand: [{ $setWindowFields: { sortBy: { a: 1 }, output: { a: { $bogus: 1 } } } }],
+  covers: ['stage:$setWindowFields'],
+  expected: cmd(9, 'FailedToParse', 'Unrecognized window function, $bogus'),
+});
+add({
+  id: 'stage/$fill/empty',
+  entry: 'aggregate',
+  operand: [{ $fill: {} }],
+  covers: ['stage:$fill'],
+  expected: cmd(
+    40414,
+    'IDLFailedToParse',
+    "BSON field '$fill.output' is missing but a required field"
+  ),
+});
+add({
+  id: 'stage/$densify/empty',
+  entry: 'aggregate',
+  operand: [{ $densify: {} }],
+  covers: ['stage:$densify'],
+  expected: cmd(
+    40414,
+    'IDLFailedToParse',
+    "BSON field '$densify.field' is missing but a required field"
+  ),
+});
 
 export const ORACLE_ROWS: readonly OracleRow[] = rows;

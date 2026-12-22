@@ -604,7 +604,7 @@ Known gaps in the parse:
 - `$sampleRate`, `$alwaysTrue` and `$alwaysFalse` are checked for their argument but, as before,
   not evaluated.
 - A `$pull` of a regex under a range operator names the field `(None)`; the server names `''`.
-- A filter inside an aggregation (`$match`, `$lookup`, `$facet`, `$unionWith`) is MAN-95's.
+- A filter inside an aggregation (`$match`, a `$lookup`, `$facet` or `$unionWith` pipeline) is parsed at the command too (MAN-95).
 
 ### Expressions are parsed at the command
 
@@ -642,13 +642,9 @@ is matched.
 
 Known gaps in the parse:
 
-- The accumulators of a `$bucket` or `$bucketAuto` `output` are parsed when the stage runs, after
-  the stage's own checks, and a `$group` or window function inside a `$lookup` pipeline is parsed
-  only when a document reaches it (an empty outer input never runs it); a `$group` inside
-  `$facet` or `$unionWith` is parsed when that stage runs, which is always. `$top`, `$bottom`,
-  `$topN`, `$bottomN`, `$firstN`, `$lastN`, `$maxN`, `$minN`, `$median` and `$percentile` are not
+- `$top`, `$bottom`, `$topN`, `$bottomN`, `$firstN`, `$lastN`, `$maxN`, `$minN`, `$median` and `$percentile` are not
   implemented as accumulators at all (15952), and the other window functions' arguments
-  (`$derivative`, `$shift`, `$expMovingAvg`, ...) are not walked (MAN-95, MAN-47 piece 10).
+  (`$derivative`, `$shift`, `$expMovingAvg`, ...) are walked, though the rank functions' "take no other arguments" check (5371601) is not made.
 - A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
   refused by the server when it optimizes the pipeline ("Failed to optimize pipeline"), which
   MangoDB does not do (MAN-48); use a field and the error is raised per document, as on the server.
@@ -667,8 +663,13 @@ Known gaps in the parse:
   `$dateFromParts`, `$dateToParts`, `$dateFromString` and `$dateToString`, whose result is
   therefore always UTC; `$year` and the other extractors refuse the `{date, timezone}` form that
   names one (code 72). `$dateFromString` also ignores `format`.
-- A stage other than `$project`, `$addFields`, `$set`, `$group` and `$setWindowFields` (the last two only for their accumulators), a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
-  `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
+- Every stage's arguments, and every `$lookup`, `$facet` and `$unionWith` pipeline, are parsed at
+  the command (MAN-95), on an empty outer input too. The envelope errors (40323, 40324, 40601,
+  40602, 73) still come first; the server applies the placement rules (40601, 40602) after the
+  stages' arguments, so `[{$out: 'x'}, {$match: {a: {$in: 1}}}]` is 2 there and 40601 here. A
+  `$densify` `bounds` of mixed types is 5946800 here and 5733406 on the server, and a `$bucket`
+  with a bad `default` and an unknown option reports the option first (40197) where the server
+  reports the `default`.
 - When one expression has two errors, the walk raises an operator's argument error before one
   inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the
   server, 16020 here).
