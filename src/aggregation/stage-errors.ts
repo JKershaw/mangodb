@@ -108,10 +108,8 @@ export function unknownProjectionExpressionError(op: string): MongoServerError {
 const PARSE_CODES = new Set([
   15952, // unknown group operator
   15983, // an expression specification must contain exactly one field
-  16020, // Expression $op takes exactly N arguments
   16410, // FieldPath field names may not start with '$'
   16411, // FieldPath field names may not contain '.'
-  17045, // $setEquals argument count
   3041701,
   3041702, // $getField
   4161100,
@@ -122,11 +120,6 @@ const PARSE_CODES = new Set([
   4161107,
   4161108,
   4161109, // $setField
-  5787801,
-  5787900,
-  5787901,
-  5787906,
-  5787907, // $firstN/$lastN/$minN/$maxN
 ]);
 
 /** FailedToParse (9) is raised in both phases; these are the parse-time texts. */

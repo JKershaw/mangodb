@@ -19,33 +19,6 @@
 import type { Owner } from './parse-time-oracle-rows.ts';
 
 export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
-  'MAN-91': [
-    'operator:$allElementsTrue',
-    'operator:$anyElementTrue',
-    'operator:$arrayToObject',
-    'operator:$concatArrays',
-    'operator:$first',
-    'operator:$firstN',
-    'operator:$in',
-    'operator:$indexOfArray',
-    'operator:$isArray',
-    'operator:$last',
-    'operator:$lastN',
-    'operator:$maxN',
-    'operator:$minN',
-    'operator:$objectToArray',
-    'operator:$range',
-    'operator:$reverseArray',
-    'operator:$setDifference',
-    'operator:$setEquals',
-    'operator:$setIntersection',
-    'operator:$setIsSubset',
-    'operator:$setUnion',
-    'operator:$size',
-    'operator:$slice',
-    'operator:$sortArray',
-    'operator:$zip',
-  ],
   'piece-7': [
     'operator:$dateAdd',
     'operator:$dateDiff',
