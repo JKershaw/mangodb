@@ -262,7 +262,7 @@ services:
 
 ## Data Directory Structure
 
-When using MangoDB, data is stored as JSON files:
+When using MangoDB, data is stored as plain-text files:
 
 ```
 ./data/
@@ -276,7 +276,13 @@ When using MangoDB, data is stored as JSON files:
       6578a1...e3           #   ObjectId ids use their hex string
 ```
 
-Each collection file contains an array of documents. Index files contain index definitions.
+Each collection file is NDJSON: a header line, one compact Extended JSON document per line, and commit lines that close each batch. Index files contain index definitions. The file format, and the fact that a MangoDB from before it cannot read these files, is the file-format row under [Deviations](./COMPATIBILITY.md#deviations).
+
+```
+{"mangodb":"ndjson","v":1}
+{"name":"a","n":1,"_id":{"$oid":"6b29deae54b12e2650d629a4"}}
+["commit",1]
+```
 Collection names that cannot be plain file names are escaped (`/` as `%2F`, `\` as `%5C`, the `.` of a trailing `.indexes` as `%2E`); see [Database and collection names](./COMPATIBILITY.md#database-and-collection-names). Use `listCollections()` rather than listing the folder to find names.
 GridFS keeps file rows in an ordinary `<bucket>.files` collection and the bytes in a
 `<bucket>/` folder beside it; there is no `<bucket>.chunks` collection.
@@ -304,15 +310,30 @@ mv users.json ./data/myapp/users.json
 
 **Note**: Ensure ObjectIds are serialized as `{ "$oid": "..." }` format, which is the default mongoexport format.
 
+The file stays a JSON array until MangoDB first writes to the collection (a read never changes it); that write converts it to the NDJSON layout above, and the converted file cannot be read by a MangoDB from before that format (see [Convert a collection file back to a JSON array](#convert-a-collection-file-back-to-a-json-array)). Keep the exported file if you may need to go back.
+
 ### Export from MangoDB to MongoDB
 
+A collection file is NDJSON, so it is not a `--jsonArray` file. `mongoimport` reads one document per line, but the header and commit lines are not documents, so strip them first (the commit lines start with `[`; a document line never does):
+
 ```bash
-# Import MangoDB JSON to MongoDB
-mongoimport --uri="mongodb://localhost:27017/myapp" \
-  --collection=users \
-  --file=./data/myapp/users.json \
-  --jsonArray
+# Import MangoDB documents to MongoDB, one per line
+tail -n +2 ./data/myapp/users.json | grep -v '^\[' | mongoimport \
+  --uri="mongodb://localhost:27017/myapp" \
+  --collection=users
 ```
+
+Run it on a file no process is writing, after `client.close()`. After a crash, a batch that was never committed can still sit at the end of the file; the filter above would import its documents, while MangoDB itself ignores them. Open the collection with MangoDB and run any `deleteOne` (even one that matches nothing rewrites the file and drops the uncommitted batch), or cut the file after its last `["commit",n]` line by hand.
+
+### Convert a collection file back to a JSON array
+
+A MangoDB from before the NDJSON format (0.2.0 is the one probed) stops with `SyntaxError: Expected a JSON array in <file>` on a collection file the new format has written, and does not change the file. To use such a version on the folder, or to feed a tool that wants an array (`mongoimport --jsonArray`), convert each collection file you need, with the same stripping of the header and commit lines:
+
+```bash
+tail -n +2 ./data/myapp/users.json | grep -v '^\[' | jq -s . > users.array.json
+```
+
+`users.array.json` is a JSON array of the documents (`[]` for an empty collection) and is what the older version reads; copy it over `./data/myapp/users.json` while no process has the folder open. A current MangoDB reads that array file too, and converts it again on its first write.
 
 ## Checklist Before Switching to Production
 

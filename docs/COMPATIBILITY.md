@@ -427,6 +427,7 @@ Differences from MongoDB in behaviour, each checked on both targets (mongod 8.2.
 | `createIndex` on a collection that does not exist yet | Creates the collection; `listCollections()` lists it | `listCollections()` does not list it |
 | Two arrays in one key of a **non-unique** compound index, e.g. `createIndex({ a: 1, b: 1 })` then `insertOne({ a: [1, 2], b: [1] })` | Code 171, `cannot index parallel arrays [b] [a]` | Accepted. A **unique** compound index refuses it with 171 on both, because a unique key cannot be defined without the rule |
 | `createIndexes` with a batch in which one spec conflicts (85, 67, ...) | The whole batch fails and no index is created | The specs before the conflicting one are created, then it fails |
+| The file a collection is stored in, `<db>/<collection>.json` | Server-owned BSON files, not meant to be read or copied by hand | **NDJSON**: a header line `{"mangodb":"ndjson","v":1}`, one compact Extended JSON document per line, and commit lines (`["commit",n]`, with `["begin",bytes]` before each appended batch), so `jq -c .`, `grep` and `diff` work on it. An insert appends one batch to the end of the file; an update, replace or delete rewrites the file with only the live documents. A JSON-array file (what every earlier version wrote, or a `mongoexport --jsonArray` file copied into place) is still read, and its first write converts it. **The conversion is one way: a MangoDB from before this format cannot read an NDJSON file.** 0.2.0 throws `SyntaxError: Expected a JSON array in <file>` on every read and write and leaves the file as it is, so back up the folder before upgrading, and to go back (or to `mongoimport --jsonArray`) convert the file as [MIGRATION.md](./MIGRATION.md#convert-a-collection-file-back-to-a-json-array) shows. A file with a header `v` newer than the build reads is refused |
 
 ## Architectural Differences
 
@@ -434,11 +435,11 @@ These are fundamental differences from MongoDB's architecture:
 
 | Aspect | MongoDB | MangoDB |
 |--------|---------|---------|
-| Storage | BSON binary format | JSON text files |
+| Storage | BSON binary format | Plain-text files, one per collection. See the file-format row under [Deviations](#deviations) |
 | Query execution | Cost-based planner | An index narrows equality and range lookups; otherwise a collection scan. See [Index Types](#index-types) |
-| Concurrency | Multi-process safe | One process per data directory; a second process loses updates silently. See [Concurrency Limitations](./EDGE-CASES.md#concurrency-limitations) |
+| Concurrency | Multi-process safe | One process per data directory; a second process can lose updates or leave a file the next read refuses as corrupt. See [Concurrency Limitations](./EDGE-CASES.md#concurrency-limitations) |
 | Atomicity | Multi-document transactions | Single-document only |
-| Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts); sorted, indexed, `$text` and geo queries and every write load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
+| Memory | Streams large results | Streams a plain scan (iterate a cursor, `findOne`, counts) and an `insertOne` / `insertMany`; sorted, indexed, `$text` and geo queries, and every update, replace and delete, load the whole collection. See [Large collections](./EDGE-CASES.md#large-collections-and-cursor-iteration) |
 | Authentication | Built-in auth | Filesystem permissions |
 
 ---

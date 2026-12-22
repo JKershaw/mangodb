@@ -57,6 +57,25 @@ named when it is cut.
   `$lookup`, `$graphLookup` and `$unionWith` with an empty collection name carry the server's text
   (`$lookup` and `$graphLookup` check it first). The non-unique case of 171 and a failing
   `createIndexes` batch are listed in [Deviations](docs/COMPATIBILITY.md#deviations).
+- **A collection file is NDJSON, and a MangoDB from before it cannot read one** (MAN-83, MAN-84,
+  MAN-44). `<db>/<collection>.json` is now a header line, one compact Extended JSON document per
+  line, and commit lines (`["commit",n]`, with `["begin",bytes]` before each appended batch); see
+  the file-format row under "Deviations" in `docs/COMPATIBILITY.md`. A JSON-array file (every
+  earlier version, or a `mongoexport --jsonArray` file) is still read, and its first write
+  converts it. Back up the data folder before upgrading: 0.2.0 throws `SyntaxError: Expected a
+  JSON array in <file>` on a converted file and leaves it alone. To go back, or to give a tool an
+  array, convert a file that no process is writing:
+
+  ```bash
+  tail -n +2 users.json | grep -v '^\[' | jq -s . > users.array.json
+  ```
+
+  (Drops the header line and every line starting with `[`; `mongoimport` without `--jsonArray`
+  takes the output of the first two commands as it is. See "Convert a collection file back to a
+  JSON array" in `docs/MIGRATION.md`.) A hand edit now has to keep the commit counts and batch
+  byte lengths right, or the next read throws `Corrupt collection file <path>, line <n>: ...`
+  (`docs/TROUBLESHOOTING.md`). Two processes on one folder, already unsupported, can now also
+  leave a file the next read refuses, instead of only losing updates.
 
 ### Security
 
@@ -124,6 +143,18 @@ named when it is cut.
 
 ### Changed
 
+- **Inserts no longer rewrite the collection** (MAN-83, MAN-84, MAN-44). `insertOne`, `insertMany`,
+  upserts and `$merge` inserts append one batch to the end of the file, fsync it and write a
+  commit line; bytes written per insert no longer grow with the collection (100 against 5,000
+  documents is the test's witness). `insertOne` and `insertMany` read no stored document.
+  Update, replace and delete still rewrite the file with only the live documents, which is also
+  the compaction, so the file holds no dead lines. A write that a crash cut short is ignored by
+  reads and removed by the next write.
+- **Key-state limits** (MAN-82, MAN-44). The first insert in a process streams the collection
+  once to build the key state (about 2.5 s for an 81 MB, 500,000-document file on one
+  development machine); later inserts are constant cost. At most 1,000,000 keys stay resident
+  (roughly 90 MB for ObjectId keys), and a collection over that rebuilds from the file on every
+  insert: correct, but a scan each time. See `docs/TROUBLESHOOTING.md`.
 - `insertOne` and `insertMany` check `_id` and unique keys against resident key state (one set of
   keys per unique index and collection, valid only for the stamp of the files it was built from)
   instead of the stored documents, so a warm insert no longer rebuilds every key set. Errors,
