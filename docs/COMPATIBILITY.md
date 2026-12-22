@@ -621,18 +621,22 @@ comparison and boolean operators (MAN-89: argument counts 16020 and 28667, `$ran
 10065 and 3040501) and the string and regex operators (MAN-90: argument counts 16020, 28667 and
 50723; the named parameters of `$trim`, `$ltrim`, `$rtrim` 50694-50696, `$regexMatch`,
 `$regexFind`, `$regexFindAll` 51103 and 31022-31024, `$replaceOne`, `$replaceAll` 51747-51751),
+the array, set and object-array operators (MAN-91: argument counts 16020, 28667 and 17045; the
+`{n, input}` operators 5787801-5787907, `$zip` 34460-34467, `$sortArray` 2942500-2942507),
 the operator's own argument errors. An update pipeline is parsed the same way before any document is matched.
 
 Known gaps in the parse:
 
-- Every other operator (rest of array, date, type conversion, object, trigonometry,
-  accumulators) is only descended into for variables, field paths and unknown operators; its own
-  argument checks are still raised per document (the pieces after MAN-90 of MAN-47).
+- Every other operator (date, type conversion, object, trigonometry, accumulators) is only
+  descended into for variables, field paths and unknown operators; its own argument checks are
+  still raised per document (the pieces after MAN-91 of MAN-47).
 - A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
   refused by the server when it optimizes the pipeline ("Failed to optimize pipeline"), which
   MangoDB does not do (MAN-48); use a field and the error is raised per document, as on the server.
   The same holds for a constant string or regex argument: a regex that does not compile, an
   `options` that is not a string or has an unknown flag (51111, 51108, 51106), `{$toUpper: {}}`.
+  Likewise a constant array operand of the wrong type (`{$size: 1}`, `{$setUnion: {a: 1}}`,
+  `{$arrayToObject: 1}`).
 - A stage other than those three, a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
   `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
 - When one expression has two errors, the walk raises an operator's argument error before one

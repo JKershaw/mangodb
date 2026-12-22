@@ -86,6 +86,29 @@ export function exactOperands(op: string, args: unknown, expected: number): Oper
   return list.map((arg) => operand(arg));
 }
 
+/**
+ * The operands of an operator that takes between `min` and `max` arguments (28667 otherwise).
+ * The result is as long as `max`: an argument that was not given is `undefined`, so a caller
+ * destructures it. A bare argument is a one-element list.
+ */
+export function boundedOperands(
+  op: string,
+  args: unknown,
+  min: number,
+  max: number
+): (Operand | undefined)[] & Operand[] {
+  const list = argumentList(args);
+  if (list.length < min || list.length > max) {
+    throw expressionParseError(
+      `Expression ${op} takes at least ${min} arguments, and at most ${max}, but ${list.length} were passed in.`,
+      28667
+    );
+  }
+  const operands: (Operand | undefined)[] = list.map((arg) => operand(arg));
+  while (operands.length < max) operands.push(undefined);
+  return operands as (Operand | undefined)[] & Operand[];
+}
+
 const isAsciiLower = (code: number) => code >= 0x61 && code <= 0x7a;
 const isAsciiUpper = (code: number) => code >= 0x41 && code <= 0x5a;
 const isAsciiDigit = (code: number) => code >= 0x30 && code <= 0x39;

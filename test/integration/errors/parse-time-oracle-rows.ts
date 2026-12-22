@@ -592,7 +592,7 @@ add({
   expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
 });
 add({
-  id: 'expr/arrayElemAt-one-argument',
+  id: 'expr/arrayElemAt-one-argument-constant-array',
   entry: 'find',
   operand: { $expr: { $arrayElemAt: [[1]] } },
   covers: ['top:$expr', 'operator:$arrayElemAt'],
@@ -601,8 +601,7 @@ add({
     'Location16020',
     'Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.'
   ),
-  owner: 'MAN-91',
-  note: 'needs MAN-88 to wire $expr to the walk, and the $arrayElemAt parse function from MAN-91',
+  note: 'green since MAN-91: $arrayElemAt has a parse function and $expr walks it',
 });
 
 const PROJECT = 'Invalid $project :: caused by :: ';
@@ -645,7 +644,6 @@ add({
     'Location16020',
     `${PROJECT}Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.`
   ),
-  owner: 'MAN-91',
   note: 'the plan baseline row; MAN-88 walks the branch, MAN-91 owns the $arrayElemAt check',
 });
 add({
@@ -1357,6 +1355,22 @@ function arityRows(
     }
   }
 }
+/** Operators that take between `min` and `max` arguments (28667). */
+function rangeRows(
+  ops: readonly string[],
+  min: number,
+  max: number,
+  wrong: readonly (readonly [string, unknown])[]
+): void {
+  for (const op of ops) {
+    for (const [label, arg] of wrong) {
+      const message = `Expression ${op} takes at least ${min} arguments, and at most ${max}, but ${argCount(arg)} were passed in.`;
+      const id = `${op.slice(1)}-${label}`;
+      stageRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
+      exprRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
+    }
+  }
+}
 arityRows(['$abs', '$ceil', '$floor', '$exp', '$ln', '$log10', '$sqrt', '$not'], 1, [
   ['no-arguments', []],
   ['two-arguments', ['$a', '$b']],
@@ -1394,30 +1408,10 @@ for (const op of ['$subtract', '$divide', '$eq', '$cmp']) {
     arityMessage(op, 2, 0)
   );
 }
-for (const op of ['$round', '$trunc']) {
-  for (const [label, arg, count] of [
-    ['no-arguments', [], 0],
-    ['three-arguments', ['$a', '$b', '$c'], 3],
-  ] as const) {
-    const message = `Expression ${op} takes at least 1 arguments, and at most 2, but ${count} were passed in.`;
-    stageRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-    exprRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-  }
-}
+rangeRows(['$round', '$trunc'], 1, 2, [
+  ['no-arguments', []],
+  ['three-arguments', ['$a', '$b', '$c']],
+]);
 for (const [label, arg, code, message] of [
   ['not-an-object', 1, 10065, 'invalid parameter: expected an object ($rand)'],
   ['field-path', '$a', 10065, 'invalid parameter: expected an object ($rand)'],
@@ -1661,31 +1655,11 @@ arityRows(['$strcasecmp', '$split'], 2, [
   ['bare-argument', '$a'],
   ['three-arguments', ['$a', '$b', '$c']],
 ]);
-for (const op of ['$indexOfCP', '$indexOfBytes']) {
-  for (const [label, arg] of [
-    ['one-argument', ['$a']],
-    ['bare-argument', '$a'],
-    ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
-  ] as const) {
-    const message = `Expression ${op} takes at least 2 arguments, and at most 4, but ${argCount(arg)} were passed in.`;
-    stageRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-    exprRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-  }
-}
+rangeRows(['$indexOfCP', '$indexOfBytes'], 2, 4, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
+]);
 for (const [label, arg] of [
   ['no-arguments', []],
   ['two-arguments', ['$a', '$b']],
@@ -2007,8 +1981,7 @@ add({
     16020,
     'Invalid $set :: caused by :: Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.'
   ),
-  owner: 'piece-11',
-  note: 'needs MAN-91 ($arrayElemAt) and MAN-88 (walk) before this piece can make it green',
+  note: 'green since MAN-91: validating an update pipeline runs the cursor, whose expression walk reaches $arrayElemAt',
 });
 add({
   id: 'update-pipeline/$set/unknown-operator',
@@ -2018,5 +1991,308 @@ add({
   expected: write(168, "Invalid $set :: caused by :: Unrecognized expression '$nope'"),
   note: 'green since MAN-88: validating an update pipeline runs the cursor, whose expression walk raises it',
 });
+
+// ---- Family 4c: array, set and object-array operators (MAN-91) ------------------------------
+//
+// Probed on a server (mongod 8.2.4 locally, mongo:8.3 in CI), on an empty collection, in a
+// `$project` field position and in `$expr`. What the server checks at parse is the argument
+// count (16020; 28667 for `$slice`, `$range` and `$indexOfArray`; 17045 for `$setEquals`), the
+// shape of the named-parameter operators (`$firstN` family 5787801/5787900-5787907, `$zip`
+// 34460-34467, `$sortArray` 2942500-2942507) and the children of every operator. What it leaves
+// to the document, so it stays in the handlers: the type of a value (`$size: '$a'` on a number,
+// `n` of `$firstN`, a `$range` step of 0). A CONSTANT argument of the wrong type
+// (`{$size: 1}`, `{$setUnion: {a: 1}}`) is refused when the pipeline is optimized, under
+// "Failed to optimize pipeline", which is MAN-48; every row here uses a field path. A bare
+// argument is a one-element list for the fixed-arity operators, and `$concatArrays`,
+// `$setUnion` and `$setIntersection` take any number, so their rows prove their children are
+// parsed.
+
+arityRows(
+  [
+    '$size',
+    '$first',
+    '$last',
+    '$isArray',
+    '$reverseArray',
+    '$arrayToObject',
+    '$objectToArray',
+    '$allElementsTrue',
+    '$anyElementTrue',
+  ],
+  1,
+  [
+    ['no-arguments', []],
+    ['two-arguments', ['$a', '$b']],
+  ]
+);
+arityRows(['$arrayElemAt', '$in', '$setDifference', '$setIsSubset'], 2, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['three-arguments', ['$a', '$b', '$c']],
+]);
+
+rangeRows(['$slice', '$range'], 2, 3, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['four-arguments', ['$a', '$b', '$c', '$d']],
+]);
+rangeRows(['$indexOfArray'], 2, 4, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
+]);
+for (const [label, arg] of [
+  ['no-arguments', []],
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+] as const) {
+  const message = `$setEquals needs at least two arguments had: ${argCount(arg)}`;
+  stageRow(
+    `setEquals-${label}`,
+    { $setEquals: arg },
+    ['operator:$setEquals'],
+    17045,
+    loc(17045),
+    message
+  );
+  exprRow(
+    `setEquals-${label}`,
+    { $setEquals: arg },
+    ['operator:$setEquals'],
+    17045,
+    loc(17045),
+    message
+  );
+}
+
+/** The children of an operator are parsed: an unknown operator, and an undefined variable. */
+function childRows(op: string, wrap: (child: unknown) => unknown): void {
+  for (const [label, child, code, codeName, message] of [
+    [
+      'unknown-operator-child',
+      { $nope: 1 },
+      168,
+      'InvalidPipelineOperator',
+      "Unrecognized expression '$nope'",
+    ],
+    ['undefined-variable-child', '$$no', 17276, loc(17276), NO],
+  ] as const) {
+    const id = `${op.slice(1)}-${label}`;
+    stageRow(id, { [op]: wrap(child) }, [`operator:${op}`], code, codeName, message);
+    exprRow(id, { [op]: wrap(child) }, [`operator:${op}`], code, codeName, message);
+  }
+}
+for (const op of ['$concatArrays', '$setUnion', '$setIntersection', '$setEquals']) {
+  childRows(op, (child) => ['$a', child]);
+}
+childRows('$size', (child) => child);
+childRows('$arrayElemAt', (child) => ['$a', child]);
+childRows('$slice', (child) => ['$a', 1, child]);
+childRows('$indexOfArray', (child) => ['$a', 1, 0, child]);
+childRows('$range', (child) => [0, child]);
+childRows('$zip', (child) => ({ inputs: ['$a', child] }));
+childRows('$sortArray', (child) => ({ input: child, sortBy: 1 }));
+for (const op of ['$firstN', '$lastN', '$minN', '$maxN']) {
+  childRows(op, (child) => ({ n: child, input: '$a' }));
+}
+
+/** The `{n, input}` operators: object check, unknown name, then missing `n`, missing `input`. */
+for (const [op, specCode] of [
+  ['$firstN', 5787801],
+  ['$lastN', 5787801],
+  ['$minN', 5787900],
+  ['$maxN', 5787900],
+] as const) {
+  for (const [label, arg, code, message] of [
+    ['bare-argument', '$a', specCode, `specification must be an object; found ${op}: "$a"`],
+    ['array-argument', ['$a'], specCode, `specification must be an object; found ${op}: [ "$a" ]`],
+    ['number-argument', 1, specCode, `specification must be an object; found ${op}: 1`],
+    ['empty-object', {}, 5787906, "Missing value for 'n'"],
+    ['no-n', { input: '$a' }, 5787906, "Missing value for 'n'"],
+    ['no-input', { n: '$a' }, 5787907, "Missing value for 'input'"],
+    [
+      'unknown-argument',
+      { n: '$a', input: '$b', x: 1 },
+      5787901,
+      "Unknown argument for 'n' operator: x",
+    ],
+    ['unknown-argument-only', { x: 1 }, 5787901, "Unknown argument for 'n' operator: x"],
+  ] as const) {
+    const id = `${op.slice(1)}-${label}`;
+    stageRow(id, { [op]: arg }, [`operator:${op}`], code, loc(code), message);
+    exprRow(id, { [op]: arg }, [`operator:${op}`], code, loc(code), message);
+  }
+}
+
+namedRows(['$zip'], () => [
+  ['bare-argument', '$a', 34460, '$zip only supports an object as an argument, found string'],
+  ['array-argument', ['$a'], 34460, '$zip only supports an object as an argument, found array'],
+  ['empty-object', {}, 34465, '$zip requires at least one input array'],
+  ['empty-inputs', { inputs: [] }, 34465, '$zip requires at least one input array'],
+  ['unknown-argument', { inputs: ['$a'], x: 1 }, 34464, '$zip found an unknown argument: x'],
+  [
+    'inputs-not-array',
+    { inputs: '$a' },
+    34461,
+    'inputs must be an array of expressions, found string',
+  ],
+  [
+    'inputs-object',
+    { inputs: { x: 1 } },
+    34461,
+    'inputs must be an array of expressions, found object',
+  ],
+  ['inputs-null', { inputs: null }, 34461, 'inputs must be an array of expressions, found null'],
+  [
+    'defaults-not-array',
+    { inputs: ['$a'], useLongestLength: true, defaults: '$b' },
+    34462,
+    'defaults must be an array of expressions, found string',
+  ],
+  [
+    'use-longest-length-not-bool',
+    { inputs: ['$a'], useLongestLength: '$b' },
+    34463,
+    'useLongestLength must be a bool, found object',
+  ],
+  [
+    'defaults-without-use-longest-length',
+    { inputs: ['$a'], defaults: ['$b'] },
+    34466,
+    'cannot specify defaults unless useLongestLength is true',
+  ],
+  [
+    'defaults-with-use-longest-length-false',
+    { inputs: ['$a'], useLongestLength: false, defaults: ['$b'] },
+    34466,
+    'cannot specify defaults unless useLongestLength is true',
+  ],
+  [
+    'defaults-length-differs',
+    { inputs: ['$a', '$b'], useLongestLength: true, defaults: ['$c'] },
+    34467,
+    'defaults and inputs must have the same length',
+  ],
+  ['unknown-before-bad-inputs', { x: 1, inputs: 1 }, 34464, '$zip found an unknown argument: x'],
+]);
+
+const SORT_BY_ELEMENT = 'BadValue: The sort element value must be either 1 or -1';
+namedRows(['$sortArray'], () => [
+  ['bare-argument', '$a', 2942500, '$sortArray requires an object as an argument, found: string'],
+  ['array-argument', ['$a'], 2942500, '$sortArray requires an object as an argument, found: array'],
+  ['empty-object', {}, 2942502, "$sortArray requires 'input' to be specified"],
+  ['no-input', { sortBy: 1 }, 2942502, "$sortArray requires 'input' to be specified"],
+  ['no-sort-by', { input: '$a' }, 2942503, "$sortArray requires 'sortBy' to be specified"],
+  [
+    'unknown-argument',
+    { input: '$a', sortBy: 1, x: 1 },
+    2942501,
+    '$sortArray found an unknown argument: x',
+  ],
+  [
+    'sort-by-zero',
+    { input: '$a', sortBy: 0 },
+    2942506,
+    'The $sort element value must be either 1 or -1',
+  ],
+  [
+    'sort-by-two',
+    { input: '$a', sortBy: 2 },
+    2942506,
+    'The $sort element value must be either 1 or -1',
+  ],
+  [
+    'sort-by-fraction',
+    { input: '$a', sortBy: 0.5 },
+    2942506,
+    'The $sort element value must be either 1 or -1',
+  ],
+  [
+    'sort-by-checked-before-input-is-missing',
+    { sortBy: 0 },
+    2942506,
+    'The $sort element value must be either 1 or -1',
+  ],
+  [
+    'sort-by-string',
+    { input: '$a', sortBy: 'x' },
+    2942507,
+    'The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields',
+  ],
+  [
+    'sort-by-null',
+    { input: '$a', sortBy: null },
+    2942507,
+    'The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields',
+  ],
+  [
+    'sort-by-array',
+    { input: '$a', sortBy: [1] },
+    2942507,
+    'The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields',
+  ],
+  [
+    'sort-by-empty-object',
+    { input: '$a', sortBy: {} },
+    2942505,
+    'BadValue: The sort pattern is empty when it should be a set of fields.',
+  ],
+  ['sort-by-field-direction-two', { input: '$a', sortBy: { x: 2 } }, 2942505, SORT_BY_ELEMENT],
+  [
+    'sort-by-field-direction-string',
+    { input: '$a', sortBy: { x: 'asc' } },
+    2942505,
+    SORT_BY_ELEMENT,
+  ],
+  ['sort-by-field-direction-true', { input: '$a', sortBy: { x: true } }, 2942505, SORT_BY_ELEMENT],
+  ['sort-by-field-direction-null', { input: '$a', sortBy: { x: null } }, 2942505, SORT_BY_ELEMENT],
+  ['sort-by-second-field-bad', { input: '$a', sortBy: { x: 1, y: 2 } }, 2942505, SORT_BY_ELEMENT],
+  [
+    'sort-by-empty-field-name',
+    { input: '$a', sortBy: { '': 1 } },
+    2942505,
+    'BadValue: The sort field cannot be empty',
+  ],
+  [
+    'sort-by-empty-part',
+    { input: '$a', sortBy: { 'a..b': 1 } },
+    2942505,
+    'BadValue: The sort field is a dotted field but has an empty part: a..b',
+  ],
+  [
+    'sort-by-trailing-dot',
+    { input: '$a', sortBy: { 'x.': 1 } },
+    2942505,
+    'BadValue: The sort field is a dotted field but has an empty part: x.',
+  ],
+  ['sort-by-direction-before-name', { input: '$a', sortBy: { 'x.': 2 } }, 2942505, SORT_BY_ELEMENT],
+  [
+    'unknown-before-bad-sort-by',
+    { x: 1, input: '$a', sortBy: 0 },
+    2942501,
+    '$sortArray found an unknown argument: x',
+  ],
+]);
+
+// The untaken branch of a $cond is parsed, for an operator of this family.
+for (const [label, expr, code, message] of [
+  ['size', { $size: [] }, 16020, arityMessage('$size', 1, 0)],
+  [
+    'zip',
+    { $zip: { inputs: ['$a'], defaults: ['$b'] } },
+    34466,
+    'cannot specify defaults unless useLongestLength is true',
+  ],
+  ['firstN', { $firstN: { input: '$a' } }, 5787906, "Missing value for 'n'"],
+] as const) {
+  stageRow(
+    `${label}-in-untaken-cond-branch`,
+    { $cond: [true, 1, expr] },
+    ['operator:$cond', `operator:$${label}`],
+    code,
+    loc(code),
+    message
+  );
+}
 
 export const ORACLE_ROWS: readonly OracleRow[] = rows;
