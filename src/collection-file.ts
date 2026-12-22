@@ -262,7 +262,7 @@ const appending = new Map<string, number>();
  * Open `path` and read it up to its size at the moment it was opened, from the
  * one descriptor: a writer that renames a new file over the path leaves this
  * reader on the old inode, and a frame appended later lies beyond the end it
- * captured. This is the snapshot seam (B6).
+ * captured. This is the snapshot seam: a cursor never sees an append made after it opened.
  *
  * It takes no lock, so a reader never waits for a write. A frame being
  * appended right now is not yet committed, and the grammar already ignores a
@@ -287,7 +287,8 @@ async function openSnapshot(path: string): Promise<{ handle: FileHandle; end: nu
 
 /** What a scan learned about a file's end, for recovery. */
 interface ScanProbe {
-  format: 'ndjson' | 'legacy' | 'empty';
+  /** True once the scan found the NDJSON format; only then do `size` and `committedEnd` mean anything. */
+  ndjson: boolean;
   /** The size the scan read up to. */
   size: number;
   /** The byte offset just past the last committed line (the base's or a frame's commit). */
@@ -359,14 +360,13 @@ async function* readEntries<T>(
     }
     if (first === -1 || head[first] === '[') {
       // Legacy array (or nothing: the scanner reports the empty file as it always did).
-      if (probe) probe.format = first === -1 ? 'empty' : 'legacy';
       for await (const entry of scanJsonArray(chunks(), path)) {
         readCounters.documentsRead++;
         yield parse(entry);
       }
       return;
     }
-    if (probe) probe.format = 'ndjson';
+    if (probe) probe.ndjson = true;
     const reader = new NdjsonReader<T>(path, parse);
     let offset = 0;
     for await (const text of lines(chunks())) {
@@ -561,11 +561,11 @@ export async function ensureRecovered(key: string, path: string): Promise<void> 
   }
 
   readCounters.recoveryScans++;
-  const probe: ScanProbe = { format: 'empty', size: 0, committedEnd: 0 };
+  const probe: ScanProbe = { ndjson: false, size: 0, committedEnd: 0 };
   for await (const _doc of readEntries(path, () => undefined, probe)) {
     // validating; documents are not parsed
   }
-  if (probe.format === 'ndjson' && probe.committedEnd < probe.size) {
+  if (probe.ndjson && probe.committedEnd < probe.size) {
     const handle = await open(path, 'r+');
     try {
       await handle.truncate(probe.committedEnd);
