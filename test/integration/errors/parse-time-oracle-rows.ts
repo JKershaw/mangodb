@@ -1633,6 +1633,323 @@ add({
   expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$abs', 1, 0)}`),
 });
 
+// ---- Family 4b: string and regex operators (MAN-90) ----------------------------------------
+//
+// Probed on a server (mongod 8.2.4 locally, mongo:8.3 in CI), on an empty collection, in a
+// `$project` field position and in `$expr`. What the server checks at parse is the argument
+// count (16020; 28667 for `$indexOfCP`/`$indexOfBytes`; 50723 for `$toString`), the shape of
+// the named-parameter operators (`$trim` family 50694-50696, `$regex*` 51103 and 31022-31024,
+// `$replaceOne`/`$replaceAll` 51747-51751) and the children of every operator. What it leaves
+// to the document, so it stays in the handlers: the type of a value. A CONSTANT argument that
+// is wrong (a regex that does not compile, `{$toUpper: {}}`, an `options` that is not a
+// string) is refused when the pipeline is optimized, under "Failed to optimize pipeline", which
+// is MAN-48; every row here uses a field path. `$concat` has no argument check of its own:
+// its row proves its children are parsed.
+
+const UNARY_STRING = ['$toUpper', '$toLower', '$strLenCP', '$strLenBytes'];
+arityRows(UNARY_STRING, 1, [
+  ['no-arguments', []],
+  ['two-arguments', ['$a', '$b']],
+]);
+arityRows(['$substrCP', '$substrBytes'], 3, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['four-arguments', ['$a', '$b', '$c', '$d']],
+]);
+arityRows(['$strcasecmp', '$split'], 2, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['three-arguments', ['$a', '$b', '$c']],
+]);
+for (const op of ['$indexOfCP', '$indexOfBytes']) {
+  for (const [label, arg] of [
+    ['one-argument', ['$a']],
+    ['bare-argument', '$a'],
+    ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
+  ] as const) {
+    const message = `Expression ${op} takes at least 2 arguments, and at most 4, but ${argCount(arg)} were passed in.`;
+    stageRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      28667,
+      loc(28667),
+      message
+    );
+    exprRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      28667,
+      loc(28667),
+      message
+    );
+  }
+}
+for (const [label, arg] of [
+  ['no-arguments', []],
+  ['two-arguments', ['$a', '$b']],
+] as const) {
+  const message = `$toString requires a single argument, got ${argCount(arg)}`;
+  stageRow(
+    `toString-${label}`,
+    { $toString: arg },
+    ['operator:$toString'],
+    50723,
+    loc(50723),
+    message
+  );
+  exprRow(
+    `toString-${label}`,
+    { $toString: arg },
+    ['operator:$toString'],
+    50723,
+    loc(50723),
+    message
+  );
+}
+
+/** The named-parameter operators: the argument must be an object with the right names. */
+function namedRows(
+  ops: readonly string[],
+  shape: (op: string) => [string, unknown, number, string][]
+): void {
+  for (const op of ops) {
+    for (const [label, arg, code, message] of shape(op)) {
+      stageRow(
+        `${op.slice(1)}-${label}`,
+        { [op]: arg },
+        [`operator:${op}`],
+        code,
+        loc(code),
+        message
+      );
+      exprRow(
+        `${op.slice(1)}-${label}`,
+        { [op]: arg },
+        [`operator:${op}`],
+        code,
+        loc(code),
+        message
+      );
+    }
+  }
+}
+namedRows(['$trim', '$ltrim', '$rtrim'], (op) => [
+  ['bare-argument', '$a', 50696, `${op} only supports an object as an argument, found string`],
+  ['array-argument', ['$a'], 50696, `${op} only supports an object as an argument, found array`],
+  ['number-argument', 1, 50696, `${op} only supports an object as an argument, found int`],
+  ['no-input', {}, 50695, `${op} requires an 'input' field`],
+  ['chars-without-input', { chars: '$a' }, 50695, `${op} requires an 'input' field`],
+  ['unknown-argument', { input: '$a', x: 1 }, 50694, `${op} found an unknown argument: x`],
+]);
+namedRows(['$regexMatch', '$regexFind', '$regexFindAll'], (op) => [
+  ['bare-argument', '$a', 51103, `${op} expects an object of named arguments but found: string`],
+  ['no-input', {}, 31022, `${op} requires 'input' parameter`],
+  ['regex-without-input', { regex: '$a' }, 31022, `${op} requires 'input' parameter`],
+  ['no-regex', { input: '$a' }, 31023, `${op} requires 'regex' parameter`],
+  [
+    'options-without-regex',
+    { input: '$a', options: 'i' },
+    31023,
+    `${op} requires 'regex' parameter`,
+  ],
+  [
+    'unknown-argument',
+    { input: '$a', regex: '$b', x: 1 },
+    31024,
+    `${op} found an unknown argument: x`,
+  ],
+  ['unknown-argument-first', { x: 1 }, 31024, `${op} found an unknown argument: x`],
+]);
+namedRows(['$replaceOne', '$replaceAll'], (op) => [
+  ['bare-argument', '$a', 51751, `${op} requires an object as an argument, found: string`],
+  ['no-input', {}, 51749, `${op} requires 'input' to be specified`],
+  ['no-find', { input: '$a' }, 51748, `${op} requires 'find' to be specified`],
+  [
+    'no-replacement',
+    { input: '$a', find: '$b' },
+    51747,
+    `${op} requires 'replacement' to be specified`,
+  ],
+  [
+    'find-before-input',
+    { find: '$b', replacement: '$c' },
+    51749,
+    `${op} requires 'input' to be specified`,
+  ],
+  [
+    'replacement-without-find',
+    { input: '$a', replacement: '$c' },
+    51748,
+    `${op} requires 'find' to be specified`,
+  ],
+  [
+    'unknown-argument',
+    { input: '$a', find: '$b', replacement: '$c', x: 1 },
+    51750,
+    `${op} found an unknown argument: x`,
+  ],
+]);
+
+// Children: every operand of every operator is parsed, taken or not.
+stageRow(
+  'concat-unknown-operator-in-argument',
+  { $concat: ['$a', { $nope: 1 }] },
+  ['operator:$concat'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+exprRow(
+  'concat-undefined-variable',
+  { $concat: ['$a', '$$no'] },
+  ['operator:$concat'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'toUpper-bad-path',
+  { $toUpper: '$a..' },
+  ['operator:$toUpper'],
+  40353,
+  loc(40353),
+  "FieldPath must not end with a '.'."
+);
+stageRow(
+  'trim-undefined-variable-in-chars',
+  { $trim: { input: '$a', chars: '$$no' } },
+  ['operator:$trim'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'rtrim-unknown-operator-in-input',
+  { $rtrim: { input: { $nope: 1 } } },
+  ['operator:$rtrim'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+stageRow(
+  'regexFind-undefined-variable-in-options',
+  { $regexFind: { input: '$a', regex: '$b', options: '$$no' } },
+  ['operator:$regexFind'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'replaceAll-undefined-variable-in-replacement',
+  { $replaceAll: { input: '$a', find: '$b', replacement: '$$no' } },
+  ['operator:$replaceAll'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'split-unknown-operator-in-argument',
+  { $split: ['$a', { $nope: 1 }] },
+  ['operator:$split'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+
+// Nesting: an untaken branch, a binder's body, and each other.
+stageRow(
+  'trim-in-untaken-cond-branch',
+  { $cond: [true, 1, { $trim: '$a' }] },
+  ['operator:$cond', 'operator:$trim'],
+  50696,
+  loc(50696),
+  '$trim only supports an object as an argument, found string'
+);
+exprRow(
+  'regexMatch-in-untaken-cond-branch',
+  { $cond: [true, 1, { $regexMatch: { input: '$a' } }] },
+  ['operator:$cond', 'operator:$regexMatch'],
+  31023,
+  loc(31023),
+  "$regexMatch requires 'regex' parameter"
+);
+stageRow(
+  'split-in-map-body',
+  { $map: { input: '$arr', as: 'e', in: { $split: ['$$e'] } } },
+  ['operator:$map', 'operator:$split'],
+  16020,
+  loc(16020),
+  arityMessage('$split', 2, 1)
+);
+stageRow(
+  'toUpper-in-let-body',
+  { $let: { vars: { v: '$a' }, in: { $toUpper: ['$$v', '$$v'] } } },
+  ['operator:$let', 'operator:$toUpper'],
+  16020,
+  loc(16020),
+  arityMessage('$toUpper', 1, 2)
+);
+stageRow(
+  'replaceOne-in-concat',
+  { $concat: ['$a', { $replaceOne: { input: '$a', find: '$b' } }] },
+  ['operator:$concat', 'operator:$replaceOne'],
+  51747,
+  loc(51747),
+  "$replaceOne requires 'replacement' to be specified"
+);
+stageRow(
+  'strLenCP-in-trim-chars',
+  { $trim: { input: '$a', chars: { $strLenCP: [] } } },
+  ['operator:$trim', 'operator:$strLenCP'],
+  16020,
+  loc(16020),
+  arityMessage('$strLenCP', 1, 0)
+);
+stageRow(
+  'indexOfCP-in-regexFindAll-input',
+  { $regexFindAll: { input: { $indexOfCP: ['$a'] }, regex: '$b' } },
+  ['operator:$regexFindAll', 'operator:$indexOfCP'],
+  28667,
+  loc(28667),
+  'Expression $indexOfCP takes at least 2 arguments, and at most 4, but 1 were passed in.'
+);
+for (const stage of ['$addFields', '$set'] as const) {
+  stageRow(
+    'toUpper-no-arguments',
+    { $toUpper: [] },
+    ['operator:$toUpper'],
+    16020,
+    loc(16020),
+    arityMessage('$toUpper', 1, 0),
+    stage
+  );
+  stageRow(
+    'replaceOne-no-find',
+    { $replaceOne: { input: '$a' } },
+    ['operator:$replaceOne'],
+    51748,
+    loc(51748),
+    "$replaceOne requires 'find' to be specified",
+    stage
+  );
+}
+add({
+  id: 'expr/toUpper-no-arguments-in-or-branch',
+  entry: 'find',
+  operand: { $or: [{ a: 1 }, { $expr: { $toUpper: [] } }] },
+  covers: ['top:$expr', 'top:$or', 'operator:$toUpper'],
+  expected: cmd(16020, loc(16020), arityMessage('$toUpper', 1, 0)),
+});
+add({
+  id: 'update-pipeline/$set/toUpper-no-arguments',
+  entry: 'updatePipeline',
+  operand: [{ $set: { x: { $toUpper: [] } } }],
+  covers: ['stage:$set', 'operator:$toUpper'],
+  expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$toUpper', 1, 0)}`),
+});
+
 // ---- Stage arguments and nested pipelines (piece 10) -------------------------------------
 
 add({
