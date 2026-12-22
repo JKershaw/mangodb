@@ -154,6 +154,79 @@ const SAMPLES: Record<string, unknown[]> = {
     { input: STR, find: SUB, replacement: { $literal: 'x' } },
     { input: OUTER_STR, find: SUB, replacement: SUB },
   ],
+  // Family 4c, array, set and object-array (MAN-91): `arr` is an array in DOC, and
+  // `['$$outerVar']` is an array literal that reads the outer variable.
+  $size: ['$arr', ['$arr'], { $concatArrays: ['$arr', ['$$outerVar']] }],
+  $arrayElemAt: [
+    ['$arr', 1],
+    ['$arr', '$$outerVar'],
+  ],
+  $slice: [
+    ['$arr', 2],
+    ['$arr', 1, 1],
+    ['$arr', '$$outerVar', '$$outerVar'],
+  ],
+  $concatArrays: [[], '$arr', ['$arr', ['$$outerVar']]],
+  $in: [
+    ['$a', '$arr'],
+    ['$$outerVar', '$arr'],
+  ],
+  $first: ['$arr', ['$arr'], { $concatArrays: ['$arr', ['$$outerVar']] }],
+  $last: ['$arr', ['$arr'], { $concatArrays: ['$arr', ['$$outerVar']] }],
+  $indexOfArray: [
+    ['$arr', 2],
+    ['$arr', 2, 0],
+    ['$arr', '$$outerVar', 0, '$$outerVar'],
+  ],
+  $isArray: ['$arr', ['$arr'], '$$outerVar'],
+  $range: [
+    [0, 3],
+    [0, 3, '$$outerVar'],
+  ],
+  $reverseArray: ['$arr', ['$arr'], { $concatArrays: ['$arr', ['$$outerVar']] }],
+  $arrayToObject: [{ $literal: [['k', 1]] }, [{ $literal: [{ k: 'k', v: 1 }] }]],
+  $objectToArray: [{ $literal: { x: 1 } }, [{ $literal: { x: 1 } }]],
+  $zip: [
+    { inputs: ['$arr', { $literal: [1] }] },
+    { inputs: ['$arr', ['$$outerVar']], useLongestLength: true, defaults: [0, '$a'] },
+  ],
+  $sortArray: [
+    { input: '$arr', sortBy: 1 },
+    { input: '$arr', sortBy: -1 },
+    { input: [{ x: '$$outerVar' }, { x: 0 }], sortBy: { x: 1 } },
+  ],
+  $firstN: [
+    { n: 2, input: '$arr' },
+    { n: '$$outerVar', input: ['$$outerVar', '$a'] },
+  ],
+  $lastN: [
+    { n: 2, input: '$arr' },
+    { n: '$$outerVar', input: ['$$outerVar', '$a'] },
+  ],
+  $minN: [
+    { n: 2, input: '$arr' },
+    { n: '$$outerVar', input: ['$$outerVar', '$a'] },
+  ],
+  $maxN: [
+    { n: 2, input: '$arr' },
+    { n: '$$outerVar', input: ['$$outerVar', '$a'] },
+  ],
+  $setUnion: [[], '$arr', ['$arr', ['$$outerVar']]],
+  $setIntersection: [[], '$arr', ['$arr', ['$$outerVar']]],
+  $setDifference: [
+    ['$arr', ['$a']],
+    ['$arr', ['$$outerVar']],
+  ],
+  $setEquals: [
+    ['$arr', '$arr'],
+    ['$arr', ['$$outerVar'], '$arr'],
+  ],
+  $setIsSubset: [
+    ['$arr', '$arr'],
+    [['$$outerVar'], '$arr'],
+  ],
+  $allElementsTrue: ['$arr', ['$arr'], [['$$outerVar']]],
+  $anyElementTrue: ['$arr', ['$arr'], [['$$outerVar']]],
 };
 
 const DOC = { a: 1, arr: [1, 2, 3] };

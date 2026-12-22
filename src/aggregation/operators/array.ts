@@ -7,8 +7,24 @@ import { compareValues, getOwn, setOwn } from '../../document-utils.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
-import { expressionParseError } from '../stage-errors.ts';
-import { operand, bound, checkVariableName, type Operand } from '../operand.ts';
+import { expressionParseError, formatBson } from '../stage-errors.ts';
+import {
+  operand,
+  bound,
+  checkVariableName,
+  argumentList,
+  boundedOperands,
+  type Operand,
+} from '../operand.ts';
+import {
+  parseUnary,
+  parseBinary,
+  parseVariadic,
+  type UnaryParsed,
+  type BinaryParsed,
+  type VariadicParsed,
+} from './arithmetic.ts';
+import { isDoubleLike, isInt32Like, isLongLike, isDecimal128Like } from '../../bson-types.ts';
 
 const INT32_MIN = -2147483648;
 const INT32_MAX = 2147483647;
@@ -72,27 +88,16 @@ export function formatValueForError(value: unknown): string {
   return String(value);
 }
 
-/** Parse-time arity check: "Expression $op takes exactly N arguments. M were passed in." */
-function checkArgCount(op: string, args: unknown[], expected: number): void {
-  if (args.length !== expected) {
-    throw new MongoServerError(
-      `Expression ${op} takes exactly ${expected} arguments. ${args.length} were passed in.`,
-      16020
-    );
-  }
-}
-
-function asArgList(args: unknown): unknown[] {
-  return Array.isArray(args) ? args : [args];
-}
+/** `{$size: x}`. */
+export const parseSize = (args: unknown): UnaryParsed => parseUnary('$size', args);
 
 export function evalSize(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number {
-  const value = evaluate(args, doc);
+  const value = evaluate(parseSize(args).value.expr, doc, vars);
 
   if (!Array.isArray(value)) {
     const typeName = getBSONTypeName(value);
@@ -105,15 +110,18 @@ export function evalSize(
   return value.length;
 }
 
+/** `{$arrayElemAt: [array, index]}`. */
+export const parseArrayElemAt = (args: unknown): BinaryParsed => parseBinary('$arrayElemAt', args);
+
 export function evalArrayElemAt(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  const [arrExpr, idxExpr] = args;
-  const arr = evaluate(arrExpr, doc, vars);
-  const idx = evaluate(idxExpr, doc, vars);
+  const parsed = parseArrayElemAt(args);
+  const arr = evaluate(parsed.left.expr, doc, vars);
+  const idx = evaluate(parsed.right.expr, doc, vars);
 
   if (isNullish(arr) || isNullish(idx)) {
     return null;
@@ -150,14 +158,29 @@ export function evalArrayElemAt(
   return arr[actualIdx];
 }
 
+export interface SliceParsed {
+  array: Operand;
+  /** The count (two arguments) or the position (three). */
+  second: Operand;
+  /** The count, when a position was given. */
+  third?: Operand;
+}
+
+/** `{$slice: [array, n]}` or `{$slice: [array, position, n]}` (28667 otherwise). */
+export function parseSlice(args: unknown): SliceParsed {
+  const [array, second, third] = boundedOperands('$slice', args, 2, 3);
+  return third === undefined ? { array, second } : { array, second, third };
+}
+
 export function evalSlice(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const arr = evaluate(args[0], doc, vars);
-  const second = evaluate(args[1], doc, vars);
+  const parsed = parseSlice(args);
+  const arr = evaluate(parsed.array.expr, doc, vars);
+  const second = evaluate(parsed.second.expr, doc, vars);
 
   if (isNullish(arr) || isNullish(second)) {
     return null;
@@ -182,7 +205,7 @@ export function evalSlice(
     );
   }
 
-  if (args.length === 2) {
+  if (parsed.third === undefined) {
     const n = second;
     if (n >= 0) {
       return arr.slice(0, n);
@@ -191,7 +214,7 @@ export function evalSlice(
     }
   } else {
     const position = second;
-    const third = evaluate(args[2], doc, vars);
+    const third = evaluate(parsed.third.expr, doc, vars);
     if (isNullish(third)) {
       return null;
     }
@@ -224,13 +247,16 @@ export function evalSlice(
   }
 }
 
+/** `{$concatArrays: [a, b, ...]}`: any number of arguments. */
+export const parseConcatArrays = (args: unknown): VariadicParsed => parseVariadic(args);
+
 export function evalConcatArrays(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const arrays = args.map((a) => evaluate(a, doc, vars));
+  const arrays = parseConcatArrays(args).values.map((a) => evaluate(a.expr, doc, vars));
 
   for (const arr of arrays) {
     if (arr === null || arr === undefined) {
@@ -427,15 +453,18 @@ export function evalReduce(
   return value;
 }
 
+/** `{$in: [element, array]}`. */
+export const parseIn = (args: unknown): BinaryParsed => parseBinary('$in', args);
+
 export function evalIn(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [elementExpr, arrExpr] = args;
-  const element = evaluate(elementExpr, doc, vars);
-  const arr = evaluate(arrExpr, doc, vars);
+  const parsed = parseIn(args);
+  const element = evaluate(parsed.left.expr, doc, vars);
+  const arr = evaluate(parsed.right.expr, doc, vars);
 
   if (!Array.isArray(arr)) {
     const typeName = getBSONTypeName(arr);
@@ -454,6 +483,11 @@ export function evalIn(
   return false;
 }
 
+/** `{$first: array}`. */
+export const parseFirst = (args: unknown): UnaryParsed => parseUnary('$first', args);
+/** `{$last: array}`. */
+export const parseLast = (args: unknown): UnaryParsed => parseUnary('$last', args);
+
 /**
  * $first - Returns the first element of an array.
  */
@@ -463,7 +497,7 @@ export function evalFirst(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  const arr = evaluate(args, doc, vars);
+  const arr = evaluate(parseFirst(args).value.expr, doc, vars);
 
   if (arr === null || arr === undefined) {
     return null;
@@ -490,7 +524,7 @@ export function evalLast(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  const arr = evaluate(args, doc, vars);
+  const arr = evaluate(parseLast(args).value.expr, doc, vars);
 
   if (arr === null || arr === undefined) {
     return null;
@@ -511,15 +545,28 @@ export function evalLast(
 /**
  * $indexOfArray - Returns the index of first occurrence of a value in an array.
  */
+export interface IndexOfArrayParsed {
+  array: Operand;
+  search: Operand;
+  start?: Operand;
+  end?: Operand;
+}
+
+/** `{$indexOfArray: [array, search, start?, end?]}`: two to four arguments (28667). */
+export function parseIndexOfArray(args: unknown): IndexOfArrayParsed {
+  const [array, search, start, end] = boundedOperands('$indexOfArray', args, 2, 4);
+  return { array, search, start, end };
+}
+
 export function evalIndexOfArray(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const [arrExpr, searchExpr, startExpr, endExpr] = args;
-  const arr = evaluate(arrExpr, doc, vars);
-  const search = evaluate(searchExpr, doc, vars);
+  const parsed = parseIndexOfArray(args);
+  const arr = evaluate(parsed.array.expr, doc, vars);
+  const search = evaluate(parsed.search.expr, doc, vars);
 
   if (arr === null || arr === undefined) {
     return null;
@@ -533,8 +580,8 @@ export function evalIndexOfArray(
     );
   }
 
-  const indexArg = (expr: unknown, which: 'starting' | 'ending'): number => {
-    const value = evaluate(expr, doc, vars);
+  const indexArg = (index: Operand, which: 'starting' | 'ending'): number => {
+    const value = evaluate(index.expr, doc, vars);
     if (typeof value !== 'number' || !isInt32Representable(value)) {
       throw new MongoServerError(
         `$indexOfArrayrequires an integral ${which} index, found a value of type: ${getBSONTypeName(value)}, with value: ${formatValueForError(value)}`,
@@ -553,12 +600,12 @@ export function evalIndexOfArray(
   let start = 0;
   let end = arr.length;
 
-  if (startExpr !== undefined) {
-    start = indexArg(startExpr, 'starting');
+  if (parsed.start !== undefined) {
+    start = indexArg(parsed.start, 'starting');
   }
 
-  if (endExpr !== undefined) {
-    end = indexArg(endExpr, 'ending');
+  if (parsed.end !== undefined) {
+    end = indexArg(parsed.end, 'ending');
   }
 
   for (let i = start; i < Math.min(end, arr.length); i++) {
@@ -573,35 +620,41 @@ export function evalIndexOfArray(
 /**
  * $isArray - Determines if the operand is an array.
  */
+export const parseIsArray = (args: unknown): UnaryParsed => parseUnary('$isArray', args);
+
 export function evalIsArray(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // $isArray takes an array with one element in aggregation context
-  let value: unknown;
-  if (Array.isArray(args) && args.length === 1) {
-    value = evaluate(args[0], doc, vars);
-  } else {
-    value = evaluate(args, doc, vars);
-  }
-
-  return Array.isArray(value);
+  return Array.isArray(evaluate(parseIsArray(args).value.expr, doc, vars));
 }
 
 /**
  * $range - Returns an array of integers in a sequence.
  */
+export interface RangeParsed {
+  start: Operand;
+  end: Operand;
+  step?: Operand;
+}
+
+/** `{$range: [start, end, step?]}`: two or three arguments (28667). */
+export function parseRange(args: unknown): RangeParsed {
+  const [start, end, step] = boundedOperands('$range', args, 2, 3);
+  return { start, end, step };
+}
+
 export function evalRange(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number[] {
-  const [startExpr, endExpr, stepExpr] = args;
-  const startVal = evaluate(startExpr, doc, vars);
-  const endVal = evaluate(endExpr, doc, vars);
+  const parsed = parseRange(args);
+  const startVal = evaluate(parsed.start.expr, doc, vars);
+  const endVal = evaluate(parsed.end.expr, doc, vars);
 
   if (typeof startVal !== 'number') {
     throw new MongoServerError(
@@ -629,8 +682,8 @@ export function evalRange(
   }
 
   let step = 1;
-  if (stepExpr !== undefined) {
-    const stepVal = evaluate(stepExpr, doc, vars);
+  if (parsed.step !== undefined) {
+    const stepVal = evaluate(parsed.step.expr, doc, vars);
     if (typeof stepVal !== 'number') {
       throw new MongoServerError(
         `$range requires a numeric step value, found value of type:${getBSONTypeName(stepVal)}`,
@@ -669,13 +722,15 @@ export function evalRange(
 /**
  * $reverseArray - Returns an array with the elements in reverse order.
  */
+export const parseReverseArray = (args: unknown): UnaryParsed => parseUnary('$reverseArray', args);
+
 export function evalReverseArray(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const arr = evaluate(args, doc, vars);
+  const arr = evaluate(parseReverseArray(args).value.expr, doc, vars);
 
   if (arr === null || arr === undefined) {
     return null;
@@ -695,13 +750,16 @@ export function evalReverseArray(
 /**
  * $arrayToObject - Converts an array of key-value pairs to an object.
  */
+export const parseArrayToObject = (args: unknown): UnaryParsed =>
+  parseUnary('$arrayToObject', args);
+
 export function evalArrayToObject(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Record<string, unknown> | null {
-  const arr = evaluate(args, doc, vars);
+  const arr = evaluate(parseArrayToObject(args).value.expr, doc, vars);
 
   if (arr === null || arr === undefined) {
     return null;
@@ -792,13 +850,16 @@ export function evalArrayToObject(
 /**
  * $objectToArray - Converts an object to an array of key-value pairs.
  */
+export const parseObjectToArray = (args: unknown): UnaryParsed =>
+  parseUnary('$objectToArray', args);
+
 export function evalObjectToArray(
   args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Array<{ k: string; v: unknown }> | null {
-  const obj = evaluate(args, doc, vars);
+  const obj = evaluate(parseObjectToArray(args).value.expr, doc, vars);
 
   if (obj === null || obj === undefined) {
     return null;
@@ -814,6 +875,68 @@ export function evalObjectToArray(
   return Object.entries(obj as Record<string, unknown>).map(([k, v]) => ({ k, v }));
 }
 
+export interface ZipParsed {
+  inputs: Operand[];
+  useLongestLength: boolean;
+  /** Present only with `useLongestLength: true`; one per input. */
+  defaults?: Operand[];
+}
+
+/**
+ * `{$zip: {inputs, useLongestLength?, defaults?}}`. The server reads the named parameters in
+ * the order written, so the first wrong one is the error (34461-34464), then the missing or
+ * inconsistent ones (34465-34467). `useLongestLength` reports its type as `object` whatever
+ * it was given (probed: a string, a number and null all read `found object`).
+ */
+export function parseZip(args: unknown): ZipParsed {
+  if (!isObjectArgument(args)) {
+    throw expressionParseError(
+      `$zip only supports an object as an argument, found ${getBSONTypeName(args)}`,
+      34460
+    );
+  }
+  const parsed: Partial<ZipParsed> = {};
+  let useLongestLength = false;
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'inputs') {
+      if (!Array.isArray(value)) {
+        throw expressionParseError(
+          `inputs must be an array of expressions, found ${getBSONTypeName(value)}`,
+          34461
+        );
+      }
+      parsed.inputs = value.map((input) => operand(input));
+    } else if (key === 'defaults') {
+      if (!Array.isArray(value)) {
+        throw expressionParseError(
+          `defaults must be an array of expressions, found ${getBSONTypeName(value)}`,
+          34462
+        );
+      }
+      parsed.defaults = value.map((fallback) => operand(fallback));
+    } else if (key === 'useLongestLength') {
+      if (typeof value !== 'boolean') {
+        throw expressionParseError('useLongestLength must be a bool, found object', 34463);
+      }
+      useLongestLength = value;
+    } else {
+      throw expressionParseError(`$zip found an unknown argument: ${key}`, 34464);
+    }
+  }
+  if (parsed.inputs === undefined || parsed.inputs.length === 0) {
+    throw expressionParseError('$zip requires at least one input array', 34465);
+  }
+  if (parsed.defaults !== undefined) {
+    if (!useLongestLength) {
+      throw expressionParseError('cannot specify defaults unless useLongestLength is true', 34466);
+    }
+    if (parsed.defaults.length !== parsed.inputs.length) {
+      throw expressionParseError('defaults and inputs must have the same length', 34467);
+    }
+  }
+  return { ...parsed, inputs: parsed.inputs, useLongestLength };
+}
+
 /**
  * $zip - Merge two arrays element-wise.
  */
@@ -823,13 +946,8 @@ export function evalZip(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[][] | null {
-  const spec = args as {
-    inputs: unknown[];
-    useLongestLength?: boolean;
-    defaults?: unknown[];
-  };
-
-  const inputs = spec.inputs.map((input) => evaluate(input, doc, vars));
+  const spec = parseZip(args);
+  const inputs = spec.inputs.map((input) => evaluate(input.expr, doc, vars));
 
   // Check for null/undefined
   for (const arr of inputs) {
@@ -845,15 +963,10 @@ export function evalZip(
   }
 
   const arrays = inputs as unknown[][];
-  const useLongestLength = spec.useLongestLength === true;
-  const defaults = spec.defaults ? spec.defaults.map((d) => evaluate(d, doc, vars)) : undefined;
-
-  if (arrays.length === 0) {
-    return [];
-  }
+  const defaults = spec.defaults?.map((d) => evaluate(d.expr, doc, vars));
 
   const lengths = arrays.map((arr) => arr.length);
-  const outputLength = useLongestLength ? Math.max(...lengths) : Math.min(...lengths);
+  const outputLength = spec.useLongestLength ? Math.max(...lengths) : Math.min(...lengths);
 
   const result: unknown[][] = [];
   for (let i = 0; i < outputLength; i++) {
@@ -873,6 +986,93 @@ export function evalZip(
   return result;
 }
 
+/** A sort direction as a number, whatever BSON type carried it; `undefined` for a non-number. */
+function numericValue(value: unknown): number | undefined {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'bigint') return Number(value);
+  if (isInt32Like(value) || isDoubleLike(value)) return value.valueOf();
+  if (isLongLike(value)) return value.toNumber();
+  if (isDecimal128Like(value)) return Number(value.toString());
+  return undefined;
+}
+
+const SORT_BY_INVALID =
+  'The $sort is invalid: use 1/-1 to sort the whole element, or {field:1/-1} to sort embedded fields';
+
+/** `{$sortArray}`'s `sortBy`: a direction for the whole element, or fields with directions. */
+export type SortArraySpec = 1 | -1 | { field: string; direction: 1 | -1 }[];
+
+/** The `sortBy` of `$sortArray`, with the server's checks; the pattern errors are `BadValue`. */
+function parseSortBy(sortBy: unknown): SortArraySpec {
+  const direction = numericValue(sortBy);
+  if (direction !== undefined) {
+    if (direction !== 1 && direction !== -1) {
+      throw expressionParseError('The $sort element value must be either 1 or -1', 2942506);
+    }
+    return direction;
+  }
+  if (!isPlainDocument(sortBy)) throw expressionParseError(SORT_BY_INVALID, 2942507);
+  const entries = Object.entries(sortBy);
+  if (entries.length === 0) {
+    throw expressionParseError(
+      'BadValue: The sort pattern is empty when it should be a set of fields.',
+      2942505
+    );
+  }
+  return entries.map(([field, value]) => {
+    const dir = numericValue(value);
+    if (dir !== 1 && dir !== -1) {
+      throw expressionParseError(
+        'BadValue: The sort element value must be either 1 or -1',
+        2942505
+      );
+    }
+    if (field === '') {
+      throw expressionParseError('BadValue: The sort field cannot be empty', 2942505);
+    }
+    if (field.split('.').some((part) => part === '')) {
+      throw expressionParseError(
+        `BadValue: The sort field is a dotted field but has an empty part: ${field}`,
+        2942505
+      );
+    }
+    return { field, direction: dir };
+  });
+}
+
+export interface SortArrayParsed {
+  input: Operand;
+  sortBy: SortArraySpec;
+}
+
+/**
+ * `{$sortArray: {input, sortBy}}`. `sortBy` is data, not an expression, and is checked where
+ * it is written (probed: `{sortBy: 0}` without `input` is 2942506, not 2942502); then a
+ * missing `input` (2942502), then a missing `sortBy` (2942503).
+ */
+export function parseSortArray(args: unknown): SortArrayParsed {
+  if (!isObjectArgument(args)) {
+    throw expressionParseError(
+      `$sortArray requires an object as an argument, found: ${getBSONTypeName(args)}`,
+      2942500
+    );
+  }
+  let input: Operand | undefined;
+  let sortBy: SortArraySpec | undefined;
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'input') input = operand(value);
+    else if (key === 'sortBy') sortBy = parseSortBy(value);
+    else throw expressionParseError(`$sortArray found an unknown argument: ${key}`, 2942501);
+  }
+  if (input === undefined) {
+    throw expressionParseError("$sortArray requires 'input' to be specified", 2942502);
+  }
+  if (sortBy === undefined) {
+    throw expressionParseError("$sortArray requires 'sortBy' to be specified", 2942503);
+  }
+  return { input, sortBy };
+}
+
 /**
  * $sortArray - Sort an array by specified criteria.
  */
@@ -882,8 +1082,8 @@ export function evalSortArray(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const spec = args as { input: unknown; sortBy: Record<string, 1 | -1> | 1 | -1 };
-  const input = evaluate(spec.input, doc, vars);
+  const spec = parseSortArray(args);
+  const input = evaluate(spec.input.expr, doc, vars);
 
   if (input === null || input === undefined) {
     return null;
@@ -908,9 +1108,8 @@ export function evalSortArray(
     });
   } else {
     // Sort by fields
-    const sortFields = Object.entries(sortBy);
     sorted.sort((a, b) => {
-      for (const [field, dir] of sortFields) {
+      for (const { field, direction } of sortBy) {
         const aObj = a as Record<string, unknown>;
         const bObj = b as Record<string, unknown>;
         // Own fields only, as everywhere a caller's field name is read (MAN-60).
@@ -918,7 +1117,7 @@ export function evalSortArray(
         const bVal = field.split('.').reduce((obj: unknown, key) => getOwn(obj, key), bObj);
         const cmp = compareValues(aVal, bVal);
         if (cmp !== 0) {
-          return dir === 1 ? cmp : -cmp;
+          return direction === 1 ? cmp : -cmp;
         }
       }
       return 0;
@@ -944,13 +1143,15 @@ function setContains(set: unknown[], value: unknown): boolean {
 /**
  * $setUnion - Returns the union of all input arrays (unique values).
  */
+export const parseSetUnion = (args: unknown): VariadicParsed => parseVariadic(args);
+
 export function evalSetUnion(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const arrays = args.map((a) => evaluate(a, doc, vars));
+  const arrays = parseSetUnion(args).values.map((a) => evaluate(a.expr, doc, vars));
 
   // Check for null/undefined
   for (const arr of arrays) {
@@ -981,13 +1182,15 @@ export function evalSetUnion(
 /**
  * $setIntersection - Returns elements common to all input arrays.
  */
+export const parseSetIntersection = (args: unknown): VariadicParsed => parseVariadic(args);
+
 export function evalSetIntersection(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const arrays = args.map((a) => evaluate(a, doc, vars));
+  const arrays = parseSetIntersection(args).values.map((a) => evaluate(a.expr, doc, vars));
 
   // Check for null/undefined
   for (const arr of arrays) {
@@ -1032,18 +1235,18 @@ export function evalSetIntersection(
 /**
  * $setDifference - Returns elements in first array but not in second.
  */
+export const parseSetDifference = (args: unknown): BinaryParsed =>
+  parseBinary('$setDifference', args);
+
 export function evalSetDifference(
-  rawArgs: unknown,
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] | null {
-  const args = asArgList(rawArgs);
-  checkArgCount('$setDifference', args, 2);
-
-  const [firstExpr, secondExpr] = args;
-  const first = evaluate(firstExpr, doc, vars);
-  const second = evaluate(secondExpr, doc, vars);
+  const parsed = parseSetDifference(args);
+  const first = evaluate(parsed.left.expr, doc, vars);
+  const second = evaluate(parsed.right.expr, doc, vars);
 
   if (first === null || first === undefined || second === null || second === undefined) {
     return null;
@@ -1076,21 +1279,25 @@ export function evalSetDifference(
 /**
  * $setEquals - Returns true if all input arrays have the same distinct elements.
  */
+/** `{$setEquals: [a, b, ...]}`: two or more arguments (17045). */
+export function parseSetEquals(args: unknown): VariadicParsed {
+  const list = argumentList(args);
+  if (list.length < 2) {
+    throw expressionParseError(
+      `$setEquals needs at least two arguments had: ${list.length}`,
+      17045
+    );
+  }
+  return parseVariadic(list);
+}
+
 export function evalSetEquals(
-  rawArgs: unknown,
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const args = asArgList(rawArgs);
-  if (args.length < 2) {
-    throw new MongoServerError(
-      `$setEquals needs at least two arguments had: ${args.length}`,
-      17045
-    );
-  }
-
-  const arrays = args.map((a) => evaluate(a, doc, vars));
+  const arrays = parseSetEquals(args).values.map((a) => evaluate(a.expr, doc, vars));
 
   // null/missing operands are errors too (unlike most set operators)
   for (let i = 0; i < arrays.length; i++) {
@@ -1139,18 +1346,17 @@ export function evalSetEquals(
 /**
  * $setIsSubset - Returns true if first array is a subset of second.
  */
+export const parseSetIsSubset = (args: unknown): BinaryParsed => parseBinary('$setIsSubset', args);
+
 export function evalSetIsSubset(
-  rawArgs: unknown,
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const args = asArgList(rawArgs);
-  checkArgCount('$setIsSubset', args, 2);
-
-  const [firstExpr, secondExpr] = args;
-  const first = evaluate(firstExpr, doc, vars);
-  const second = evaluate(secondExpr, doc, vars);
+  const parsed = parseSetIsSubset(args);
+  const first = evaluate(parsed.left.expr, doc, vars);
+  const second = evaluate(parsed.right.expr, doc, vars);
 
   // MongoDB throws errors for null/non-array inputs
   if (!Array.isArray(first)) {
@@ -1179,17 +1385,16 @@ export function evalSetIsSubset(
 /**
  * $allElementsTrue - Returns true if all elements in the array are truthy.
  */
+export const parseAllElementsTrue = (args: unknown): UnaryParsed =>
+  parseUnary('$allElementsTrue', args);
+
 export function evalAllElementsTrue(
-  rawArgs: unknown,
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // Takes a single operand (bare or wrapped in a one-element array)
-  const args = asArgList(rawArgs);
-  checkArgCount('$allElementsTrue', args, 1);
-
-  const arr = evaluate(args[0], doc, vars);
+  const arr = evaluate(parseAllElementsTrue(args).value.expr, doc, vars);
 
   if (!Array.isArray(arr)) {
     throw new MongoServerError(
@@ -1216,17 +1421,16 @@ export function evalAllElementsTrue(
 /**
  * $anyElementTrue - Returns true if any element in the array is truthy.
  */
+export const parseAnyElementTrue = (args: unknown): UnaryParsed =>
+  parseUnary('$anyElementTrue', args);
+
 export function evalAnyElementTrue(
-  rawArgs: unknown,
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // Takes a single operand (bare or wrapped in a one-element array)
-  const args = asArgList(rawArgs);
-  checkArgCount('$anyElementTrue', args, 1);
-
-  const arr = evaluate(args[0], doc, vars);
+  const arr = evaluate(parseAnyElementTrue(args).value.expr, doc, vars);
 
   if (!Array.isArray(arr)) {
     throw new MongoServerError(
@@ -1250,36 +1454,46 @@ export function evalAnyElementTrue(
   return false;
 }
 
+type NOperator = '$firstN' | '$lastN' | '$minN' | '$maxN';
+
+export interface NSpecParsed {
+  n: Operand;
+  input: Operand;
+}
+
 /**
- * Parse and evaluate the `{ n, input }` spec shared by $firstN, $lastN,
- * $minN and $maxN, with the server's validation.
+ * `{$firstN: {n, input}}` (and `$lastN`, `$minN`, `$maxN`): an object (5787801, or 5787900 for
+ * `$minN`/`$maxN`), no other name (5787901), then `n` (5787906) and `input` (5787907).
  */
-function evalNSpec(
-  op: '$firstN' | '$lastN' | '$minN' | '$maxN',
-  args: unknown,
-  doc: Document,
-  vars: VariableContext | undefined,
-  evaluate: EvaluateExpressionFn
-): { n: number; input: unknown[] } {
+function parseNSpec(op: NOperator, args: unknown): NSpecParsed {
   if (!isPlainDocument(args)) {
-    throw new MongoServerError(
-      `specification must be an object; found ${op}: ${formatValueForError(args)}`,
+    throw expressionParseError(
+      `specification must be an object; found ${op}: ${formatBson(args)}`,
       op === '$firstN' || op === '$lastN' ? 5787801 : 5787900
     );
   }
   for (const key of Object.keys(args)) {
     if (key !== 'n' && key !== 'input') {
-      throw new MongoServerError(`Unknown argument for 'n' operator: ${key}`, 5787901);
+      throw expressionParseError(`Unknown argument for 'n' operator: ${key}`, 5787901);
     }
   }
-  if (args.n === undefined) {
-    throw new MongoServerError("Missing value for 'n'", 5787906);
-  }
-  if (args.input === undefined) {
-    throw new MongoServerError("Missing value for 'input'", 5787907);
-  }
+  if (args.n === undefined) throw expressionParseError("Missing value for 'n'", 5787906);
+  if (args.input === undefined) throw expressionParseError("Missing value for 'input'", 5787907);
+  return { n: operand(args.n), input: operand(args.input) };
+}
+export const parseFirstN = (args: unknown): NSpecParsed => parseNSpec('$firstN', args);
+export const parseLastN = (args: unknown): NSpecParsed => parseNSpec('$lastN', args);
+export const parseMinN = (args: unknown): NSpecParsed => parseNSpec('$minN', args);
+export const parseMaxN = (args: unknown): NSpecParsed => parseNSpec('$maxN', args);
 
-  const n = evaluate(args.n, doc, vars);
+/** Evaluate a parsed `{ n, input }` spec, with the server's checks on the values. */
+function evalNSpec(
+  parsed: NSpecParsed,
+  doc: Document,
+  vars: VariableContext | undefined,
+  evaluate: EvaluateExpressionFn
+): { n: number; input: unknown[] } {
+  const n = evaluate(parsed.n.expr, doc, vars);
   if (typeof n !== 'number') {
     throw new MongoServerError(
       `Value for 'n' must be of integral type, but found ${formatValueForError(n)}`,
@@ -1302,7 +1516,7 @@ function evalNSpec(
     throw new MongoServerError(`'n' must be greater than 0, found ${n}`, 5787908);
   }
 
-  const input = evaluate(args.input, doc, vars);
+  const input = evaluate(parsed.input.expr, doc, vars);
   if (!Array.isArray(input)) {
     throw new MongoServerError('Input must be an array', 5788200);
   }
@@ -1321,7 +1535,7 @@ export function evalFirstN(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] {
-  const { n, input } = evalNSpec('$firstN', args, doc, vars, evaluate);
+  const { n, input } = evalNSpec(parseFirstN(args), doc, vars, evaluate);
   return input.slice(0, n);
 }
 
@@ -1337,7 +1551,7 @@ export function evalLastN(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] {
-  const { n, input } = evalNSpec('$lastN', args, doc, vars, evaluate);
+  const { n, input } = evalNSpec(parseLastN(args), doc, vars, evaluate);
   if (n >= input.length) {
     return [...input];
   }
@@ -1356,7 +1570,7 @@ export function evalMinN(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] {
-  const { n, input } = evalNSpec('$minN', args, doc, vars, evaluate);
+  const { n, input } = evalNSpec(parseMinN(args), doc, vars, evaluate);
   // Sort a copy and take first n
   const sorted = [...input].sort((a, b) => compareValues(a, b));
   return sorted.slice(0, n);
@@ -1374,7 +1588,7 @@ export function evalMaxN(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown[] {
-  const { n, input } = evalNSpec('$maxN', args, doc, vars, evaluate);
+  const { n, input } = evalNSpec(parseMaxN(args), doc, vars, evaluate);
   // Sort a copy in descending order and take first n
   const sorted = [...input].sort((a, b) => compareValues(b, a));
   return sorted.slice(0, n);

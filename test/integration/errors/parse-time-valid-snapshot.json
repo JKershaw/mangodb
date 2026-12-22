@@ -268,6 +268,622 @@
    "cmpLiteral": -1
   }
  ],
+ "family-4b-argument-forms": [
+  {
+   "concatNone": "",
+   "concatBare": "abc",
+   "concatList": "abc-abc",
+   "upperBare": "ABC",
+   "upperList": "ABC",
+   "lowerBare": "abc",
+   "lowerList": "abc",
+   "lenCPBare": 3,
+   "lenCPList": 3,
+   "lenBytesBare": 3,
+   "lenBytesList": 3,
+   "toStringBare": "abc",
+   "toStringList": "abc",
+   "substrCP": "b",
+   "substrBytes": "b",
+   "casecmp": 0,
+   "split": [
+    "a",
+    "c"
+   ],
+   "indexCP2": 1,
+   "indexCP3": 1,
+   "indexCP4": 1,
+   "indexBytes2": 1,
+   "indexBytes4": 1,
+   "trim": "abc",
+   "trimChars": "bc",
+   "ltrimChars": "bc",
+   "rtrimChars": "ab",
+   "trimNullChars": null,
+   "regexMatch": true,
+   "regexMatchOptions": true,
+   "regexFind": {
+    "match": "b",
+    "idx": 1,
+    "captures": []
+   },
+   "regexFindAll": [
+    {
+     "match": "a",
+     "idx": 0,
+     "captures": []
+    },
+    {
+     "match": "b",
+     "idx": 1,
+     "captures": []
+    },
+    {
+     "match": "c",
+     "idx": 2,
+     "captures": []
+    }
+   ],
+   "replaceOne": "aXc",
+   "replaceAll": "aXc"
+  },
+  {
+   "concatNone": "",
+   "concatBare": "def",
+   "concatList": "def-def",
+   "upperBare": "DEF",
+   "upperList": "DEF",
+   "lowerBare": "def",
+   "lowerList": "def",
+   "lenCPBare": 3,
+   "lenCPList": 3,
+   "lenBytesBare": 3,
+   "lenBytesList": 3,
+   "toStringBare": "def",
+   "toStringList": "def",
+   "substrCP": "e",
+   "substrBytes": "e",
+   "casecmp": 1,
+   "split": [
+    "def"
+   ],
+   "indexCP2": -1,
+   "indexCP3": -1,
+   "indexCP4": -1,
+   "indexBytes2": -1,
+   "indexBytes4": -1,
+   "trim": "def",
+   "trimChars": "def",
+   "ltrimChars": "def",
+   "rtrimChars": "def",
+   "trimNullChars": null,
+   "regexMatch": false,
+   "regexMatchOptions": false,
+   "regexFind": null,
+   "regexFindAll": [],
+   "replaceOne": "def",
+   "replaceAll": "def"
+  }
+ ],
+ "family-4b-parameter-order-and-variables": [
+  {
+   "trimReversed": "bc",
+   "regexReversed": true,
+   "replaceReversed": "aXc",
+   "mapped": [
+    "Xabc0",
+    "Yabc0"
+   ],
+   "lets": {
+    "match": "a",
+    "idx": 0,
+    "captures": []
+   }
+  },
+  {
+   "trimReversed": "def",
+   "regexReversed": false,
+   "replaceReversed": "def",
+   "mapped": [],
+   "lets": {
+    "match": "d",
+    "idx": 0,
+    "captures": []
+   }
+  }
+ ],
+ "family-4b-literal-operands": [
+  {
+   "concatLiteral": "abc$$no$abc",
+   "splitLiteral": [
+    "",
+    "a",
+    "b"
+   ],
+   "replaceLiteral": "a$$noc"
+  },
+  {
+   "concatLiteral": "def$$no$abc",
+   "splitLiteral": [
+    "",
+    "a",
+    "b"
+   ],
+   "replaceLiteral": "def"
+  }
+ ],
+ "family-4c-argument-forms": [
+  {
+   "sizeBare": 3,
+   "sizeList": 3,
+   "elemAt": 1,
+   "elemAtNegative": 3,
+   "slice2": [
+    1,
+    2
+   ],
+   "slice3": [
+    2
+   ],
+   "concatNone": [],
+   "concatBare": [
+    1,
+    2,
+    3
+   ],
+   "concatList": [
+    1,
+    2,
+    3,
+    "x",
+    "y",
+    9
+   ],
+   "inList": true,
+   "firstBare": 1,
+   "firstList": 1,
+   "lastBare": 3,
+   "lastList": 3,
+   "indexOf2": 1,
+   "indexOf3": 1,
+   "indexOf4": 1,
+   "isArrayBare": true,
+   "isArrayList": true,
+   "isArrayLiteral": true,
+   "range2": [
+    0,
+    1,
+    2
+   ],
+   "range3": [
+    0,
+    5
+   ],
+   "reverseBare": [
+    3,
+    2,
+    1
+   ],
+   "reverseList": [
+    3,
+    2,
+    1
+   ],
+   "arrayToObjectBare": {
+    "k": 1
+   },
+   "arrayToObjectList": {
+    "a": 1
+   },
+   "objectToArrayBare": [
+    {
+     "k": "p",
+     "v": 1
+    }
+   ],
+   "objectToArrayList": [
+    {
+     "k": "p",
+     "v": 1
+    }
+   ],
+   "unionNone": [],
+   "unionBare": [
+    1,
+    2,
+    3
+   ],
+   "unionList": [
+    1,
+    2,
+    3,
+    "x",
+    "y"
+   ],
+   "intersectionNone": [],
+   "intersectionList": [
+    2,
+    3
+   ],
+   "difference": [
+    1,
+    3
+   ],
+   "equalsTwo": true,
+   "equalsThree": true,
+   "subset": true,
+   "allBare": true,
+   "allList": true,
+   "anyBare": true,
+   "anyList": true
+  },
+  {
+   "sizeBare": 2,
+   "sizeList": 2,
+   "elemAt": 4,
+   "elemAtNegative": 5,
+   "slice2": [
+    4,
+    5
+   ],
+   "slice3": [
+    5
+   ],
+   "concatNone": [],
+   "concatBare": [
+    4,
+    5
+   ],
+   "concatList": [
+    4,
+    5,
+    9
+   ],
+   "inList": true,
+   "firstBare": 4,
+   "firstList": 4,
+   "lastBare": 5,
+   "lastList": 5,
+   "indexOf2": -1,
+   "indexOf3": -1,
+   "indexOf4": -1,
+   "isArrayBare": true,
+   "isArrayList": true,
+   "isArrayLiteral": true,
+   "range2": [
+    0,
+    1,
+    2
+   ],
+   "range3": [
+    0,
+    5
+   ],
+   "reverseBare": [
+    5,
+    4
+   ],
+   "reverseList": [
+    5,
+    4
+   ],
+   "arrayToObjectBare": {
+    "k": 1
+   },
+   "arrayToObjectList": {
+    "a": 1
+   },
+   "objectToArrayBare": [
+    {
+     "k": "p",
+     "v": 2
+    }
+   ],
+   "objectToArrayList": [
+    {
+     "k": "p",
+     "v": 2
+    }
+   ],
+   "unionNone": [],
+   "unionBare": [
+    4,
+    5
+   ],
+   "unionList": [
+    1,
+    4,
+    5
+   ],
+   "intersectionNone": [],
+   "intersectionList": [],
+   "difference": [
+    4,
+    5
+   ],
+   "equalsTwo": true,
+   "equalsThree": true,
+   "subset": true,
+   "allBare": true,
+   "allList": true,
+   "anyBare": true,
+   "anyList": true
+  }
+ ],
+ "family-4c-named-parameters": [
+  {
+   "zip": [
+    [
+     1,
+     "x"
+    ],
+    [
+     2,
+     "y"
+    ]
+   ],
+   "zipLongest": [
+    [
+     1,
+     "x"
+    ],
+    [
+     2,
+     "y"
+    ],
+    [
+     3,
+     "z"
+    ]
+   ],
+   "zipLongestNoDefaults": [
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "zipReversed": [
+    [
+     1,
+     "x"
+    ],
+    [
+     2,
+     "y"
+    ],
+    [
+     3,
+     "z"
+    ]
+   ],
+   "zipLongestFalse": [
+    [
+     1
+    ],
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "sortWhole": [
+    1,
+    2,
+    3
+   ],
+   "sortWholeDescending": [
+    3,
+    2,
+    1
+   ],
+   "sortReversed": [
+    3,
+    2,
+    1
+   ],
+   "sortByField": [
+    {
+     "x": 1,
+     "y": 2
+    },
+    {
+     "x": 2,
+     "y": 1
+    }
+   ],
+   "sortByTwoFields": [
+    {
+     "x": 1,
+     "y": 2
+    },
+    {
+     "x": 1,
+     "y": 1
+    }
+   ],
+   "sortByDottedField": [
+    {
+     "x": {
+      "y": 1
+     }
+    },
+    {
+     "x": {
+      "y": 2
+     }
+    }
+   ],
+   "sortByDollarField": [
+    1,
+    2,
+    3
+   ],
+   "firstN": [
+    1,
+    2
+   ],
+   "firstNReversed": [
+    1
+   ],
+   "lastN": [
+    2,
+    3
+   ],
+   "minN": [
+    1,
+    2
+   ],
+   "maxN": [
+    3,
+    2
+   ]
+  },
+  {
+   "zip": [],
+   "zipLongest": [
+    [
+     4,
+     "z"
+    ],
+    [
+     5,
+     "z"
+    ]
+   ],
+   "zipLongestNoDefaults": [
+    [
+     4
+    ],
+    [
+     5
+    ]
+   ],
+   "zipReversed": [
+    [
+     4,
+     "z"
+    ],
+    [
+     5,
+     "z"
+    ]
+   ],
+   "zipLongestFalse": [
+    [
+     4
+    ],
+    [
+     5
+    ]
+   ],
+   "sortWhole": [
+    4,
+    5
+   ],
+   "sortWholeDescending": [
+    5,
+    4
+   ],
+   "sortReversed": [
+    5,
+    4
+   ],
+   "sortByField": [
+    {
+     "x": 1,
+     "y": 2
+    },
+    {
+     "x": 2,
+     "y": 1
+    }
+   ],
+   "sortByTwoFields": [
+    {
+     "x": 1,
+     "y": 2
+    },
+    {
+     "x": 1,
+     "y": 1
+    }
+   ],
+   "sortByDottedField": [
+    {
+     "x": {
+      "y": 1
+     }
+    },
+    {
+     "x": {
+      "y": 2
+     }
+    }
+   ],
+   "sortByDollarField": [
+    4,
+    5
+   ],
+   "firstN": [
+    4,
+    5
+   ],
+   "firstNReversed": [
+    4
+   ],
+   "lastN": [
+    4,
+    5
+   ],
+   "minN": [
+    4,
+    5
+   ],
+   "maxN": [
+    5,
+    4
+   ]
+  }
+ ],
+ "family-4c-variables": [
+  {
+   "mapped": [
+    3,
+    4,
+    5
+   ],
+   "sorted": [
+    3,
+    2,
+    1
+   ],
+   "filtered": [
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "mapped": [
+    6,
+    7
+   ],
+   "sorted": [
+    5,
+    4
+   ],
+   "filtered": [
+    4,
+    5
+   ]
+  }
+ ],
  "binder/let/in-top": [
   {
    "_id": 1,
@@ -1199,149 +1815,5 @@
   "upsertedCount": 0,
   "matchedCount": 1
  },
- "filter/listCollections-name": [],
- "family-4b-argument-forms": [
-  {
-   "concatNone": "",
-   "concatBare": "abc",
-   "concatList": "abc-abc",
-   "upperBare": "ABC",
-   "upperList": "ABC",
-   "lowerBare": "abc",
-   "lowerList": "abc",
-   "lenCPBare": 3,
-   "lenCPList": 3,
-   "lenBytesBare": 3,
-   "lenBytesList": 3,
-   "toStringBare": "abc",
-   "toStringList": "abc",
-   "substrCP": "b",
-   "substrBytes": "b",
-   "casecmp": 0,
-   "split": [
-    "a",
-    "c"
-   ],
-   "indexCP2": 1,
-   "indexCP3": 1,
-   "indexCP4": 1,
-   "indexBytes2": 1,
-   "indexBytes4": 1,
-   "trim": "abc",
-   "trimChars": "bc",
-   "ltrimChars": "bc",
-   "rtrimChars": "ab",
-   "trimNullChars": null,
-   "regexMatch": true,
-   "regexMatchOptions": true,
-   "regexFind": {
-    "match": "b",
-    "idx": 1,
-    "captures": []
-   },
-   "regexFindAll": [
-    {
-     "match": "a",
-     "idx": 0,
-     "captures": []
-    },
-    {
-     "match": "b",
-     "idx": 1,
-     "captures": []
-    },
-    {
-     "match": "c",
-     "idx": 2,
-     "captures": []
-    }
-   ],
-   "replaceOne": "aXc",
-   "replaceAll": "aXc"
-  },
-  {
-   "concatNone": "",
-   "concatBare": "def",
-   "concatList": "def-def",
-   "upperBare": "DEF",
-   "upperList": "DEF",
-   "lowerBare": "def",
-   "lowerList": "def",
-   "lenCPBare": 3,
-   "lenCPList": 3,
-   "lenBytesBare": 3,
-   "lenBytesList": 3,
-   "toStringBare": "def",
-   "toStringList": "def",
-   "substrCP": "e",
-   "substrBytes": "e",
-   "casecmp": 1,
-   "split": [
-    "def"
-   ],
-   "indexCP2": -1,
-   "indexCP3": -1,
-   "indexCP4": -1,
-   "indexBytes2": -1,
-   "indexBytes4": -1,
-   "trim": "def",
-   "trimChars": "def",
-   "ltrimChars": "def",
-   "rtrimChars": "def",
-   "trimNullChars": null,
-   "regexMatch": false,
-   "regexMatchOptions": false,
-   "regexFind": null,
-   "regexFindAll": [],
-   "replaceOne": "def",
-   "replaceAll": "def"
-  }
- ],
- "family-4b-parameter-order-and-variables": [
-  {
-   "trimReversed": "bc",
-   "regexReversed": true,
-   "replaceReversed": "aXc",
-   "mapped": [
-    "Xabc0",
-    "Yabc0"
-   ],
-   "lets": {
-    "match": "a",
-    "idx": 0,
-    "captures": []
-   }
-  },
-  {
-   "trimReversed": "def",
-   "regexReversed": false,
-   "replaceReversed": "def",
-   "mapped": [],
-   "lets": {
-    "match": "d",
-    "idx": 0,
-    "captures": []
-   }
-  }
- ],
- "family-4b-literal-operands": [
-  {
-   "concatLiteral": "abc$$no$abc",
-   "splitLiteral": [
-    "",
-    "a",
-    "b"
-   ],
-   "replaceLiteral": "a$$noc"
-  },
-  {
-   "concatLiteral": "def$$no$abc",
-   "splitLiteral": [
-    "",
-    "a",
-    "b"
-   ],
-   "replaceLiteral": "def"
-  }
- ]
+ "filter/listCollections-name": []
 }
