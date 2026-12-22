@@ -110,7 +110,6 @@ for (const [entry, expected] of IN_ENTRIES) {
     operand: IN_BAD,
     covers: ['matcher:$in'],
     expected,
-    owner: 'MAN-87',
   });
 }
 add({
@@ -125,7 +124,6 @@ add({
     message: NOT_ARRAY,
     writeErrors: [{ index: 0, code: 2, errmsg: NOT_ARRAY }],
   },
-  owner: 'MAN-87',
 });
 add({
   id: 'filter/in-not-array/arrayFilters',
@@ -133,7 +131,6 @@ add({
   operand: [{ e: { $in: 1 } }],
   covers: ['matcher:$in'],
   expected: write(2, `Error parsing array filter :: caused by :: ${NOT_ARRAY}`),
-  owner: 'MAN-87',
 });
 add({
   id: 'filter/in-not-array/pull',
@@ -141,7 +138,6 @@ add({
   operand: { $in: 1 },
   covers: ['matcher:$in'],
   expected: write(2, NOT_ARRAY),
-  owner: 'MAN-87',
 });
 add({
   id: 'filter/in-not-array/elemMatchProjection',
@@ -149,7 +145,6 @@ add({
   operand: { x: { $in: 1 } },
   covers: ['matcher:$in'],
   expected: BAD_VALUE(NOT_ARRAY),
-  owner: 'MAN-87',
 });
 add({
   // Green today: MangoDB already walks a listCollections filter eagerly.
@@ -169,7 +164,7 @@ function filterRow(
   expected: ExpectedError,
   note?: string
 ): void {
-  add({ id: `filter/${id}`, entry: 'find', operand, covers, expected, owner: 'MAN-87', note });
+  add({ id: `filter/${id}`, entry: 'find', operand, covers, expected, note });
 }
 filterRow(
   'and-empty',
@@ -213,6 +208,370 @@ filterRow(
   ['top:$or', 'matcher:$in'],
   BAD_VALUE(NOT_ARRAY),
   'the first branch is valid: the walk must reach the second'
+);
+
+// ---- Filters: every other operator and top-level key the matcher accepts (MAN-87) --------
+//
+// Each row is one invalid argument the server refuses at parse time. The operators the server
+// checks nothing about (`$eq`, `$exists`, `$comment`) are in the allow-list as probed: none.
+
+const REGEX_X = { $regularExpression: { pattern: 'x', options: '' } };
+const FAILED_TO_PARSE = (message: string): ExpectedError => cmd(9, 'FailedToParse', message);
+const TYPE_MISMATCH = (message: string): ExpectedError => cmd(14, 'TypeMismatch', message);
+
+filterRow('all-not-array', { a: { $all: 1 } }, ['matcher:$all'], BAD_VALUE('$all needs an array'));
+filterRow(
+  'all-elemMatch-mixed',
+  { a: { $all: [{ $elemMatch: { x: 1 } }, 1] } },
+  ['matcher:$all', 'matcher:$elemMatch'],
+  BAD_VALUE('$all/$elemMatch has to be consistent')
+);
+filterRow(
+  'all-elemMatch-bad-body',
+  { a: { $all: [{ $elemMatch: { $in: 1 } }] } },
+  ['matcher:$all', 'matcher:$elemMatch', 'matcher:$in'],
+  BAD_VALUE(NOT_ARRAY)
+);
+filterRow(
+  'all-operator-document',
+  { a: { $all: [{ $gt: 1 }] } },
+  ['matcher:$all', 'matcher:$gt'],
+  BAD_VALUE('no $ expressions in $all')
+);
+for (const op of ['$and', '$or', '$nor']) {
+  filterRow(
+    `field-level-${op.slice(1)}`,
+    { a: { [op]: [{ b: 1 }] } },
+    [`matcher:${op}`],
+    BAD_VALUE(`unknown operator: ${op}`),
+    'a logical operator is a top-level key, not a field operator'
+  );
+}
+filterRow(
+  'nor-empty',
+  { $nor: [] },
+  ['top:$nor'],
+  BAD_VALUE('$nor argument must be a non-empty array')
+);
+filterRow(
+  'or-entry-not-object',
+  { $or: [1] },
+  ['top:$or'],
+  BAD_VALUE("$or argument's entries must be objects")
+);
+filterRow(
+  'and-nested-in-nor',
+  { $nor: [{ $and: [{ a: { $in: 1 } }] }] },
+  ['top:$nor', 'top:$and', 'matcher:$in'],
+  BAD_VALUE(NOT_ARRAY)
+);
+filterRow(
+  'bitsAllSet-string',
+  { a: { $bitsAllSet: 'x' } },
+  ['matcher:$bitsAllSet'],
+  BAD_VALUE('a takes an Array, a number, or a BinData but received: $bitsAllSet: "x"')
+);
+filterRow(
+  'bitsAllClear-negative-position',
+  { a: { $bitsAllClear: [-1] } },
+  ['matcher:$bitsAllClear'],
+  BAD_VALUE('Failed to parse bit position. Expected a non-negative number in: 0: -1')
+);
+filterRow(
+  'bitsAnySet-fraction',
+  { a: { $bitsAnySet: 1.5 } },
+  ['matcher:$bitsAnySet'],
+  FAILED_TO_PARSE('Expected an integer: $bitsAnySet: 1.5')
+);
+filterRow(
+  'bitsAnyClear-object',
+  { a: { $bitsAnyClear: {} } },
+  ['matcher:$bitsAnyClear'],
+  BAD_VALUE('a takes an Array, a number, or a BinData but received: $bitsAnyClear: {}')
+);
+const NON_EQUALITY = "Can't have RegEx as arg to non-equality predicate over field 'a'.";
+for (const op of ['$gt', '$gte', '$lt', '$lte']) {
+  filterRow(
+    `${op.slice(1)}-regex`,
+    { a: { [op]: REGEX_X } },
+    [`matcher:${op}`],
+    BAD_VALUE(NON_EQUALITY)
+  );
+}
+filterRow(
+  'ne-regex',
+  { a: { $ne: REGEX_X } },
+  ['matcher:$ne'],
+  BAD_VALUE("Can't have regex as arg to $ne.")
+);
+filterRow(
+  'mod-zero-divisor',
+  { a: { $mod: [0, 1] } },
+  ['matcher:$mod'],
+  BAD_VALUE('divisor cannot be 0')
+);
+filterRow('nin-not-array', { a: { $nin: 1 } }, ['matcher:$nin'], BAD_VALUE('$nin needs an array'));
+filterRow(
+  'in-nested-operator',
+  { a: { $in: [{ $gt: 1 }] } },
+  ['matcher:$in', 'matcher:$gt'],
+  BAD_VALUE('cannot nest $ under $in')
+);
+filterRow(
+  'options-alone',
+  { a: { $options: 'i' } },
+  ['matcher:$options'],
+  BAD_VALUE('$options needs a $regex')
+);
+filterRow(
+  'options-not-string',
+  { a: { $regex: 'a', $options: 1 } },
+  ['matcher:$regex', 'matcher:$options'],
+  BAD_VALUE('$options has to be a string')
+);
+filterRow(
+  'where-on-field',
+  { a: { $where: '1' } },
+  ['matcher:$where'],
+  BAD_VALUE('$where cannot be applied to a field')
+);
+filterRow('where-bad-type', { $where: 1 }, ['top:$where'], BAD_VALUE('$where got bad type'));
+filterRow(
+  'alwaysTrue-not-one',
+  { $alwaysTrue: 2 },
+  ['top:$alwaysTrue'],
+  FAILED_TO_PARSE('$alwaysTrue must be an integer value of 1')
+);
+filterRow(
+  'alwaysFalse-not-one',
+  { $alwaysFalse: 2 },
+  ['top:$alwaysFalse'],
+  FAILED_TO_PARSE('$alwaysFalse must be an integer value of 1')
+);
+filterRow(
+  'sampleRate-string',
+  { $sampleRate: 'x' },
+  ['top:$sampleRate'],
+  BAD_VALUE('argument to $sampleRate must be a numeric type')
+);
+filterRow(
+  'sampleRate-out-of-range',
+  { $sampleRate: 2 },
+  ['top:$sampleRate'],
+  BAD_VALUE('numeric argument to $sampleRate must be in [0, 1]')
+);
+filterRow(
+  'jsonSchema-not-object',
+  { $jsonSchema: 'x' },
+  ['top:$jsonSchema'],
+  TYPE_MISMATCH('$jsonSchema must be an object')
+);
+filterRow(
+  'jsonSchema-nested-bad-type',
+  { $jsonSchema: { properties: { x: { type: 'nope' } } } },
+  ['top:$jsonSchema'],
+  BAD_VALUE('Unknown type name alias: nope'),
+  'a sub-schema no document reaches is still parsed'
+);
+filterRow(
+  'jsonSchema-allOf-empty',
+  { $jsonSchema: { allOf: [] } },
+  ['top:$jsonSchema'],
+  BAD_VALUE("$jsonSchema keyword 'allOf' must be a non-empty array")
+);
+filterRow(
+  'text-not-object',
+  { $text: 1 },
+  ['top:$text'],
+  BAD_VALUE('$text expects an object'),
+  'no text index exists on any of the four collections: the argument is refused first'
+);
+filterRow(
+  'text-missing-search',
+  { $text: {} },
+  ['top:$text'],
+  cmd(4, 'NoSuchKey', 'Missing expected field "$search"')
+);
+filterRow(
+  'text-wrong-type',
+  { $text: { $search: 'x', $caseSensitive: 'x' } },
+  ['top:$text'],
+  TYPE_MISMATCH('"$caseSensitive" had the wrong type. Expected bool, found string')
+);
+filterRow(
+  'geoWithin-not-object',
+  { a: { $geoWithin: 1 } },
+  ['matcher:$geoWithin'],
+  BAD_VALUE('geometry must be an object')
+);
+filterRow(
+  'geoIntersects-not-object',
+  { a: { $geoIntersects: 1 } },
+  ['matcher:$geoIntersects'],
+  BAD_VALUE('geometry must be an object')
+);
+filterRow(
+  'near-not-object',
+  { a: { $near: 1 } },
+  ['matcher:$near'],
+  BAD_VALUE('near must be first in: { $near: 1 }')
+);
+filterRow(
+  'nearSphere-empty-spec',
+  { a: { $nearSphere: {} } },
+  ['matcher:$nearSphere'],
+  BAD_VALUE('invalid point provided to geo near query: {}')
+);
+filterRow(
+  'elemMatch-top-level-only',
+  { a: { $elemMatch: { $where: '1' } } },
+  ['matcher:$elemMatch', 'matcher:$where'],
+  BAD_VALUE('$where can only be applied to the top-level document')
+);
+filterRow(
+  'not-nested-bad-in',
+  { a: { $not: { $in: 1 } } },
+  ['matcher:$not', 'matcher:$in'],
+  BAD_VALUE(NOT_ARRAY)
+);
+filterRow(
+  'elemMatch-field-operator',
+  { a: { $elemMatch: { b: { $in: 1 } } } },
+  ['matcher:$elemMatch', 'matcher:$in'],
+  BAD_VALUE(NOT_ARRAY)
+);
+filterRow(
+  'type-bad-in-not',
+  { a: { $not: { $type: 'nope' } } },
+  ['matcher:$not', 'matcher:$type'],
+  BAD_VALUE('Unknown type name alias: nope')
+);
+filterRow(
+  'untaken-and-branch-in-or',
+  { $or: [{ a: 'zz' }, { $and: [{ b: 1 }, { c: { $mod: [1] } }] }] },
+  ['top:$or', 'top:$and', 'matcher:$mod'],
+  BAD_VALUE('malformed mod, not enough elements'),
+  'the first branch matches the non-matching documents; the walk still reaches the second'
+);
+
+// `listCollections` parses a filter in a context that cannot scan documents.
+add({
+  id: 'filter/listCollections/where-not-allowed',
+  entry: 'listCollections',
+  operand: { $where: '1' },
+  covers: ['top:$where'],
+  expected: BAD_VALUE('$where is not allowed in this context'),
+});
+add({
+  id: 'filter/listCollections/text-not-allowed',
+  entry: 'listCollections',
+  operand: { $text: { $search: 'x' } },
+  covers: ['top:$text'],
+  expected: BAD_VALUE('$text is not allowed in this context'),
+});
+add({
+  id: 'filter/listCollections/near-not-allowed',
+  entry: 'listCollections',
+  operand: { name: { $near: [1, 2] } },
+  covers: ['matcher:$near'],
+  expected: cmd(
+    5626500,
+    'Location5626500',
+    '$geoNear, $near, and $nearSphere are not allowed in this context, as these operators require sorting geospatial data. If you do not need sort, consider using $geoWithin instead. Check out https://dochub.mongodb.org/core/near-sort-operation and https://dochub.mongodb.org/core/nearSphere-sort-operationfor more details.'
+  ),
+});
+add({
+  id: 'filter/listCollections/top-level-and-empty',
+  entry: 'listCollections',
+  operand: { $and: [] },
+  covers: ['top:$and'],
+  expected: BAD_VALUE('$and argument must be a non-empty array'),
+});
+
+// ---- Filters: where the filter sits in the command (MAN-87) ------------------------------
+//
+// A malformed filter is refused before the hint, a mixed projection and a negative count
+// skip; a negative `find` skip and an update document error come before it, and so do a
+// malformed array filter and `$pull` condition. Probed against mongo:8.3.
+
+function placeRow(
+  id: string,
+  entry: EntryPoint,
+  operand: unknown,
+  covers: string[],
+  expected: ExpectedError,
+  owner?: Owner,
+  note?: string
+): void {
+  add({ id: `filter-order/${id}`, entry, operand, covers, expected, owner, note });
+}
+const IN_ERR = BAD_VALUE(NOT_ARRAY);
+const IN_WRITE_ERR = write(2, NOT_ARRAY);
+placeRow('find-hint', 'findWithBadHint', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow('find-projection', 'findWithMixedProjection', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow(
+  'find-negative-skip-first',
+  'findWithNegativeSkip',
+  IN_BAD,
+  ['matcher:$in'],
+  BAD_VALUE("BSON field 'skip' value must be >= 0, actual value '-1'"),
+  undefined,
+  'on find the skip is checked before the filter; on countDocuments the filter comes first'
+);
+placeRow('count-negative-skip', 'countDocumentsWithNegativeSkip', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow('count-hint', 'countDocumentsWithBadHint', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow('distinct-hint', 'distinctWithBadHint', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow('deleteOne-hint', 'deleteOneWithBadHint', IN_BAD, ['matcher:$in'], IN_WRITE_ERR);
+placeRow('updateOne-hint', 'updateOneWithBadHint', IN_BAD, ['matcher:$in'], IN_WRITE_ERR);
+placeRow('findOneAndUpdate-hint', 'findOneAndUpdateWithBadHint', IN_BAD, ['matcher:$in'], IN_ERR);
+placeRow(
+  'update-document-first',
+  'updateWithBadDocument',
+  IN_BAD,
+  ['matcher:$in'],
+  write(14, 'Cannot increment with non-numeric argument: {z: "x"}'),
+  undefined,
+  'an update document error beats the filter'
+);
+placeRow(
+  'arrayFilters-before-filter',
+  'arrayFiltersBeforeFilter',
+  [{ e: { $in: 1 } }],
+  ['matcher:$in'],
+  write(2, `Error parsing array filter :: caused by :: ${NOT_ARRAY}`),
+  undefined,
+  'the filter { a: { $size: "x" } } is malformed too; the array filter is parsed first'
+);
+placeRow(
+  'pull-before-filter',
+  'pullBeforeFilter',
+  { $in: 1 },
+  ['matcher:$in'],
+  IN_WRITE_ERR,
+  undefined,
+  'the filter { a: { $size: "x" } } is malformed too; the $pull condition is parsed first'
+);
+const BULK_SECOND: ExpectedError = {
+  name: 'MongoBulkWriteError',
+  code: 2,
+  message: NOT_ARRAY,
+  writeErrors: [{ index: 1, code: 2, errmsg: NOT_ARRAY }],
+};
+placeRow(
+  'bulkWrite-ordered-second-operation',
+  'bulkWriteSecondOperation',
+  IN_BAD,
+  ['matcher:$in'],
+  BULK_SECOND,
+  undefined,
+  'the first insert has run; the third has not (see the bulkWrite ordering test)'
+);
+placeRow(
+  'bulkWrite-unordered-second-operation',
+  'bulkWriteSecondOperationUnordered',
+  IN_BAD,
+  ['matcher:$in'],
+  BULK_SECOND
 );
 
 // ---- $expr and the expression positions of $project / $addFields / $set ------------------

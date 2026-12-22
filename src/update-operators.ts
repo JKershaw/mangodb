@@ -16,6 +16,8 @@ import {
   matchesOperators,
   matchesPullCondition,
   matchesFilter,
+  prepareFilter,
+  preparePullCondition,
 } from './query-matcher.ts';
 import { compare, isBSONRegExpLike } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
@@ -524,6 +526,40 @@ function validateArrayFilterIdentifiers(path: string, arrayFilters?: ArrayFilter
         );
       }
     }
+  }
+}
+
+/**
+ * Parse every array filter of an update the way the server does, first of all: a malformed
+ * one is refused even when the update never uses it, and ahead of any error in the update
+ * document. The server names them in its message (`Error parsing array filter :: caused by ::`).
+ */
+export function prepareArrayFilters(arrayFilters?: ArrayFilter[]): void {
+  for (const arrayFilter of arrayFilters ?? []) {
+    try {
+      prepareFilter(arrayFilter);
+    } catch (error) {
+      if (error instanceof MongoServerError && error.constructor === MongoServerError) {
+        throw new MongoServerError(
+          `Error parsing array filter :: caused by :: ${error.message}`,
+          error.code,
+          error.codeName
+        );
+      }
+      throw error;
+    }
+  }
+}
+
+/**
+ * Parse the `$pull` conditions of an update document, whether or not the array exists or any
+ * document matches: the server refuses a malformed condition with the bare query error.
+ * Called once per command, not per document (`applyUpdateOperators` evaluates them).
+ */
+export function prepareUpdatePulls(update: UpdateOperators): void {
+  if (update.$pull === null || typeof update.$pull !== 'object') return;
+  for (const condition of Object.values(update.$pull)) {
+    preparePullCondition(condition);
   }
 }
 

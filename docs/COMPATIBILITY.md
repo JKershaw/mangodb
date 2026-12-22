@@ -536,7 +536,7 @@ Known differences:
 
 | Case | MongoDB | MangoDB |
 |------|---------|---------|
-| Invalid query/expression arguments on an empty collection, or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated |
+| Invalid expression arguments, and a filter inside an aggregation (`$match`, `$lookup`, `$facet`), on an empty collection or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated (a filter given to `find`, `findOne`, `countDocuments`, `distinct`, a delete, update or findAndModify verb, `bulkWrite`, an array filter, a `$pull` condition, an `$elemMatch` projection or `listCollections` is parsed at the command: see [Filters are parsed at the command](#filters-are-parsed-at-the-command)) |
 | Constant (literal) operator arguments | `Failed to optimize pipeline :: caused by :: ...` | Executor prefix |
 | `find` runtime errors | `Executor error during find command: ...` | Bare inner message |
 | `$group`/`$bucket` runtime errors (slot-based engine) | Different inner code, e.g. 7157700 | Classic-engine code |
@@ -576,7 +576,37 @@ document reads back the same. They never reach `Object.prototype` (MAN-60). The 
 differs from a plain JavaScript object is that a document holding an own `__proto__` field is
 built with `Object.defineProperty`, so use `Object.hasOwn(doc, '__proto__')` to test for it.
 
-Follow-up work: parse-time argument checks (MAN-47), the `find`/optimize
+### Filters are parsed at the command
+
+A filter given to `find`, `findOne`, `countDocuments`, `distinct`, `deleteOne`, `deleteMany`,
+`updateOne`, `updateMany`, `replaceOne`, `findOneAnd*`, `bulkWrite`, `listCollections`, to
+`arrayFilters`, to `$pull` or inside an `$elemMatch` projection is parsed before anything runs,
+as on the server (MAN-87): a malformed operator argument raises the server's code and message
+on an absent, an empty, a non-matching or an indexed collection, in a branch of `$or` no
+document reaches, and inside `$elemMatch`. A cursor parses at its first read (`find()` itself
+throws nothing). The order is the server's: a negative `find` skip, then the filter, then a mixed
+projection or a missing hint; an update's array filters (prefixed `Error parsing array filter ::
+caused by ::`), its update document, its `$pull` conditions, then its filter. In an ordered
+`bulkWrite` an operation is parsed when it is reached, so the operations before it have run.
+
+Known gaps in the parse:
+
+- `$where` is checked for its type only; its JavaScript is never parsed (top-level `$where` is
+  not run: see [Deviations](#deviations)).
+- `$jsonSchema` is checked for an object argument, well-formed `type`, `bsonType`, `required`,
+  `properties`, `allOf`/`anyOf`/`oneOf` and `not`, in every sub-schema; an unknown keyword is not
+  refused.
+- `$near` is parsed for its argument and point; the server's error for another operator beside it
+  (code 34413) is not raised, and a `$near` inside `$or` is `geo $near must be top-level expr`
+  where the server reaches its index check.
+- `$text` is checked for its argument; `$text` combined with a malformed branch reports the
+  missing text index first on the server, the malformed branch first here.
+- `$sampleRate`, `$alwaysTrue` and `$alwaysFalse` are checked for their argument but, as before,
+  not evaluated.
+- A `$pull` of a regex under a range operator names the field `(None)`; the server names `''`.
+- A filter inside an aggregation (`$match`, `$lookup`, `$facet`, `$unionWith`) is MAN-95's.
+
+Follow-up work: parse-time argument checks for expressions (MAN-47), the `find`/optimize
 prefixes and slot-based engine codes (MAN-48), and PCRE/timelib/planner wording
 (MAN-49).
 

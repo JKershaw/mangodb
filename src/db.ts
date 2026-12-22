@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
 import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { discardKeyState } from './key-state.ts';
-import { matchesFilter } from './query-matcher.ts';
+import { matchesFilter, prepareFilter } from './query-matcher.ts';
 import { countStoredDocuments, forgetClean } from './collection-file.ts';
 import type {
   Document,
@@ -340,6 +340,8 @@ class ListCollectionsCursor {
    */
   async toArray(): Promise<CollectionInfo[]> {
     if (this.results === null) {
+      // The command's own parse: a malformed filter is refused whatever collections exist (MAN-87).
+      prepareFilter(this.filter, 'listCollections');
       this.results = await this.loader();
 
       // Apply filter if provided

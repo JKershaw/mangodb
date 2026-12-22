@@ -9,6 +9,7 @@ import { haversineDistance, euclideanDistance, geometriesIntersect } from './cal
 import { distanceToGeometry } from './distance.ts';
 import {
   parseNearQuery,
+  type NearQuery,
   pointWithinShape,
   validateGeoWithinShape,
   validateGeoIntersectsShape,
@@ -76,6 +77,18 @@ export interface NearResult {
 }
 
 /**
+ * Parse a $near/$nearSphere specification, raising the server's error for one without a
+ * usable point. Used by `evaluateNear` per document and by `prepareFilter` at the command.
+ */
+export function parseNearSpec(nearSpec: unknown): NearQuery {
+  const nearQuery = parseNearQuery(nearSpec);
+  if (!nearQuery) {
+    throw invalidNearError(nearSpec);
+  }
+  return nearQuery;
+}
+
+/**
  * Evaluate a $near query operator.
  * Note: This is used by collection.ts, not query-matcher.ts,
  * because $near requires sorting results by distance.
@@ -87,10 +100,7 @@ export interface NearResult {
  */
 export function evaluateNear(docValue: unknown, nearSpec: unknown, spherical: boolean): NearResult {
   // Parse the near query
-  const nearQuery = parseNearQuery(nearSpec);
-  if (!nearQuery) {
-    throw invalidNearError(nearSpec);
-  }
+  const nearQuery = parseNearSpec(nearSpec);
 
   // Distance to the nearest point of the stored geometry (any type; a value that is not a
   // usable geometry has none and is skipped)
@@ -244,6 +254,10 @@ function invalidNearError(spec: unknown): MongoServerError {
       // which is not reproduced.
       return new MongoServerError(invalidNearPointMessage(obj.$geometry), 2);
     }
+  }
+  // An object with no `$geometry` at all (`{}`, `{$maxDistance: 5}`) has no point to find.
+  if (spec && typeof spec === 'object' && !Array.isArray(spec) && !('$geometry' in spec)) {
+    return new MongoServerError(invalidNearPointMessage(spec), 2);
   }
   return new MongoServerError('$geometry is required for geo near query', 2);
 }

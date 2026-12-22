@@ -57,6 +57,11 @@ export function isTimestampLike(value: unknown): value is Timestamp {
   return value instanceof Timestamp || bsonTag(value) === 'Timestamp';
 }
 
+/** A bson `Code` (JavaScript, with or without scope) from any bson copy. */
+export function isCodeLike(value: unknown): boolean {
+  return bsonTag(value) === 'Code';
+}
+
 export function isBSONRegExpLike(value: unknown): value is BSONRegExp {
   return value instanceof BSONRegExp || bsonTag(value) === 'BSONRegExp';
 }

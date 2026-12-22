@@ -797,5 +797,282 @@
     }
    ]
   }
- ]
+ ],
+ "filter/operators-and-comment": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  },
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/eq-and-ne-with-regex": [],
+ "filter/in-with-regex-null-and-documents": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  }
+ ],
+ "filter/nin": [
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/not-operators-and-regex": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  }
+ ],
+ "filter/nor-with-nested-and": [
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/elemMatch-range-on-scalars": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  }
+ ],
+ "filter/elemMatch-regex-with-options": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  }
+ ],
+ "filter/all-values-and-elemMatch": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  }
+ ],
+ "filter/type-mod-size-bits": [
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/exists-and-dotted-path": [
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/jsonSchema": [
+  {
+   "_id": 1,
+   "a": 1,
+   "b": 2,
+   "s": "abc",
+   "arr": [
+    1,
+    2,
+    3
+   ],
+   "tags": [
+    "x",
+    "y"
+   ],
+   "o": {
+    "p": 1
+   },
+   "k": "k1"
+  },
+  {
+   "_id": 2,
+   "a": 4,
+   "b": 2,
+   "s": "def",
+   "arr": [
+    4,
+    5
+   ],
+   "tags": [],
+   "o": {
+    "p": 2
+   },
+   "k": "k2"
+  }
+ ],
+ "filter/countDocuments-same-forms": 1,
+ "filter/distinct-same-forms": [
+  1,
+  4
+ ],
+ "filter/deleteMany-no-match": {
+  "acknowledged": true,
+  "deletedCount": 0
+ },
+ "filter/updateMany-no-match": {
+  "acknowledged": true,
+  "modifiedCount": 0,
+  "upsertedId": null,
+  "upsertedCount": 0,
+  "matchedCount": 0
+ },
+ "filter/pull-operators": {
+  "acknowledged": true,
+  "modifiedCount": 0,
+  "upsertedId": null,
+  "upsertedCount": 0,
+  "matchedCount": 1
+ },
+ "filter/arrayFilters-operators": {
+  "acknowledged": true,
+  "modifiedCount": 1,
+  "upsertedId": null,
+  "upsertedCount": 0,
+  "matchedCount": 1
+ },
+ "filter/listCollections-name": []
 }

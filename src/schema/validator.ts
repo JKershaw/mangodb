@@ -118,6 +118,63 @@ export function validateDocument(doc: unknown, schema: MongoJSONSchema): boolean
 }
 
 /**
+ * Parse a `$jsonSchema` the way the server does when it receives the query: the argument
+ * is an object, and every schema in it (`properties`, `patternProperties`, `allOf`, `anyOf`,
+ * `oneOf`, `not`, `items`, `additionalProperties`, `additionalItems`) has well-formed
+ * keywords, whether or not a document reaches it. `validateDocument` makes the same
+ * per-keyword checks (`checkSchemaKeywords`) for the schemas it visits.
+ */
+export function checkJsonSchema(schema: unknown): void {
+  if (!isPlainObject(schema)) {
+    throw new MongoServerError('$jsonSchema must be an object', 14);
+  }
+  checkSchemaTree(schema as MongoJSONSchema);
+}
+
+function checkSchemaTree(schema: MongoJSONSchema): void {
+  checkSchemaKeywords(schema);
+  const keywords = schema as Record<string, unknown>;
+  for (const keyword of ['properties', 'patternProperties']) {
+    const map = keywords[keyword];
+    if (map === undefined) continue;
+    if (!isPlainObject(map)) {
+      throw new MongoServerError(`$jsonSchema keyword '${keyword}' must be an object`, 14);
+    }
+    for (const sub of Object.values(map)) checkSubSchema(sub);
+  }
+  for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
+    const list = keywords[keyword];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) {
+      throw new MongoServerError(`$jsonSchema keyword '${keyword}' must be an array`, 14);
+    }
+    if (list.length === 0) {
+      throw new MongoServerError(`$jsonSchema keyword '${keyword}' must be a non-empty array`, 2);
+    }
+    for (const sub of list) checkSubSchema(sub);
+  }
+  if (keywords.not !== undefined) {
+    if (!isPlainObject(keywords.not)) {
+      throw new MongoServerError(
+        `$jsonSchema keyword 'not' must be an object, but found an element of type ${serverTypeName(keywords.not)}`,
+        14
+      );
+    }
+    checkSchemaTree(keywords.not as MongoJSONSchema);
+  }
+  const items = keywords.items;
+  if (Array.isArray(items)) items.forEach(checkSubSchema);
+  else checkSubSchema(items);
+  checkSubSchema(keywords.additionalProperties);
+  checkSubSchema(keywords.additionalItems);
+}
+
+/** A sub-schema is walked when it is an object; a boolean or another value is not a schema. */
+function checkSubSchema(sub: unknown): void {
+  if (isPlainObject(sub)) checkSchemaTree(sub as MongoJSONSchema);
+}
+
+/**
  * Reject malformed `type`, `bsonType` and `required` keywords with the
  * server's parse errors.
  */
