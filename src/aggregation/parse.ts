@@ -103,7 +103,7 @@ function checkVariable(reference: string, scope: Scope): void {
 
 /**
  * Walk an expression. `strict` is whether a plain object is an object literal whose keys
- * must be field names (an operand of a migrated operator); a lenient walk leaves its keys.
+ * must be field names (an operand of an operator with a parse function); a lenient walk leaves its keys.
  */
 function walk(expr: unknown, scope: Scope, strict: boolean): void {
   if (typeof expr === 'string') {

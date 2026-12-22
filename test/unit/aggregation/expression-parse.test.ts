@@ -487,7 +487,7 @@ describe('Expression walk: valid input', () => {
     ['$getField names are data', { $getField: { field: 'a.b', input: '$$ROOT' } }],
     ['object literal', { a: { b: '$x' }, c: [{ d: 1 }] }],
     [
-      'an operator not migrated yet keeps named parameters (no key rules)',
+      'a named parameter that is data ($sortArray sortBy) has no key rules',
       { $sortArray: { input: '$arr', sortBy: { 'a.b': 1, c: -1 } } },
     ],
     ['an untaken branch that is valid', { $cond: [true, 1, { $add: [1, '$a'] }] }],

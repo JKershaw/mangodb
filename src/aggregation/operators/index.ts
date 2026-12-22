@@ -1,6 +1,6 @@
 /**
- * Operator registry - maps operator names to handler functions, and the migrated ones to
- * their parse functions.
+ * Operator registry - maps operator names to handler functions, and every operator to
+ * its parse function.
  *
  * The parse contract (MAN-47, piece 3)
  * ------------------------------------
@@ -228,7 +228,7 @@ export const operators = {
 };
 
 /**
- * Parse functions of the migrated operators (see the contract at the top). A parse function
+ * Parse functions of the operators (all of them since MAN-97; see the contract at the top). A parse function
  * returns the operator's operands; the walk visits every one of them.
  */
 export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | undefined>> = {
