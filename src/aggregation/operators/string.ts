@@ -49,7 +49,7 @@ export interface ReplaceParsed {
 }
 
 /** The argument of a named-parameter operator, when it is an object (not a BSON value). */
-function namedArguments(args: unknown): Record<string, unknown> | undefined {
+export function namedArguments(args: unknown): Record<string, unknown> | undefined {
   return typeof args === 'object' && args !== null && !Array.isArray(args) && !isLeafValue(args)
     ? (args as Record<string, unknown>)
     : undefined;
