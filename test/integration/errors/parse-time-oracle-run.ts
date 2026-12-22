@@ -73,7 +73,13 @@ export type EntryPoint =
   /** `aggregate(operand)` */
   | 'aggregate'
   /** `updateOne({}, operand)` where operand is an update pipeline */
-  | 'updatePipeline';
+  | 'updatePipeline'
+  /** `findOneAndUpdate({}, operand)` where operand is an update pipeline */
+  | 'findOneAndUpdatePipeline'
+  /** `bulkWrite([insertOne, updateOne({}, operand), insertOne])`, in order */
+  | 'bulkWriteUpdatePipeline'
+  /** `updateOne({ a: { $in: 1 } }, operand)`: the pipeline is parsed before the filter */
+  | 'updatePipelineBeforeFilter';
 
 /** Documents of the `nonmatching` and `indexed` states: no row's filter matches them. */
 const NONMATCHING_DOCS: Document[] = [
@@ -250,6 +256,18 @@ export async function runEntry(
       return coll.aggregate(operand).toArray();
     case 'updatePipeline':
       return coll.updateOne({}, operand);
+    case 'findOneAndUpdatePipeline':
+      return coll.findOneAndUpdate({}, operand);
+    case 'bulkWriteUpdatePipeline':
+      // The update goes first so no document exists when it runs on an absent or empty
+      // collection: only the command-level parse can raise the error (finding-d9ca9518).
+      return coll.bulkWrite([
+        { updateOne: { filter: {}, update: operand } },
+        { insertOne: { document: { _id: 9001 } } },
+        { insertOne: { document: { _id: 9002 } } },
+      ]);
+    case 'updatePipelineBeforeFilter':
+      return coll.updateOne({ a: { $in: 1 } }, operand);
   }
 }
 
