@@ -583,7 +583,6 @@ add({
   operand: { $expr: '$$no' },
   covers: ['top:$expr'],
   expected: cmd(17276, 'Location17276', 'Use of undefined variable: no'),
-  owner: 'MAN-88',
 });
 add({
   id: 'expr/unknown-operator',
@@ -591,7 +590,6 @@ add({
   operand: { $expr: { $nope: 1 } },
   covers: ['top:$expr'],
   expected: cmd(168, 'InvalidPipelineOperator', "Unrecognized expression '$nope'"),
-  owner: 'MAN-88',
 });
 add({
   id: 'expr/arrayElemAt-one-argument',
@@ -619,7 +617,6 @@ for (const [stage, prefix] of [
     operand: [{ [stage]: { x: '$$no' } }],
     covers: [`stage:${stage}`],
     expected: cmd(17276, 'Location17276', `${prefix}Use of undefined variable: no`),
-    owner: 'MAN-88',
   });
 }
 add({
@@ -629,7 +626,6 @@ add({
   // `as: 'e'` binds `e` only: `$$f` stays undefined inside the $map.
   covers: ['stage:$project', 'operator:$map'],
   expected: cmd(17276, 'Location17276', `${PROJECT}Use of undefined variable: f`),
-  owner: 'MAN-88',
 });
 add({
   id: 'expression/$project/unknown-operator-in-untaken-cond-branch',
@@ -637,7 +633,6 @@ add({
   operand: [{ $project: { x: { $cond: ['$a', 1, { $nope: 1 }] } } }],
   covers: ['stage:$project', 'operator:$cond'],
   expected: cmd(168, 'InvalidPipelineOperator', `${PROJECT}Unrecognized expression '$nope'`),
-  owner: 'MAN-88',
   note: 'no document reaches the else branch; the walk must still descend into it',
 });
 add({
@@ -661,6 +656,663 @@ add({
   covers: ['stage:$project'],
   expected: cmd(31325, 'Location31325', `${PROJECT}Unknown expression $nope`),
 });
+
+// ---- The expression grammar and the exemplar operators (MAN-88) -------------------------
+//
+// Every row here is a single error in one expression, in a field-path position (`'$a'`, never
+// a literal: the server folds literals and the prefix changes, docs/areas/errors.md). The
+// operators migrated by MAN-88 are `$cond`, `$ifNull`, `$switch`, `$let`, `$map`, `$filter`
+// and `$reduce`; a row's `covers` names the operator whose parse function it exercises.
+
+const STAGE_PREFIX = {
+  $project: PROJECT,
+  $addFields: 'Invalid $addFields :: caused by :: ',
+  $set: 'Invalid $set :: caused by :: ',
+} as const;
+
+/** A row that wraps `expr` as the field `x` of a stage and expects the stage's prefix. */
+function stageRow(
+  id: string,
+  expr: unknown,
+  covers: string[],
+  code: number,
+  codeName: string,
+  message: string,
+  stage: keyof typeof STAGE_PREFIX = '$project',
+  note?: string
+): void {
+  add({
+    id: `expression/${stage}/${id}`,
+    entry: 'aggregate',
+    operand: [{ [stage]: { x: expr } }],
+    covers: [`stage:${stage}`, ...covers],
+    expected: cmd(code, codeName, `${STAGE_PREFIX[stage]}${message}`),
+    note,
+  });
+}
+/** The same expression as `$expr` of a `find`: no stage, so no prefix. */
+function exprRow(
+  id: string,
+  expr: unknown,
+  covers: string[],
+  code: number,
+  codeName: string,
+  message: string
+): void {
+  add({
+    id: `expr/${id}`,
+    entry: 'find',
+    operand: { $expr: expr },
+    covers: ['top:$expr', ...covers],
+    expected: cmd(code, codeName, message),
+  });
+}
+const loc = (code: number) => `Location${code}`;
+const NO = 'Use of undefined variable: no';
+
+// The plan's rows, in every stage that takes an expression and in `$expr`.
+for (const stage of ['$addFields', '$set'] as const) {
+  stageRow(
+    'undefined-variable-in-map-with-other-as',
+    { $map: { input: '$arr', as: 'e', in: '$$f' } },
+    ['operator:$map'],
+    17276,
+    loc(17276),
+    'Use of undefined variable: f',
+    stage,
+    '`as: e` binds `e` only'
+  );
+  stageRow(
+    'unknown-operator-in-untaken-cond-branch',
+    { $cond: ['$a', 1, { $nope: 1 }] },
+    ['operator:$cond'],
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'",
+    stage
+  );
+}
+for (const stage of ['$project', '$addFields', '$set'] as const) {
+  stageRow(
+    'unknown-operator-in-argument',
+    { $ifNull: [{ $nope: 1 }, 1] },
+    ['operator:$ifNull'],
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'",
+    stage
+  );
+}
+stageRow(
+  'unknown-operator',
+  { $nope: 1 },
+  [],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'",
+  '$addFields',
+  '$project names an unknown operator in a field position as 31325 (the row above)'
+);
+exprRow(
+  'undefined-variable-in-map-with-other-as',
+  { $map: { input: '$arr', as: 'e', in: '$$f' } },
+  ['operator:$map'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: f'
+);
+exprRow(
+  'unknown-operator-in-untaken-cond-branch',
+  { $cond: ['$a', 1, { $nope: 1 }] },
+  ['operator:$cond'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+add({
+  id: 'expr/undefined-variable-in-or-branch',
+  entry: 'find',
+  operand: { $or: [{ a: 1 }, { $expr: '$$no' }] },
+  covers: ['top:$expr', 'top:$or'],
+  expected: cmd(17276, loc(17276), NO),
+});
+
+// Scope: a binder binds for its own body only, and the system variables the server defines.
+stageRow(
+  'map-this-is-not-bound-when-as-is-given',
+  { $map: { input: '$arr', as: 'e', in: '$$this' } },
+  ['operator:$map'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: this'
+);
+stageRow(
+  'map-input-does-not-see-its-own-variable',
+  { $map: { input: '$$e', as: 'e', in: 1 } },
+  ['operator:$map'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: e'
+);
+stageRow(
+  'filter-limit-does-not-see-this',
+  { $filter: { input: '$arr', cond: true, limit: '$$this' } },
+  ['operator:$filter'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: this'
+);
+stageRow(
+  'reduce-initial-value-does-not-see-value',
+  { $reduce: { input: '$arr', initialValue: '$$value', in: 1 } },
+  ['operator:$reduce'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: value'
+);
+stageRow(
+  'reduce-input-does-not-see-this',
+  { $reduce: { input: '$$this', initialValue: 0, in: 1 } },
+  ['operator:$reduce'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: this'
+);
+stageRow(
+  'let-body-sees-only-its-own-variables',
+  { $let: { vars: { a: 1 }, in: '$$b' } },
+  ['operator:$let'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: b'
+);
+stageRow(
+  'let-variable-is-not-visible-to-a-sibling',
+  { $let: { vars: { a: 1, b: '$$a' }, in: '$$b' } },
+  ['operator:$let'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: a'
+);
+exprRow(
+  'let-body-sees-only-its-own-variables',
+  { $let: { vars: { a: 1 }, in: '$$b' } },
+  ['operator:$let'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: b'
+);
+stageRow(
+  'redact-variable-outside-redact',
+  '$$DESCEND',
+  [],
+  17276,
+  loc(17276),
+  'Use of undefined variable: DESCEND',
+  '$project',
+  '$$DESCEND, $$PRUNE and $$KEEP exist only in $redact'
+);
+stageRow('undefined-variable-in-nested-object', { y: { z: '$$no' } }, [], 17276, loc(17276), NO);
+
+// Field path and variable name syntax.
+stageRow(
+  'field-path-dollar-only',
+  { $cond: ['$', 1, 2] },
+  ['operator:$cond'],
+  16872,
+  loc(16872),
+  "'$' by itself is not a valid FieldPath"
+);
+const GETFIELD_HINT =
+  "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: ";
+stageRow(
+  'field-path-empty-segment',
+  { $cond: ['$a..b', 1, 2] },
+  ['operator:$cond'],
+  15998,
+  loc(15998),
+  `${GETFIELD_HINT}FieldPath field names may not be empty strings.`
+);
+stageRow(
+  'field-path-trailing-dot',
+  { $cond: ['$a.', 1, 2] },
+  ['operator:$cond'],
+  40353,
+  loc(40353),
+  "FieldPath must not end with a '.'."
+);
+stageRow(
+  'field-path-dollar-segment',
+  { $cond: ['$a.$b', 1, 2] },
+  ['operator:$cond'],
+  16410,
+  loc(16410),
+  `${GETFIELD_HINT}FieldPath field names may not start with '$', given '$b'.`
+);
+stageRow(
+  'variable-path-dollar-segment',
+  { $cond: ['$$ROOT.$a', 1, 2] },
+  ['operator:$cond'],
+  16410,
+  loc(16410),
+  `${GETFIELD_HINT}FieldPath field names may not start with '$', given '$a'.`
+);
+stageRow(
+  'variable-name-empty',
+  { $cond: ['$$', 1, 2] },
+  ['operator:$cond'],
+  9,
+  'FailedToParse',
+  'empty variable names are not allowed'
+);
+stageRow(
+  'variable-name-bad-character',
+  { $cond: ['$$a-b', 1, 2] },
+  ['operator:$cond'],
+  9,
+  'FailedToParse',
+  "'a-b' contains an invalid character for a variable name: '-'"
+);
+stageRow(
+  'variable-name-bad-first-character',
+  { $cond: ['$$1a', 1, 2] },
+  ['operator:$cond'],
+  9,
+  'FailedToParse',
+  "'1a' starts with an invalid character for a user variable name"
+);
+exprRow(
+  'field-path-dollar-only',
+  '$',
+  [],
+  16872,
+  loc(16872),
+  "'$' by itself is not a valid FieldPath"
+);
+exprRow(
+  'field-path-empty-segment',
+  '$a..b',
+  [],
+  15998,
+  loc(15998),
+  `${GETFIELD_HINT}FieldPath field names may not be empty strings.`
+);
+exprRow(
+  'variable-name-bad-character',
+  '$$a-b',
+  [],
+  9,
+  'FailedToParse',
+  "'a-b' contains an invalid character for a variable name: '-'"
+);
+
+// Object literals: an operator object has one key; a literal's keys are field names.
+exprRow(
+  'operator-object-with-two-keys',
+  { a: { $b: 1, c: 2 } },
+  [],
+  15983,
+  loc(15983),
+  'An object representing an expression must have exactly one field: { $b: 1, c: 2 }'
+);
+exprRow(
+  'literal-key-starts-with-dollar',
+  { a: 1, $b: 2 },
+  [],
+  16410,
+  loc(16410),
+  `${GETFIELD_HINT}FieldPath field names may not start with '$', given '$b'.`
+);
+exprRow(
+  'literal-key-contains-dot',
+  { a: { 'b.c': 1 } },
+  [],
+  16412,
+  loc(16412),
+  `${GETFIELD_HINT}FieldPath field names may not contain '.', given 'b.c'.`
+);
+stageRow(
+  'operator-object-with-two-keys-in-argument',
+  { $ifNull: ['$a', { $b: 1, c: 2 }] },
+  ['operator:$ifNull'],
+  15983,
+  loc(15983),
+  'An object representing an expression must have exactly one field: { $b: 1, c: 2 }'
+);
+add({
+  id: 'expression/$addFields/field-object-with-two-keys',
+  entry: 'aggregate',
+  operand: [{ $addFields: { x: { $b: 1, c: 2 } } }],
+  covers: ['stage:$addFields'],
+  expected: cmd(
+    40181,
+    loc(40181),
+    'Invalid $addFields :: caused by :: an expression specification must contain exactly one field, the name of the expression. Found 2 fields in { $b: 1, c: 2 }, while parsing object { x: { $b: 1, c: 2 } }'
+  ),
+});
+add({
+  id: 'expression/$addFields/field-object-with-dotted-key',
+  entry: 'aggregate',
+  operand: [{ $addFields: { x: { 'a.b': 1 } } }],
+  covers: ['stage:$addFields'],
+  expected: cmd(
+    40183,
+    loc(40183),
+    "Invalid $addFields :: caused by :: cannot use dotted field name 'a.b' in a sub object: { x: { a.b: 1 } }"
+  ),
+});
+add({
+  id: 'expression/$project/field-object-with-dollar-key',
+  entry: 'aggregate',
+  operand: [{ $project: { x: { y: { $b: 1, c: 2 } } } }],
+  covers: ['stage:$project'],
+  expected: cmd(
+    16410,
+    loc(16410),
+    `${PROJECT}${GETFIELD_HINT}FieldPath field names may not start with '$', given '$b'.`
+  ),
+});
+add({
+  id: 'expression/$project/nested-field-unknown-operator',
+  entry: 'aggregate',
+  operand: [{ $project: { x: { y: { $nope: 1 } } } }],
+  covers: ['stage:$project'],
+  expected: cmd(31325, loc(31325), `${PROJECT}Unknown expression $nope`),
+  note: 'a field position of $project is a projection: the code differs from an operand position',
+});
+
+// $cond (covered since the plan's baseline rows; its own argument checks).
+stageRow(
+  'cond-array-arity',
+  { $cond: ['$a', 1] },
+  ['operator:$cond'],
+  16020,
+  loc(16020),
+  'Expression $cond takes exactly 3 arguments. 2 were passed in.'
+);
+stageRow(
+  'cond-scalar-arity',
+  { $cond: '$a' },
+  ['operator:$cond'],
+  16020,
+  loc(16020),
+  'Expression $cond takes exactly 3 arguments. 1 were passed in.'
+);
+stageRow(
+  'cond-unknown-parameter',
+  { $cond: { if: 1, then: 2, else: 3, z: 1 } },
+  ['operator:$cond'],
+  17083,
+  loc(17083),
+  'Unrecognized parameter to $cond: z'
+);
+stageRow(
+  'cond-missing-if',
+  { $cond: { then: 1, else: 2 } },
+  ['operator:$cond'],
+  17080,
+  loc(17080),
+  "Missing 'if' parameter to $cond"
+);
+exprRow(
+  'cond-array-arity',
+  { $cond: ['$a', 1] },
+  ['operator:$cond'],
+  16020,
+  loc(16020),
+  'Expression $cond takes exactly 3 arguments. 2 were passed in.'
+);
+
+// $ifNull
+stageRow(
+  'ifNull-one-argument',
+  { $ifNull: ['$a'] },
+  ['operator:$ifNull'],
+  1257300,
+  loc(1257300),
+  '$ifNull needs at least two arguments, had: 1'
+);
+stageRow(
+  'ifNull-scalar',
+  { $ifNull: '$a' },
+  ['operator:$ifNull'],
+  1257300,
+  loc(1257300),
+  '$ifNull needs at least two arguments, had: 1'
+);
+stageRow(
+  'ifNull-unknown-operator-in-later-argument',
+  { $ifNull: ['$a', '$b', { $nope: 1 }] },
+  ['operator:$ifNull'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+exprRow(
+  'ifNull-one-argument',
+  { $ifNull: ['$a'] },
+  ['operator:$ifNull'],
+  1257300,
+  loc(1257300),
+  '$ifNull needs at least two arguments, had: 1'
+);
+
+// $switch
+const SW = '$switch';
+const BRANCH = { case: '$a', then: 1 };
+for (const [id, arg, code, message] of [
+  ['not-an-object', '$a', 40060, '$switch requires an object as an argument, found: string'],
+  ['array', [1], 40060, '$switch requires an object as an argument, found: array'],
+  [
+    'branches-not-an-array',
+    { branches: '$a' },
+    40061,
+    "$switch expected an array for 'branches', found: string",
+  ],
+  [
+    'branch-not-an-object',
+    { branches: [1] },
+    40062,
+    '$switch expected each branch to be an object, found: int',
+  ],
+  [
+    'branch-unknown-argument',
+    { branches: [{ ...BRANCH, z: 1 }] },
+    40063,
+    '$switch found an unknown argument to a branch: z',
+  ],
+  [
+    'branch-without-case',
+    { branches: [{ then: 1 }] },
+    40064,
+    "$switch requires each branch have a 'case' expression",
+  ],
+  [
+    'branch-without-then',
+    { branches: [{ case: '$a' }] },
+    40065,
+    "$switch requires each branch have a 'then' expression.",
+  ],
+  [
+    'unknown-argument',
+    { branches: [BRANCH], foo: 1 },
+    40067,
+    '$switch found an unknown argument: foo',
+  ],
+  ['no-branches', { branches: [] }, 40068, '$switch requires at least one branch'],
+  ['only-default', { default: 1 }, 40068, '$switch requires at least one branch'],
+] as [string, unknown, number, string][]) {
+  stageRow(`switch-${id}`, { [SW]: arg }, ['operator:$switch'], code, loc(code), message);
+}
+stageRow(
+  'switch-unknown-operator-in-default',
+  { $switch: { branches: [BRANCH], default: { $nope: 1 } } },
+  ['operator:$switch'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+stageRow(
+  'switch-undefined-variable-in-later-branch',
+  { $switch: { branches: [BRANCH, { case: '$b', then: '$$no' }] } },
+  ['operator:$switch'],
+  17276,
+  loc(17276),
+  NO
+);
+exprRow(
+  'switch-no-branches',
+  { $switch: { branches: [] } },
+  ['operator:$switch'],
+  40068,
+  loc(40068),
+  '$switch requires at least one branch'
+);
+
+// $let
+for (const [id, arg, code, message] of [
+  ['not-an-object', '$a', 16874, '$let only supports an object as its argument'],
+  ['unknown-parameter', { vars: {}, in: 1, z: 1 }, 16875, 'Unrecognized parameter to $let: z'],
+  ['without-vars', { in: 1 }, 16876, "Missing 'vars' parameter to $let"],
+  ['without-in', { vars: {} }, 16877, "Missing 'in' parameter to $let"],
+  ['vars-not-an-object', { vars: 1, in: 1 }, 10065, 'invalid parameter: expected an object (vars)'],
+] as [string, unknown, number, string][]) {
+  stageRow(`let-${id}`, { $let: arg }, ['operator:$let'], code, loc(code), message);
+}
+stageRow(
+  'let-variable-name-upper-case',
+  { $let: { vars: { A: 1 }, in: 1 } },
+  ['operator:$let'],
+  9,
+  'FailedToParse',
+  "'A' starts with an invalid character for a user variable name"
+);
+stageRow(
+  'let-variable-name-root',
+  { $let: { vars: { ROOT: 1 }, in: 1 } },
+  ['operator:$let'],
+  9,
+  'FailedToParse',
+  "'ROOT' starts with an invalid character for a user variable name"
+);
+stageRow(
+  'let-unknown-operator-in-vars',
+  { $let: { vars: { a: { $nope: 1 } }, in: 1 } },
+  ['operator:$let'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+exprRow(
+  'let-without-in',
+  { $let: { vars: {} } },
+  ['operator:$let'],
+  16877,
+  loc(16877),
+  "Missing 'in' parameter to $let"
+);
+
+// $map
+for (const [id, arg, code, message] of [
+  ['not-an-object', '$a', 16878, '$map only supports an object as its argument'],
+  ['unknown-parameter', { input: '$a', in: 1, z: 1 }, 16879, 'Unrecognized parameter to $map: z'],
+  ['without-input', { as: 'e', in: 1 }, 16880, "Missing 'input' parameter to $map"],
+  ['without-in', { input: '$a' }, 16882, "Missing 'in' parameter to $map"],
+] as [string, unknown, number, string][]) {
+  stageRow(`map-${id}`, { $map: arg }, ['operator:$map'], code, loc(code), message);
+}
+stageRow(
+  'map-as-upper-case',
+  { $map: { input: '$a', as: 'E', in: 1 } },
+  ['operator:$map'],
+  9,
+  'FailedToParse',
+  "'E' starts with an invalid character for a user variable name"
+);
+stageRow(
+  'map-as-field-path',
+  { $map: { input: '$a', as: '$a', in: 1 } },
+  ['operator:$map'],
+  9,
+  'FailedToParse',
+  "'$a' starts with an invalid character for a user variable name"
+);
+stageRow(
+  'map-as-not-a-string',
+  { $map: { input: '$a', as: 1, in: 1 } },
+  ['operator:$map'],
+  9,
+  'FailedToParse',
+  'empty variable names are not allowed'
+);
+exprRow(
+  'map-without-in',
+  { $map: { input: '$a' } },
+  ['operator:$map'],
+  16882,
+  loc(16882),
+  "Missing 'in' parameter to $map"
+);
+
+// $filter
+for (const [id, arg, code, message] of [
+  ['not-an-object', '$a', 28646, '$filter only supports an object as its argument'],
+  [
+    'unknown-parameter',
+    { input: '$a', cond: true, z: 1 },
+    28647,
+    'Unrecognized parameter to $filter: z',
+  ],
+  ['without-input', { cond: true }, 28648, "Missing 'input' parameter to $filter"],
+  ['without-cond', { input: '$a' }, 28650, "Missing 'cond' parameter to $filter"],
+] as [string, unknown, number, string][]) {
+  stageRow(`filter-${id}`, { $filter: arg }, ['operator:$filter'], code, loc(code), message);
+}
+stageRow(
+  'filter-as-upper-case',
+  { $filter: { input: '$a', as: 'A', cond: true } },
+  ['operator:$filter'],
+  9,
+  'FailedToParse',
+  "'A' starts with an invalid character for a user variable name"
+);
+exprRow(
+  'filter-without-cond',
+  { $filter: { input: '$a' } },
+  ['operator:$filter'],
+  28650,
+  loc(28650),
+  "Missing 'cond' parameter to $filter"
+);
+
+// $reduce
+for (const [id, arg, code, message] of [
+  ['not-an-object', '$a', 40075, '$reduce requires an object as an argument, found: string'],
+  [
+    'unknown-argument',
+    { input: '$a', initialValue: 0, in: 1, z: 1 },
+    40076,
+    '$reduce found an unknown argument: z',
+  ],
+  ['without-input', { initialValue: 0, in: 1 }, 40077, "$reduce requires 'input' to be specified"],
+  [
+    'without-initial-value',
+    { input: '$a', in: 1 },
+    40078,
+    "$reduce requires 'initialValue' to be specified",
+  ],
+  ['without-in', { input: '$a', initialValue: 0 }, 40079, "$reduce requires 'in' to be specified"],
+] as [string, unknown, number, string][]) {
+  stageRow(`reduce-${id}`, { $reduce: arg }, ['operator:$reduce'], code, loc(code), message);
+}
+exprRow(
+  'reduce-without-in',
+  { $reduce: { input: '$a', initialValue: 0 } },
+  ['operator:$reduce'],
+  40079,
+  loc(40079),
+  "$reduce requires 'in' to be specified"
+);
 
 // ---- Stage arguments and nested pipelines (piece 10) -------------------------------------
 
@@ -728,7 +1380,7 @@ add({
   operand: [{ $set: { x: { $nope: 1 } } }],
   covers: ['stage:$set'],
   expected: write(168, "Invalid $set :: caused by :: Unrecognized expression '$nope'"),
-  owner: 'piece-11',
+  note: 'green since MAN-88: validating an update pipeline runs the cursor, whose expression walk raises it',
 });
 
 export const ORACLE_ROWS: readonly OracleRow[] = rows;

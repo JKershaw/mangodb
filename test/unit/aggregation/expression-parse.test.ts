@@ -1,0 +1,206 @@
+/**
+ * The expression parse contract (MAN-88; written at the top of `src/aggregation/operators/index.ts`).
+ *
+ * Two things are pinned here that the oracle table cannot see:
+ *  - for every migrated operator, the handler evaluates exactly the operands its parse function
+ *    returned, with exactly the variables the operand declared, so the walk cannot miss a
+ *    binder the evaluator honours;
+ *  - what the walk accepts: valid input the server accepts (binders at depth, system
+ *    variables, `$literal` payloads, names that look like syntax) passes untouched.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import { operators, parsers } from '../../../src/aggregation/operators/index.ts';
+import { operandsOf } from '../../../src/aggregation/operand.ts';
+import { prepareExpression, prepareStageExpressions } from '../../../src/aggregation/parse.ts';
+import { evaluateExpression } from '../../../src/aggregation/expression.ts';
+import { MongoServerError } from '../../../src/errors.ts';
+
+/** Valid arguments of every migrated operator, with a document they can run on. */
+const SAMPLES: Record<string, unknown[]> = {
+  $cond: [['$a', 1, 2], { if: '$a', then: 'yes', else: 'no' }, [0, 1, 2]],
+  $ifNull: [
+    ['$missing', '$a'],
+    ['$missing', '$missing2', 7],
+  ],
+  $switch: [
+    {
+      branches: [
+        { case: 0, then: 1 },
+        { case: '$a', then: 2 },
+      ],
+      default: 3,
+    },
+    { branches: [{ case: 0, then: 1 }], default: 3 },
+  ],
+  $let: [{ vars: { x: '$a', y: { $add: ['$a', 1] } }, in: ['$$x', '$$y'] }],
+  $map: [
+    { input: '$arr', as: 'e', in: { $add: ['$$e', 1] } },
+    { input: '$arr', in: '$$this' },
+  ],
+  $filter: [
+    { input: '$arr', as: 'e', cond: { $gt: ['$$e', 1] } },
+    { input: '$arr', cond: '$$this' },
+  ],
+  $reduce: [{ input: '$arr', initialValue: 0, in: { $add: ['$$value', '$$this'] } }],
+};
+
+const DOC = { a: 1, arr: [1, 2, 3] };
+
+describe('Expression parse contract', () => {
+  it('has samples for every migrated operator', () => {
+    assert.deepStrictEqual(Object.keys(SAMPLES).sort(), Object.keys(parsers).sort());
+  });
+
+  for (const [name, samples] of Object.entries(SAMPLES)) {
+    it(`${name}: the handler evaluates only its parse function's operands, binding only their names`, () => {
+      for (const args of samples) {
+        const declared = operandsOf(parsers[name]!(args));
+        const seen: { expr: unknown; names: string[] }[] = [];
+        const outer = { outerVar: 1 };
+        const recorder = (expr: unknown, doc: unknown, vars?: Record<string, unknown>) => {
+          seen.push({
+            expr,
+            names: Object.keys(vars ?? {}).filter((k) => !(k in outer)),
+          });
+          return evaluateExpression(expr, doc as never, vars);
+        };
+        const handler = operators[name as keyof typeof operators] as (
+          a: unknown,
+          d: unknown,
+          v: unknown,
+          e: unknown
+        ) => unknown;
+        handler(args, DOC, outer, recorder);
+
+        assert.ok(seen.length > 0);
+        for (const call of seen) {
+          const match = declared.find((o) => o.expr === call.expr);
+          assert.ok(
+            match,
+            `${name} evaluated ${JSON.stringify(call.expr)}, which it never declared`
+          );
+          assert.deepStrictEqual(
+            call.names.sort(),
+            [...match.binds].sort(),
+            `${name} bound other variables than its operand declares for ${JSON.stringify(call.expr)}`
+          );
+        }
+      }
+    });
+  }
+
+  it('$let: the variables see the enclosing scope, not each other; the body sees them', () => {
+    assert.deepStrictEqual(
+      evaluateExpression({ $let: { vars: { x: '$$outer' }, in: '$$x' } }, {}, { outer: 5 }),
+      5
+    );
+    assert.throws(() => prepareExpression({ $let: { vars: { a: 1, b: '$$a' }, in: '$$b' } }), {
+      code: 17276,
+      message: 'Use of undefined variable: a',
+    });
+  });
+});
+
+describe('Expression walk: valid input', () => {
+  const accepted: [string, unknown][] = [
+    ['literals and plain strings', { a: 1, b: 'text', c: [1, 'x', null], d: new Date() }],
+    ['field paths', ['$a', '$a.b.c', '$_id', '$a.0.b', '$$ROOT.a.b']],
+    ['system variables', ['$$ROOT', '$$CURRENT.a', '$$NOW', '$$REMOVE']],
+    ['$literal hides everything', { $literal: { $nope: '$$no', 'a.b': '$a..b', $c: 1 } }],
+    ['$literal inside an operator', { $ifNull: ['$a', { $literal: '$$no' }] }],
+    [
+      'binders three deep, each reading the one above',
+      {
+        $reduce: {
+          input: {
+            $map: {
+              input: [1, 2],
+              as: 'e',
+              in: { $let: { vars: { d: '$$e' }, in: { $add: ['$$d', '$$e'] } } },
+            },
+          },
+          initialValue: 0,
+          in: { $let: { vars: { acc: '$$value' }, in: { $add: ['$$acc', '$$this'] } } },
+        },
+      },
+    ],
+    [
+      'a variable shadowed by an inner binder',
+      { $map: { input: '$a', as: 'e', in: { $map: { input: '$$e', as: 'e', in: '$$e' } } } },
+    ],
+    ['$let may rebind CURRENT', { $let: { vars: { CURRENT: '$a' }, in: '$$CURRENT.b' } }],
+
+    ['$getField names are data', { $getField: { field: 'a.b', input: '$$ROOT' } }],
+    ['object literal', { a: { b: '$x' }, c: [{ d: 1 }] }],
+    [
+      'an operator not migrated yet keeps named parameters (no key rules)',
+      { $sortArray: { input: '$arr', sortBy: { 'a.b': 1, c: -1 } } },
+    ],
+    ['an untaken branch that is valid', { $cond: [true, 1, { $add: [1, '$a'] }] }],
+    ['$filter limit', { $filter: { input: '$arr', cond: true, limit: 1 } }],
+  ];
+  for (const [label, expr] of accepted) {
+    it(label, () => {
+      prepareExpression(expr);
+    });
+  }
+
+  it('walks $project, $addFields and $set field positions', () => {
+    for (const stage of ['$project', '$addFields', '$set'] as const) {
+      prepareStageExpressions(stage, {
+        _id: 0,
+        a: 1,
+        b: '$x',
+        c: { $literal: { $nope: 1 } },
+        d: { $map: { input: '$arr', as: 'n', in: '$$n' } },
+        e: { f: { g: '$$ROOT.a' } },
+        'h.i': '$$CURRENT.j',
+      });
+    }
+  });
+});
+
+describe('Expression walk: errors are parse-phase errors with the server shape', () => {
+  const refused: [string, unknown, number, string][] = [
+    [
+      'an unknown operator in an untaken branch',
+      { $cond: ['$a', 1, { $nope: 1 }] },
+      168,
+      "Unrecognized expression '$nope'",
+    ],
+    ['an undefined variable', '$$no', 17276, 'Use of undefined variable: no'],
+    [
+      'a variable of $map outside the binder`s `in`',
+      { $map: { input: '$$e', as: 'e', in: 1 } },
+      17276,
+      'Use of undefined variable: e',
+    ],
+    ['$$DESCEND outside $redact', '$$DESCEND', 17276, 'Use of undefined variable: DESCEND'],
+    [
+      'an operator object with two keys',
+      { a: { $b: 1, c: 2 } },
+      15983,
+      'An object representing an expression must have exactly one field: { $b: 1, c: 2 }',
+    ],
+  ];
+  for (const [label, expr, code, message] of refused) {
+    it(label, () => {
+      assert.throws(
+        () => prepareExpression(expr),
+        (err: unknown) =>
+          err instanceof MongoServerError &&
+          err.code === code &&
+          err.message === message &&
+          (err as unknown as Record<symbol, unknown>)[
+            Symbol.for('mangodb.expressionParseError')
+          ] === true
+      );
+    });
+  }
+
+  it('a user variable bound by an outer scope is defined inside (correlated $lookup)', () => {
+    prepareExpression('$$kv', new Set(['ROOT', 'kv']));
+    assert.throws(() => prepareExpression('$$kv'), { code: 17276 });
+  });
+});
