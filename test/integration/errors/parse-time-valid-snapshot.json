@@ -143,6 +143,131 @@
    "n": 2
   }
  ],
+ "arithmetic-argument-forms": [
+  {
+   "absBare": 1,
+   "absList": 1,
+   "ceilList": 1,
+   "sqrtList": 1,
+   "addNone": 0,
+   "addBare": 1,
+   "addList": 4,
+   "mulNone": 1,
+   "mulBare": 2,
+   "subList": -1,
+   "divList": 0.5,
+   "modList": 1,
+   "powList": 1,
+   "logList": 0,
+   "roundBare": 1,
+   "roundList": 1,
+   "roundPlace": 1,
+   "truncBare": 1,
+   "truncPlace": 1,
+   "lnBare": 0,
+   "expBare": 2.718281828459045,
+   "log10Bare": 0.3010299956639812,
+   "floorBare": 1,
+   "randObject": true,
+   "randArray": true
+  },
+  {
+   "absBare": 4,
+   "absList": 4,
+   "ceilList": 4,
+   "sqrtList": 2,
+   "addNone": 0,
+   "addBare": 4,
+   "addList": 7,
+   "mulNone": 1,
+   "mulBare": 2,
+   "subList": 2,
+   "divList": 2,
+   "modList": 0,
+   "powList": 16,
+   "logList": 2,
+   "roundBare": 4,
+   "roundList": 4,
+   "roundPlace": 4,
+   "truncBare": 4,
+   "truncPlace": 4,
+   "lnBare": 1.3862943611198906,
+   "expBare": 54.598150033144236,
+   "log10Bare": 0.3010299956639812,
+   "floorBare": 4,
+   "randObject": true,
+   "randArray": true
+  }
+ ],
+ "comparison-and-boolean-argument-forms": [
+  {
+   "eq": true,
+   "ne": false,
+   "gt": false,
+   "gte": false,
+   "lt": true,
+   "lte": true,
+   "cmp": -1,
+   "andNone": true,
+   "andBare": true,
+   "andList": true,
+   "orNone": false,
+   "orBare": true,
+   "orList": true,
+   "notBare": false,
+   "notList": false,
+   "notCompare": false
+  },
+  {
+   "eq": false,
+   "ne": true,
+   "gt": true,
+   "gte": true,
+   "lt": false,
+   "lte": false,
+   "cmp": 1,
+   "andNone": true,
+   "andBare": true,
+   "andList": true,
+   "orNone": false,
+   "orBare": true,
+   "orList": true,
+   "notBare": false,
+   "notList": false,
+   "notCompare": true
+  }
+ ],
+ "family-4a-variables-reach-the-operands": [
+  {
+   "mapped": [
+    5,
+    10,
+    19
+   ],
+   "compared": [],
+   "letBound": 1
+  },
+  {
+   "mapped": [
+    28,
+    41
+   ],
+   "compared": [],
+   "letBound": 8
+  }
+ ],
+ "family-4a-literal-operands": [
+  {
+   "eqObject": true,
+   "eqLiteral": false,
+   "cmpLiteral": -1
+  },
+  {
+   "eqObject": false,
+   "eqLiteral": false,
+   "cmpLiteral": -1
+  }
+ ],
  "binder/let/in-top": [
   {
    "_id": 1,

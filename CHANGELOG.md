@@ -169,6 +169,20 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Arithmetic, comparison and boolean operators are parsed at the command** (MAN-89, part of
+  MAN-47). The wrong number of arguments to `$abs`, `$ceil`, `$floor`, `$exp`, `$ln`, `$log10`,
+  `$sqrt`, `$not` (16020, exactly 1), `$subtract`, `$divide`, `$mod`, `$pow`, `$log`, `$eq`,
+  `$ne`, `$gt`, `$gte`, `$lt`, `$lte`, `$cmp` (16020, exactly 2) and `$round`, `$trunc` (28667,
+  1 or 2), and a `$rand` argument that is not an empty object or array (10065, 3040501), are
+  raised with the server's code, message and prefix on an absent, empty or non-matching
+  collection, in an untaken branch and in `$expr`; so is an error inside any operand of these and
+  of `$add`, `$multiply`, `$and` and `$or`. Value-dependent errors (a zero divisor, `$ln` of a
+  non-positive field, a non-numeric operand, `$round`'s precision) stay per document. Valid input
+  that used to fail is now accepted as on the server: a one-element list (`{$abs: ['$a']}`), a
+  bare argument to `$add`/`$multiply` (`{$add: '$a'}`), and a variable from an enclosing `$map`,
+  `$let` or `$filter` in the operand of `$abs`, `$ceil`, `$floor`, `$exp`, `$ln`, `$log`, `$log10`,
+  `$sqrt`, `$pow`, `$mod`, `$round` or `$trunc` (the handlers ignored variables there).
+  `{$not: []}` is now an arity error, not `true`.
 - **Inserts no longer rewrite the collection** (MAN-83, MAN-84, MAN-44). `insertOne`, `insertMany`,
   upserts and `$merge` inserts append one batch to the end of the file, fsync it and write a
   commit line; bytes written per insert no longer grow with the collection (100 against 5,000
