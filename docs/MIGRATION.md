@@ -314,7 +314,12 @@ The file stays a JSON array until MangoDB first writes to the collection (a read
 
 ### Export from MangoDB to MongoDB
 
-A collection file is NDJSON, so it is not a `--jsonArray` file. `mongoimport` reads one document per line, but the header and commit lines are not documents, so strip them first (the commit lines start with `[`; a document line never does):
+A collection file MangoDB has written is NDJSON, so it is not a `--jsonArray` file. `mongoimport` reads one document per line, but the header and commit lines are not documents, so strip them first (the commit lines start with `[`; a document line never does). The stripping assumes the header is on line 1, so check that first: a file that has never been written (or an exported file you copied in) is still a JSON array, and `tail -n +2 | grep -v '^\['` would drop its first document. Such a file needs no conversion: `mongoimport --jsonArray` reads it as it is.
+
+```bash
+# Line 1 must be the header, {"mangodb":"ndjson","v":1}; if it is not, the file is a JSON array
+head -n 1 ./data/myapp/users.json
+```
 
 ```bash
 # Import MangoDB documents to MongoDB, one per line
@@ -327,7 +332,7 @@ Run it on a file no process is writing, after `client.close()`. After a crash, a
 
 ### Convert a collection file back to a JSON array
 
-A MangoDB from before the NDJSON format (0.2.0 is the one probed) stops with `SyntaxError: Expected a JSON array in <file>` on a collection file the new format has written, and does not change the file. To use such a version on the folder, or to feed a tool that wants an array (`mongoimport --jsonArray`), convert each collection file you need, with the same stripping of the header and commit lines:
+A MangoDB from before the NDJSON format (0.2.0 is the one probed) stops with `SyntaxError: Expected a JSON array in <file>` on a collection file the new format has written, and does not change the file. To use such a version on the folder, or to feed a tool that wants an array (`mongoimport --jsonArray`), convert each collection file you need, with the same stripping of the header and commit lines. Do this only to a file whose line 1 is the header `{"mangodb":"ndjson","v":1}` (`head -n 1 <file>`); a file that is still a JSON array is already what the older version reads, and the stripping would drop its first document:
 
 ```bash
 tail -n +2 ./data/myapp/users.json | grep -v '^\[' | jq -s . > users.array.json
