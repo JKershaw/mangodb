@@ -36,12 +36,12 @@ export const OWNERS = {
   'MAN-89': 'piece 4: family 4a, arithmetic / comparison / boolean operators',
   'MAN-90': 'piece 5: family 4b, string and regex operators',
   'MAN-91': 'piece 6: family 4c, array and set operators',
-  'piece-7': 'piece 7: family 4d, date operators (no task yet)',
-  'piece-8': 'piece 8: family 4e, type conversion, object and trigonometry (no task yet)',
-  'piece-9': 'piece 9: family 4f, accumulators: $group, windows, $project (no task yet)',
-  'piece-10': 'piece 10: stage preparation, nested pipelines, scope (no task yet)',
-  'piece-11': 'piece 11: update pipelines (no task yet)',
-  'piece-12': 'piece 12: close, tripwire, docs (no task yet)',
+  'piece-7': 'piece 7: family 4d, date operators',
+  'piece-8': 'piece 8: family 4e, type conversion, object and trigonometry',
+  'piece-9': 'piece 9: family 4f, accumulators: $group, windows, $project',
+  'piece-10': 'piece 10: stage preparation, nested pipelines, scope',
+  'piece-11': 'piece 11: update pipelines',
+  'piece-12': 'piece 12: close, tripwire, docs',
 } as const;
 export type Owner = keyof typeof OWNERS;
 
