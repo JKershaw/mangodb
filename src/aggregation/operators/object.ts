@@ -16,8 +16,7 @@ import { parseVariadic } from './arithmetic.ts';
 
 /** An object whose single key is an operator, e.g. `{ $concat: [...] }`. */
 function isOperatorExpression(value: unknown): boolean {
-  if (!isPlainDocument(value)) return false;
-  const keys = Object.keys(value);
+  const keys = Object.keys(namedArguments(value) ?? {});
   return keys.length > 0 && keys[0].startsWith('$');
 }
 
