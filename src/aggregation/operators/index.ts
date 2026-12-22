@@ -1,6 +1,6 @@
 /**
- * Operator registry - maps operator names to handler functions, and the migrated ones to
- * their parse functions.
+ * Operator registry - maps operator names to handler functions, and every operator to
+ * its parse function.
  *
  * The parse contract (MAN-47, piece 3)
  * ------------------------------------
@@ -36,13 +36,15 @@
  *    (`../parse.ts`) calls them without a document, descends into every operand (the untaken
  *    branch of a `$cond` too) with the names in scope, treats `$literal` and BSON values as
  *    data, and adds only what no operator owns: unknown operators (168), field path and
- *    variable name syntax, undefined variables (17276) and object literals. An operator
- *    that is not in `parsers` is descended into leniently and keeps its per-document
- *    checks; the allow-list in test/integration/errors/parse-time-allow-list.ts names them.
+ *    variable name syntax, undefined variables (17276) and object literals. Every operator is
+ *    in `parsers` (MAN-97; the inventory test fails for one that is not): the walk's lenient
+ *    descent for an operator without one is only a safety net for a new operator added
+ *    without its parse function, and the evaluate-time tripwire (`src/parse-tripwire.ts`)
+ *    fails the suite on whatever such an operator leaves unprepared.
  *
- * To migrate an operator: add its oracle rows first (red, `owner` set), write `parseX`,
- * make the handler use it, add it to `parsers`, delete its allow-list entry and the rows'
- * `owner`. Exemplars: `$cond`, `$ifNull`, `$switch`, `$let` (conditional.ts), `$map`,
+ * To add an operator: add its oracle rows first (red), write `parseX`, make the handler use
+ * it and add it to `parsers`; an operator the server checks nothing about at parse time is
+ * a `probed: none` entry in test/integration/errors/parse-time-allow-list.ts. Exemplars: `$cond`, `$ifNull`, `$switch`, `$let` (conditional.ts), `$map`,
  * `$filter` and `$reduce` (array.ts); `test/unit/aggregation/expression-parse.test.ts` pins
  * that the handler and the walk agree for them.
  *
@@ -226,7 +228,7 @@ export const operators = {
 };
 
 /**
- * Parse functions of the migrated operators (see the contract at the top). A parse function
+ * Parse functions of the operators (all of them since MAN-97; see the contract at the top). A parse function
  * returns the operator's operands; the walk visits every one of them.
  */
 export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | undefined>> = {

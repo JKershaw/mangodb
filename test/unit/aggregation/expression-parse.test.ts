@@ -14,7 +14,18 @@ import { operators, parsers } from '../../../src/aggregation/operators/index.ts'
 import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
 import { operandsOf } from '../../../src/aggregation/operand.ts';
 import { prepareExpression, prepareStageExpressions } from '../../../src/aggregation/parse.ts';
-import { evaluateExpression } from '../../../src/aggregation/expression.ts';
+import { evaluateExpression as evaluateUnprepared } from '../../../src/aggregation/expression.ts';
+import { markPreparedDeep } from '../../../src/parse-tripwire.ts';
+
+/**
+ * These tests drive the evaluator directly, with expressions (some malformed on purpose) that
+ * no command walked, so they tell the parse tripwire that they are data. The walk's own tests
+ * use `prepareExpression`.
+ */
+const evaluateExpression: typeof evaluateUnprepared = (expr, doc, vars) => {
+  markPreparedDeep(expr);
+  return evaluateUnprepared(expr, doc, vars);
+};
 import { MongoServerError } from '../../../src/errors.ts';
 
 const STR = { $literal: 'abc' };
@@ -476,7 +487,7 @@ describe('Expression walk: valid input', () => {
     ['$getField names are data', { $getField: { field: 'a.b', input: '$$ROOT' } }],
     ['object literal', { a: { b: '$x' }, c: [{ d: 1 }] }],
     [
-      'an operator not migrated yet keeps named parameters (no key rules)',
+      'a named parameter that is data ($sortArray sortBy) has no key rules',
       { $sortArray: { input: '$arr', sortBy: { 'a.b': 1, c: -1 } } },
     ],
     ['an untaken branch that is valid', { $cond: [true, 1, { $add: [1, '$a'] }] }],

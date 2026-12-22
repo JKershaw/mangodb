@@ -1,24 +1,16 @@
 /**
- * MAN-47 parse-time oracle: the allow-list, and the progress measure.
+ * MAN-47 parse-time oracle: the allow-list.
  *
  * `parse-time-inventory.test.ts` requires every operator, matcher operator, top-level filter
  * key and stage to have a row in the oracle table (`covers` in `parse-time-oracle-rows.ts`)
- * or an entry here. An entry is one of two things:
- *
- *   - UNMIGRATED: the name's parse-time argument checks are not done yet. Its owner is the
- *     piece of the MAN-47 plan that migrates it. That piece adds oracle rows for the name
- *     (rows first, red) and deletes the entry in the same change. This list starts full and
- *     must end with no entries.
- *   - PROBED_NONE: a server was probed and checks nothing about this name's arguments when it
- *     parses, so there is nothing to migrate. Each entry carries what was probed.
- *     An operator the server does check at parse time never belongs here.
+ * or an entry here. An entry says a server was probed and checks nothing about this name's
+ * arguments when it parses, so there is nothing to migrate. Each entry carries what was
+ * probed. An operator the server does check at parse time never belongs here.
  *
  * A name with a row must not also be listed (the test fails), and a listed name must exist
- * in the code (so a removed operator cannot linger).
+ * in the code (so a removed operator cannot linger). MAN-47 is finished, so this is the only
+ * kind of entry there is; a new operator without a row gets one here only after a probe.
  */
-import type { Owner } from './parse-time-oracle-rows.ts';
-
-export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {};
 
 /** name -> what was probed on which server. */
 export const PROBED_NONE: Readonly<Record<string, string>> = {

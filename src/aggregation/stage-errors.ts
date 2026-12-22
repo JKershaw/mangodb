@@ -97,23 +97,8 @@ export function unknownProjectionExpressionError(op: string): MongoServerError {
   return expressionParseError(`Unknown expression ${op}`, 31325);
 }
 
-/**
- * Assertion ids the server raises while parsing expressions or stages. Each
- * Location code is a single server assertion, so its phase is fixed.
- *
- * Only for operators that have not moved to a parse function yet: a migrated operator, the
- * expression walk and `unknownOperatorError` throw `expressionParseError`, which marks the
- * phase itself. Do not add to this list; delete an operator's codes when it migrates (MAN-88).
- */
-const PARSE_CODES = new Set([
-  15983, // an expression specification must contain exactly one field
-  16410, // FieldPath field names may not start with '$'
-  16411, // FieldPath field names may not contain '.'
-]);
-
 function isParseTime(err: MongoServerError): boolean {
-  if ((err as unknown as Record<symbol, unknown>)[PARSE_PHASE] === true) return true;
-  return PARSE_CODES.has(err.code);
+  return (err as unknown as Record<symbol, unknown>)[PARSE_PHASE] === true;
 }
 
 /** Stages whose expression parse errors the server prefixes with "Invalid <stage>". */

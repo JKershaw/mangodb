@@ -145,6 +145,18 @@ named when it is cut.
 
 ### Changed
 
+- **Every filter and expression is parsed at the command: MAN-47 is complete** (MAN-97, the
+  closing piece). MAN-87 to MAN-96 moved the argument checks for filters, expression operators,
+  accumulators, stages, nested pipelines and update pipelines out of the per-document evaluator and
+  into one walk at the command; this change finishes and proves it. **Behaviour change:** input that
+  used to succeed on an absent, empty or non-matching collection, because no document reached the
+  invalid operator, now throws the server's error, whichever operator, stage or entry point it is in.
+  Valid input behaves as before. `docs/COMPATIBILITY.md` no longer lists parse-time validation as a
+  known difference (the MAN-48 optimizer-constant row stays). A test-only tripwire
+  (`MANGODB_PARSE_TRIPWIRE=1`, set by `npm test`) now fails the suite if `matchesFilter` or
+  `evaluateExpression` is given a filter or expression no command walk visited; production pays
+  nothing. Still lazy, as before: a `createIndexes` `partialFilterExpression` is not parsed when the
+  index is created (finding-cc7a0aa7).
 - **A malformed filter is refused when the command is parsed, whatever the collection holds**
   (MAN-87, part of MAN-47). `find`, `findOne`, `countDocuments`, `distinct`, the delete, update,
   replace and `findOneAnd*` verbs, `bulkWrite`, `listCollections`, array filters, `$pull`
@@ -183,7 +195,8 @@ named when it is cut.
   walked. Visible differences: `$group: {x: {$sum: [1, 2]}}` and `$group: {x: {$count: 1}}` used to be
   accepted; a `$bucket` or `$bucketAuto` `output` field that is not an accumulator object
   (`{x: 1}`) or has two operators is now refused (40234, 40238) where it was ignored. A
-  `$group` inside a `$lookup` pipeline is still only checked when a document reaches it. See
+  `$group` inside a `$lookup` pipeline was still only checked when a document reached it (MAN-95
+  parses it at the command). See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Every stage's arguments and every nested pipeline are parsed at the command** (MAN-95, part of
   MAN-47, the last piece). A bad filter in `$match` or in a `$lookup`, `$facet` or `$unionWith`

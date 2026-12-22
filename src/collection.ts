@@ -82,6 +82,7 @@ import {
 } from './update-pipeline.ts';
 
 import { matchesFilter, matchedArrayIndex, prepareFilter } from './query-matcher.ts';
+import { carryPrepared } from './parse-tripwire.ts';
 
 import {
   applyUpdateOperators,
@@ -906,6 +907,7 @@ export class MangoCollection<T extends Document = Document> {
       // Create a filter without $text for additional conditions
       const remainingFilter = { ...filter } as Record<string, unknown>;
       delete remainingFilter.$text;
+      carryPrepared(filter, remainingFilter); // the filter without `$text` was prepared with it
 
       // Apply both text search and regular filter, storing scores
       const results: T[] = [];
@@ -1413,6 +1415,9 @@ export class MangoCollection<T extends Document = Document> {
       // Handle $near/$nearSphere query with special geo processing
       cursor = new MangoCursor<T>(
         async () => {
+          // The cursor prepares `filter` at its first read, before this runs; the rest of it,
+          // without the `$near` field, is as prepared as the filter.
+          carryPrepared(filter, nearQuery.remainingFilter);
           return this.executeNearQuery(
             nearQuery.geoField,
             nearQuery.nearSpec,
