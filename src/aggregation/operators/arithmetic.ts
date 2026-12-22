@@ -11,7 +11,7 @@ import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isLeafValue } from '../../bson-types.ts';
 import { expressionParseError } from '../stage-errors.ts';
-import { argumentList, exactOperands, operand, type Operand } from '../operand.ts';
+import { argumentList, boundedOperands, exactOperands, operand, type Operand } from '../operand.ts';
 
 /**
  * Format a number the way the server prints a double in error messages.
@@ -61,17 +61,8 @@ export function parseVariadic(args: unknown): VariadicParsed {
 
 /** `{$round: x}` or `{$round: [x, place]}`: one or two arguments (28667). */
 export function parsePrecision(op: string, args: unknown): PrecisionParsed {
-  const list = argumentList(args);
-  if (list.length < 1 || list.length > 2) {
-    throw expressionParseError(
-      `Expression ${op} takes at least 1 arguments, and at most 2, but ${list.length} were passed in.`,
-      28667
-    );
-  }
-  return {
-    value: operand(list[0]),
-    place: list.length === 2 ? operand(list[1]) : undefined,
-  };
+  const [value, place] = boundedOperands(op, args, 1, 2);
+  return { value, place };
 }
 
 export const parseAdd = parseVariadic;
