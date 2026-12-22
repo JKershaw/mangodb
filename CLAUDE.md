@@ -29,6 +29,7 @@ Test environment variables:
 - `MONGODB_URI` - Run the dual-target tests against this server as well as MangoDB (CI uses `mongo:8.3`; MangoDB tracks 8.3)
 - `FUZZ_RUNS` - Runs per fuzz property; default 100, CI uses 25. A real-MongoDB `npm test` takes over 5 minutes without it, so use `FUZZ_RUNS=25`
 - `FUZZ_SEED` - Replay a fuzz failure; every run prints its seed
+- `MANGODB_PARSE_TRIPWIRE` - `1` makes `matchesFilter` and `evaluateExpression` refuse a filter or expression no command walk visited (`src/parse-tripwire.ts`); every test script sets it, and it is off in production
 - `INDEX_SCAN_SEED` - Seed of the generated index-vs-scan test (`test/integration/indexes/index-vs-scan.test.ts`)
 - `CI=true` - The dual-target fuzz tests fail, instead of skipping, when there is no `MONGODB_URI`
 - `FUZZ_ALLOW_SKIP=true` - Lets them skip under `CI=true`. Only the CI job that has no MongoDB sets it; locally use `CI=true FUZZ_ALLOW_SKIP=true npm test` to run what CI's MangoDB job runs

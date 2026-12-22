@@ -17,6 +17,7 @@ import { compare, isObjectIdLike, typeRank } from './bson-types.ts';
 import { documentKeys } from './index-keys.ts';
 
 import { matchesFilter } from './query-matcher.ts';
+import { markPreparedDeep } from './parse-tripwire.ts';
 import type { RangeBounds } from './query-analyzer.ts';
 import type { KeyState } from './key-state.ts';
 
@@ -1148,6 +1149,10 @@ export class IndexManager {
     doc: T,
     filter: Record<string, unknown>
   ): boolean {
+    // A stored `partialFilterExpression` is not parsed when the index is created, which the
+    // server does (finding-cc7a0aa7, a follow-up outside MAN-47): it is evaluated as stored, so
+    // the parse tripwire is told it is out of scope rather than left to refuse it.
+    markPreparedDeep(filter);
     return matchesFilter(doc, filter);
   }
 

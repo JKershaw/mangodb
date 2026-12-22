@@ -536,7 +536,6 @@ Known differences:
 
 | Case | MongoDB | MangoDB |
 |------|---------|---------|
-| Invalid expression arguments, and a filter inside an aggregation (`$match`, `$lookup`, `$facet`), on an empty collection or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated, except where [Expressions are parsed at the command](#expressions-are-parsed-at-the-command) says (a filter given to `find`, `findOne`, `countDocuments`, `distinct`, a delete, update or findAndModify verb, `bulkWrite`, an array filter, a `$pull` condition, an `$elemMatch` projection or `listCollections` is parsed at the command: see [Filters are parsed at the command](#filters-are-parsed-at-the-command)) |
 | Constant (literal) operator arguments | `Failed to optimize pipeline :: caused by :: ...` | Executor prefix |
 | `find` runtime errors | `Executor error during find command: ...` | Bare inner message |
 | `$group`/`$bucket` runtime errors (slot-based engine) | Different inner code, e.g. 7157700 | Classic-engine code |
@@ -637,7 +636,7 @@ but `{}` 14, then the argument's own errors) and in the window functions of a to
 `$setWindowFields` (`$count` with anything but `{}` is code 9), with no stage prefix as on the
 server; so are `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp` as expressions (their
 operands are walked; they have no arity error). `$bucket` and `$bucketAuto` read their `output` with
-the same parse when the stage runs. An update pipeline is parsed the same way before any document
+the same parse, at the command (MAN-95). An update pipeline is parsed the same way before any document
 is matched (MAN-96): the allowed stages go through the stage preparation `aggregate` makes, including a
 `$project` specification's own checks (51272, 31252-31254, 31310).
 
@@ -675,11 +674,16 @@ Known gaps in the parse:
   inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the
   server, 16020 here).
 - `$filter`'s `limit` is accepted, as on the server, but not applied.
+- The rule is held in place by a test-only tripwire (MAN-97): with `MANGODB_PARSE_TRIPWIRE=1`, which
+  `npm test` sets, `matchesFilter` and `evaluateExpression` refuse a filter or expression that no command
+  walk visited. It is not on in production.
 - `$$CLUSTER_TIME` is refused when evaluated, not when parsed.
 
-Follow-up work: parse-time argument checks for the other expression operators (MAN-47), the `find`/optimize
-prefixes and slot-based engine codes (MAN-48), and PCRE/timelib/planner wording
-(MAN-49).
+Follow-up work: the `find`/optimize prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner
+wording (MAN-49), and a stored expression that is not parsed when it is stored: the server parses a
+`createIndexes` `partialFilterExpression` (and a `createCollection` `validator`) when the command arrives, so
+`createIndex({a: 1}, {partialFilterExpression: {a: {$in: 1}}})` is code 2 there and is accepted here, with the
+error raised only when a document reaches the index (finding-cc7a0aa7). `createCollection` is not implemented.
 
 ---
 

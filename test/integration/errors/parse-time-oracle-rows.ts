@@ -11,41 +11,20 @@
  *
  *   - against a server (`MONGODB_URI`, CI's `mongo:8.3`) every row must raise `expected`,
  *     which is how the table was captured and how it stays honest;
- *   - against MangoDB a row with an `owner` is KNOWN-RED: it must still NOT raise
- *     `expected`, and the test fails the day it does, telling the owner to remove the
- *     `owner` line. A row without an `owner` is green and must raise `expected`.
+ *   - against MangoDB every row must raise `expected` too: MAN-47 is finished, so no row is
+ *     known-red any more (MAN-97 removed the `owner` machinery).
  *
- * A piece that makes rows green deletes their `owner` (and its entries from the
- * allow-list in `parse-time-allow-list.ts`); it never edits `expected` without re-probing
- * a server (docs/areas/errors.md: probe, never write a message from memory).
+ * Never edit `expected` without re-probing a server (docs/areas/errors.md: probe, never
+ * write a message from memory).
  *
  * `covers` names what the row proves, in the inventory's vocabulary (see
  * `parse-time-inventory.test.ts`): `matcher:$in`, `top:$and`, `operator:$arrayElemAt`,
  * `stage:$project`. The inventory test checks each name occurs in the row's operand.
- *
- * Owners are the landing order of the MAN-47 plan (`OWNERS`). A row that needs two pieces
- * names the later one: the row cannot go green before it.
  */
 import type { EntryPoint } from './parse-time-oracle-run.ts';
 import { OTHER } from './parse-time-oracle-run.ts';
 import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
 import { operators } from '../../../src/aggregation/operators/index.ts';
-
-/** The pieces of the MAN-47 plan that fix rows (plan-f3dd1317, slices in landing order). */
-export const OWNERS = {
-  'MAN-87': 'piece 2: filter preparation at every non-aggregate entry point',
-  'MAN-88': 'piece 3: expression parse contract, binders, $expr and $project/$addFields/$set',
-  'MAN-89': 'piece 4: family 4a, arithmetic / comparison / boolean operators',
-  'MAN-90': 'piece 5: family 4b, string and regex operators',
-  'MAN-91': 'piece 6: family 4c, array and set operators',
-  'MAN-92': 'piece 7: family 4d, date operators',
-  'MAN-93': 'piece 8: family 4e, type conversion, object and trigonometry',
-  'piece-9': 'piece 9: family 4f, accumulators: $group, windows, $project',
-  'piece-10': 'piece 10: stage preparation, nested pipelines, scope',
-  'piece-11': 'piece 11: update pipelines',
-  'piece-12': 'piece 12: close, tripwire, docs',
-} as const;
-export type Owner = keyof typeof OWNERS;
 
 /** What the server answers. `codeName` is absent for write errors (docs/areas/errors.md). */
 export interface ExpectedError {
@@ -65,8 +44,6 @@ export interface OracleRow {
   /** Names this row proves are checked at parse time. */
   covers: string[];
   expected: ExpectedError;
-  /** Known-red: the piece that makes this row green. Absent: it is green today. */
-  owner?: Owner;
   note?: string;
 }
 
@@ -503,10 +480,9 @@ function placeRow(
   operand: unknown,
   covers: string[],
   expected: ExpectedError,
-  owner?: Owner,
   note?: string
 ): void {
-  add({ id: `filter-order/${id}`, entry, operand, covers, expected, owner, note });
+  add({ id: `filter-order/${id}`, entry, operand, covers, expected, note });
 }
 const IN_ERR = BAD_VALUE(NOT_ARRAY);
 const IN_WRITE_ERR = write(2, NOT_ARRAY);
@@ -518,7 +494,6 @@ placeRow(
   IN_BAD,
   ['matcher:$in'],
   BAD_VALUE("BSON field 'skip' value must be >= 0, actual value '-1'"),
-  undefined,
   'on find the skip is checked before the filter; on countDocuments the filter comes first'
 );
 placeRow('count-negative-skip', 'countDocumentsWithNegativeSkip', IN_BAD, ['matcher:$in'], IN_ERR);
@@ -533,7 +508,6 @@ placeRow(
   IN_BAD,
   ['matcher:$in'],
   write(14, 'Cannot increment with non-numeric argument: {z: "x"}'),
-  undefined,
   'an update document error beats the filter'
 );
 placeRow(
@@ -542,7 +516,6 @@ placeRow(
   [{ e: { $in: 1 } }],
   ['matcher:$in'],
   write(2, `Error parsing array filter :: caused by :: ${NOT_ARRAY}`),
-  undefined,
   'the filter { a: { $size: "x" } } is malformed too; the array filter is parsed first'
 );
 placeRow(
@@ -551,7 +524,6 @@ placeRow(
   { $in: 1 },
   ['matcher:$in'],
   IN_WRITE_ERR,
-  undefined,
   'the filter { a: { $size: "x" } } is malformed too; the $pull condition is parsed first'
 );
 const BULK_SECOND: ExpectedError = {
@@ -566,7 +538,6 @@ placeRow(
   IN_BAD,
   ['matcher:$in'],
   BULK_SECOND,
-  undefined,
   'the first insert has run; the third has not (see the bulkWrite ordering test)'
 );
 placeRow(
@@ -1926,7 +1897,7 @@ add({
   expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$toUpper', 1, 0)}`),
 });
 
-// ---- Stage arguments and nested pipelines (MAN-95): the rows that were known-red -------------------------------------
+// ---- Stage arguments and nested pipelines (MAN-95): the rows that were once known-red -------------------------------------
 
 add({
   id: 'stage/$match/in-not-array',
