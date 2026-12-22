@@ -119,17 +119,19 @@ const NO_COLLECTIONS: AggregationDbContext = {
  * the first stage that is not allowed (72). The texts for `arrayFilters` differ by
  * command.
  *
- * The allowed stages run on an empty input, so what the engine checks at parse time is
- * raised whether or not anything matches: the stage-level errors above and the expressions of
- * `$project`, `$addFields` and `$set` (`{ $bogusOp: 1 }`). Other operators' argument checks
- * are still per document (docs/COMPATIBILITY.md, "Expressions are parsed at the command").
- * A disallowed stage whose own specification is also invalid is refused as
+ * The allowed stages are parsed by the same stage preparation `aggregate` makes at its
+ * command (`AggregationCursor.prepareCommand`): no document is read and no stage runs, yet
+ * every argument and expression the server parses is refused whether or not anything
+ * matches. Only the stage envelope (14, 40323, 40324) fails the whole command; an
+ * error in a stage's arguments is raised while the write is applied, so it is a write error
+ * (`updateOne`, bulk) or has a `codeName` (`findOneAndUpdate`), which the caller shapes by
+ * command. A disallowed stage whose own specification is also invalid is refused as
  * not allowed, not for its specification.
  */
-export async function validateUpdatePipeline(
+export function validateUpdatePipeline(
   pipeline: readonly unknown[],
   options: { arrayFilters?: ArrayFilter[]; command: UpdateCommand }
-): Promise<void> {
+): void {
   assertDriverAcceptsPipeline(pipeline);
   let names: string[];
   try {
@@ -152,11 +154,8 @@ export async function validateUpdatePipeline(
 
   const specs = pipeline.map((stage, i) => (stage as Document)[names[i]]);
   const refusals = names.map((name, i) => disallowedStageError(name, specs[i]));
-  // The allowed stages parse on an empty input, which raises what the engine checks at parse time.
   const allowed = pipeline.filter((_, i) => refusals[i] === null);
-  if (allowed.length > 0) {
-    await new AggregationCursor(async () => [], allowed as never, NO_COLLECTIONS).toArray();
-  }
+  if (allowed.length > 0) AggregationCursor.prepareCommand(allowed, NO_COLLECTIONS);
   const refused = refusals.find((r) => r !== null);
   if (refused) throw refused;
 }

@@ -144,7 +144,7 @@ The positional `$` takes the index the server reports for the query (its `elemMa
 | `$$CLUSTER_TIME` | Code 10071200, `system variable $$CLUSTER_TIME is not available in standalone mode`, in an update as in `aggregate`: MangoDB is a standalone server. A fresh standalone mongod 8.3 does the same; one that had been running a long test suite was seen to answer a fixed `Timestamp` instead, so the update test accepts either from the server |
 
 Known differences:
-- MangoDB's expression parser raises few errors at parse time (see [Expressions are parsed at the command](#expressions-are-parsed-at-the-command) for those it does), so an expression the server refuses before matching is otherwise raised only when a document is processed, and several are not raised at all. The stage-level errors above are raised whether or not anything matches.
+- The allowed stages are parsed at the command, by the same stage preparation `aggregate` makes (MAN-96; see [Expressions are parsed at the command](#expressions-are-parsed-at-the-command)): no stage runs on a dry input, and an invalid argument or expression is raised whether or not anything matches, on an absent, empty or non-matching collection. A malformed expression is a write error, as on the server: `updateOne` has no `codeName` (`$arrayElemAt: [[1]]` is code 16020), `findOneAndUpdate` has one (`Location16020`), and an ordered `bulkWrite` reports one `writeErrors` entry after running the operations before it. Only a malformed stage envelope (14, 40323, 40324) fails the whole command. The pipeline is parsed before the filter, so a malformed expression beats a malformed filter. The gaps listed under [Expressions are parsed at the command](#expressions-are-parsed-at-the-command) apply here too.
 - A disallowed stage whose own specification is also invalid (`{ $skip: {} }`) is refused as not allowed, not for its specification.
 - In `bulkWrite`, a pipeline the server cannot parse (code 14, 40323, 40324) is raised as a bulk error with no write errors, as on the server, but the operations before it have already run; the server sends one command per run of operations.
 - `$add` of a Decimal128 and `$set` of `a.0` over an array behave as the aggregation engine does today (finding-06bb7491).
@@ -638,7 +638,8 @@ but `{}` 14, then the argument's own errors) and in the window functions of a to
 server; so are `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp` as expressions (their
 operands are walked; they have no arity error). `$bucket` and `$bucketAuto` read their `output` with
 the same parse when the stage runs. An update pipeline is parsed the same way before any document
-is matched.
+is matched (MAN-96): the allowed stages go through the stage preparation `aggregate` makes, including a
+`$project` specification's own checks (51272, 31252-31254, 31310).
 
 Known gaps in the parse:
 
