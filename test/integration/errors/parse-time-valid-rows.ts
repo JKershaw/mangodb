@@ -191,6 +191,124 @@ valid('group-expression-keys', [
   { $group: { _id: { $let: { vars: { m: '$b' }, in: '$$m' } }, n: { $sum: 1 } } },
 ]);
 
+/** Documents whose `a`, `b` and `arr` are numbers: the other states hold strings there. */
+const NUMERIC_STATES: readonly CollectionState[] = ['absent', 'empty', 'populated'];
+
+// Family 4a (MAN-89): the argument forms the server accepts for arithmetic, comparison and
+// boolean operators. A bare argument is a one-element list; `$and`, `$or`, `$add` and
+// `$multiply` take any number; `$round` and `$trunc` take one or two; `$rand` takes an
+// empty object or array. Variables bound by an enclosing `$map` reach every one of them.
+valid(
+  'arithmetic-argument-forms',
+  [
+    SORT_ID,
+    {
+      $project: {
+        _id: 0,
+        absBare: { $abs: '$a' },
+        absList: { $abs: ['$a'] },
+        ceilList: { $ceil: ['$a'] },
+        sqrtList: { $sqrt: ['$a'] },
+        addNone: { $add: [] },
+        addBare: { $add: '$a' },
+        addList: { $add: ['$a', '$b', 1] },
+        mulNone: { $multiply: [] },
+        mulBare: { $multiply: '$b' },
+        subList: { $subtract: ['$a', '$b'] },
+        divList: { $divide: ['$a', '$b'] },
+        modList: { $mod: ['$a', '$b'] },
+        powList: { $pow: ['$a', '$b'] },
+        logList: { $log: ['$a', '$b'] },
+        roundBare: { $round: '$a' },
+        roundList: { $round: ['$a'] },
+        roundPlace: { $round: ['$a', 1] },
+        truncBare: { $trunc: '$a' },
+        truncPlace: { $trunc: ['$a', 1] },
+        lnBare: { $ln: '$a' },
+        expBare: { $exp: '$a' },
+        log10Bare: { $log10: '$b' },
+        floorBare: { $floor: '$a' },
+        randObject: { $lt: [{ $rand: {} }, 1] },
+        randArray: { $lt: [{ $rand: [] }, 1] },
+      },
+    },
+  ],
+  { states: NUMERIC_STATES }
+);
+valid('comparison-and-boolean-argument-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      eq: { $eq: ['$a', 1] },
+      ne: { $ne: ['$a', 1] },
+      gt: { $gt: ['$a', '$b'] },
+      gte: { $gte: ['$a', '$b'] },
+      lt: { $lt: ['$a', '$b'] },
+      lte: { $lte: ['$a', '$b'] },
+      cmp: { $cmp: ['$a', '$b'] },
+      andNone: { $and: [] },
+      andBare: { $and: '$a' },
+      andList: { $and: ['$a', { $gt: ['$b', 1] }] },
+      orNone: { $or: [] },
+      orBare: { $or: '$a' },
+      orList: { $or: [0, { $gt: ['$b', 1] }] },
+      notBare: { $not: '$a' },
+      notList: { $not: ['$a'] },
+      notCompare: { $not: { $eq: ['$a', 1] } },
+    },
+  },
+]);
+valid(
+  'family-4a-variables-reach-the-operands',
+  [
+    SORT_ID,
+    {
+      $project: {
+        _id: 0,
+        mapped: {
+          $map: {
+            input: '$arr',
+            as: 'e',
+            in: {
+              $add: [
+                { $abs: '$$e' },
+                { $ceil: ['$$e'] },
+                { $mod: ['$$e', 2] },
+                { $pow: ['$$e', 2] },
+                { $round: ['$$e', 0] },
+              ],
+            },
+          },
+        },
+        compared: {
+          $filter: {
+            input: '$arr',
+            as: 'e',
+            cond: { $and: [{ $gt: ['$$e', 1] }, { $not: '$$e' }] },
+          },
+        },
+        letBound: {
+          $let: { vars: { v: '$a' }, in: { $multiply: [{ $abs: '$$v' }, { $sqrt: '$$v' }] } },
+        },
+      },
+    },
+  ],
+  { states: NUMERIC_STATES }
+);
+// Compared with a value that is neither field nor variable: object, array and `$literal`.
+valid('family-4a-literal-operands', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      eqObject: { $eq: ['$o', { p: 1 }] },
+      eqLiteral: { $eq: ['$s', { $literal: '$abc' }] },
+      cmpLiteral: { $cmp: [{ $literal: '$$no' }, '$s'] },
+    },
+  },
+]);
+
 // Every binder, nested in every nested-pipeline stage and at the top.
 for (const [binderName, binder] of Object.entries(BINDERS)) {
   const inner = [{ $project: { _id: 1, r: binder } }];
@@ -312,6 +430,15 @@ function lazy(id: string, operand: unknown): void {
 // A field-dependent divisor: `$a` may be zero, so the server only knows per document.
 lazy('lazy/divide-by-field', [{ $project: { x: { $divide: [1, '$a'] } } }]);
 lazy('lazy/divide-numerator-field-by-zero', [{ $project: { x: { $divide: ['$a', 0] } } }]);
+// A zero or non-positive operand is only known per document, so it is not a parse error.
+lazy('lazy/mod-by-field-zero', [{ $project: { x: { $mod: ['$a', 0] } } }]);
+lazy('lazy/ln-of-field', [{ $project: { x: { $ln: '$a' } } }]);
+lazy('lazy/sqrt-of-field', [{ $project: { x: { $sqrt: '$a' } } }]);
+lazy('lazy/log-base-field', [{ $project: { x: { $log: ['$a', '$b'] } } }]);
+lazy('lazy/pow-of-fields', [{ $project: { x: { $pow: ['$a', '$b'] } } }]);
+lazy('lazy/round-precision-field', [{ $project: { x: { $round: ['$a', '$b'] } } }]);
+lazy('lazy/trunc-precision-field', [{ $project: { x: { $trunc: ['$a', '$b'] } } }]);
+lazy('lazy/add-of-field-and-string', [{ $project: { x: { $add: ['$a', '$s'] } } }]);
 lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
 lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);

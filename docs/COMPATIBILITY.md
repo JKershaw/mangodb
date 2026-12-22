@@ -616,15 +616,18 @@ variables in scope, and raises: an unknown operator (168; in a `$project` field 
 a variable that is not defined here (17276; `$$DESCEND`, `$$PRUNE` and `$$KEEP` exist only in
 `$redact`, as on the server), a bad field path or variable name (16872, 15998, 40353, 16410,
 16412, and code 9), an operator object with several keys (15983, `$addFields` 40181) and, for
-`$cond`, `$ifNull`, `$switch`, `$let`, `$map`, `$filter` and `$reduce`, the operator's own
-argument errors. An update pipeline is parsed the same way before any document is matched.
+`$cond`, `$ifNull`, `$switch`, `$let`, `$map`, `$filter`, `$reduce` and the arithmetic,
+comparison and boolean operators (MAN-89: argument counts 16020 and 28667, `$rand`'s argument
+10065 and 3040501), the operator's own argument errors. An update pipeline is parsed the same way before any document is matched.
 
 Known gaps in the parse:
 
-- Every other operator (arithmetic, string, rest of array, date, type conversion, object,
-  trigonometry, accumulators) is only descended into for variables, field paths and unknown
-  operators; its own argument checks are still raised per document (MAN-89 and the pieces after
-  it of MAN-47).
+- Every other operator (string, rest of array, date, type conversion, object, trigonometry,
+  accumulators) is only descended into for variables, field paths and unknown operators; its own
+  argument checks are still raised per document (the pieces after MAN-89 of MAN-47).
+- A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
+  refused by the server when it optimizes the pipeline ("Failed to optimize pipeline"), which
+  MangoDB does not do (MAN-48); use a field and the error is raised per document, as on the server.
 - A stage other than those three, a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
   `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
 - When one expression has two errors, the walk raises an operator's argument error before one

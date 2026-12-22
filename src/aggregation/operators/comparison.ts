@@ -1,67 +1,94 @@
 /**
- * Comparison expression operators.
+ * Comparison and boolean expression operators. Each has a parse function (the contract is at
+ * the top of `operators/index.ts`) holding the argument-count check the server makes when it
+ * parses the command, and naming the operands; the handler parses, then evaluates.
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { compareValues } from '../../document-utils.ts';
+import { parseBinary, parseUnary, parseVariadic } from './arithmetic.ts';
+import type { BinaryParsed, UnaryParsed } from './arithmetic.ts';
+
+export const parseGt = (args: unknown): BinaryParsed => parseBinary('$gt', args);
+export const parseGte = (args: unknown): BinaryParsed => parseBinary('$gte', args);
+export const parseLt = (args: unknown): BinaryParsed => parseBinary('$lt', args);
+export const parseLte = (args: unknown): BinaryParsed => parseBinary('$lte', args);
+export const parseEq = (args: unknown): BinaryParsed => parseBinary('$eq', args);
+export const parseNe = (args: unknown): BinaryParsed => parseBinary('$ne', args);
+export const parseCmp = (args: unknown): BinaryParsed => parseBinary('$cmp', args);
+export const parseNot = (args: unknown): UnaryParsed => parseUnary('$not', args);
+
+/** `$and` and `$or`: any number of operands; a bare argument is one operand, as on the server. */
+export const parseAnd = parseVariadic;
+export const parseOr = parseVariadic;
+
+/** Evaluate a binary operator's two operands, left first. */
+function evalPair(
+  parsed: BinaryParsed,
+  doc: Document,
+  vars: VariableContext | undefined,
+  evaluate: EvaluateExpressionFn
+): [unknown, unknown] {
+  return [evaluate(parsed.left.expr, doc, vars), evaluate(parsed.right.expr, doc, vars)];
+}
 
 export function evalGt(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseGt(args), doc, vars, evaluate);
   return compareValues(left, right) > 0;
 }
 
 export function evalGte(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseGte(args), doc, vars, evaluate);
   return compareValues(left, right) >= 0;
 }
 
 export function evalLt(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseLt(args), doc, vars, evaluate);
   return compareValues(left, right) < 0;
 }
 
 export function evalLte(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseLte(args), doc, vars, evaluate);
   return compareValues(left, right) <= 0;
 }
 
 export function evalEq(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseEq(args), doc, vars, evaluate);
   return compareValues(left, right) === 0;
 }
 
 export function evalNe(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseNe(args), doc, vars, evaluate);
   return compareValues(left, right) !== 0;
 }
 
@@ -70,12 +97,12 @@ export function evalNe(
  * Returns -1 if first < second, 0 if equal, 1 if first > second.
  */
 export function evalCmp(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number {
-  const [left, right] = args.map((a) => evaluate(a, doc, vars));
+  const [left, right] = evalPair(parseCmp(args), doc, vars, evaluate);
   const cmp = compareValues(left, right);
   if (cmp < 0) return -1;
   if (cmp > 0) return 1;
@@ -102,9 +129,7 @@ export function evalAnd(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // A non-array argument is a single operand, as on the server
-  const operands = Array.isArray(args) ? args : [args];
-  for (const expr of operands) {
+  for (const { expr } of parseAnd(args).values) {
     const val = evaluate(expr, doc, vars);
     if (!isTruthy(val)) {
       return false;
@@ -122,9 +147,7 @@ export function evalOr(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // A non-array argument is a single operand, as on the server
-  const operands = Array.isArray(args) ? args : [args];
-  for (const expr of operands) {
+  for (const { expr } of parseOr(args).values) {
     const val = evaluate(expr, doc, vars);
     if (isTruthy(val)) {
       return true;
@@ -142,8 +165,7 @@ export function evalNot(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  // $not takes a single expression, but might come in as array with one element
-  const expr = Array.isArray(args) ? args[0] : args;
-  const val = evaluate(expr, doc, vars);
+  // $not takes a single expression, which may come in as an array with one element
+  const val = evaluate(parseNot(args).value.expr, doc, vars);
   return !isTruthy(val);
 }
