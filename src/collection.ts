@@ -15,8 +15,13 @@ import { AggregationCursor, type AggregationDbContext } from './aggregation/inde
 import { applyProjection, compareValuesForSort } from './utils.ts';
 import { mkdir, unlink, rename as renameFile, access, stat } from 'node:fs/promises';
 import {
-  streamStoredEntries,
+  appendFrame,
   countStoredDocuments,
+  ensureRecovered,
+  fileStamp,
+  forgetClean,
+  markClean,
+  streamStoredEntries,
   writeCollectionFile,
 } from './collection-file.ts';
 import { databaseDir, fileFor, validateCollectionName } from './storage-paths.ts';
@@ -532,28 +537,11 @@ export class MangoCollection<T extends Document = Document> {
     return this.streamMatching(filter);
   }
 
-  /**
-   * Identity of one file's current on-disk version, or 'missing'.
-   * Writes replace the file by renaming a fresh temp file over it, so every
-   * write gives a new inode; size and nanosecond mtime guard inode reuse.
-   */
-  private async fileStamp(path: string): Promise<string> {
-    try {
-      const s = await stat(path, { bigint: true });
-      return `${s.ino}:${s.size}:${s.mtimeNs}`;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return 'missing';
-      }
-      throw error;
-    }
-  }
-
   /** Stamp of the data file and index metadata file together. */
   private async storageStamp(): Promise<string> {
     const [data, idx] = await Promise.all([
-      this.fileStamp(this.filePath),
-      this.fileStamp(this.indexFilePath),
+      fileStamp(this.filePath),
+      fileStamp(this.indexFilePath),
     ]);
     return `${data}|${idx}`;
   }
@@ -582,6 +570,30 @@ export class MangoCollection<T extends Document = Document> {
     // rewrite is also the compaction. Lines are produced lazily so a large
     // collection never exists as one string (RangeError past V8's limit).
     await writeCollectionFile(this.filePath, serializedLines(documents));
+    // A rewrite is a whole base image: the file ends at a committed boundary.
+    await markClean(this.lockKey, this.filePath);
+  }
+
+  /**
+   * Add `inserted` after the stored documents, under this file's lock: one
+   * frame appended in place when the file is NDJSON (the insert paths: nothing
+   * existing is read or rewritten), or, when there is nothing to append to (a
+   * missing, empty or legacy-array file), a rewrite of the whole file with
+   * `inserted` last, which is also how a legacy file converts. `documents` is
+   * the collection as the caller already read it under this hold, if it did.
+   *
+   * An append that fails leaves the file as it was (or, if that cannot be
+   * ensured, marks it for recovery before the next write: src/collection-file.ts),
+   * and in both cases throws, so no caller publishes state for it.
+   */
+  private async appendOrRewrite(inserted: T[], documents?: T[]): Promise<void> {
+    // A key state not taken out by the caller describes the file as it was.
+    discardKeyState(this.lockKey);
+    await ensureRecovered(this.lockKey, this.filePath);
+    const lines = Array.from(serializedLines(inserted));
+    if ((await appendFrame(this.lockKey, this.filePath, lines)) === 'appended') return;
+    const all = documents ?? (await this.readDocuments());
+    await this.writeDocuments([...all, ...inserted]);
   }
 
   private sortDocuments(docs: T[], sortSpec: Record<string, 1 | -1>): T[] {
@@ -1125,6 +1137,8 @@ export class MangoCollection<T extends Document = Document> {
   }> {
     let state: KeyState | null = null;
     if (documents === undefined) {
+      // A torn tail is cut before the stamp is taken: the cut changes the file.
+      await ensureRecovered(this.lockKey, this.filePath);
       const stamp = await this.storageStamp();
       state = takeKeyState(this.lockKey, stamp) ?? null;
       if (!state) {
@@ -1159,9 +1173,7 @@ export class MangoCollection<T extends Document = Document> {
     checked: { state: KeyState | null; documents: T[] | undefined },
     inserted: T[]
   ): Promise<void> {
-    const documents = checked.documents ?? (await this.readDocuments());
-    documents.push(...inserted);
-    await this.writeDocuments(documents);
+    await this.appendOrRewrite(inserted, checked.documents);
     if (checked.state) {
       checked.state.stamp = await this.storageStamp();
       putKeyState(this.lockKey, checked.state);
@@ -1752,9 +1764,12 @@ export class MangoCollection<T extends Document = Document> {
       throw planExecutorError(error, options.command);
     }
 
-    const next = documents.map((doc) => replacements.get(doc) ?? doc);
-    if (upserted) next.push(upserted);
-    await this.writeDocuments(next);
+    if (upserted) {
+      // An upsert inserts only when nothing matched, so it is the only change: append it.
+      await this.appendOrRewrite([upserted], documents);
+    } else {
+      await this.writeDocuments(documents.map((doc) => replacements.get(doc) ?? doc));
+    }
 
     run.modifiedCount = replacements.size;
     run.upserted = upserted;
@@ -1976,8 +1991,7 @@ export class MangoCollection<T extends Document = Document> {
         } catch (error) {
           throw planExecutorError(error, 'update');
         }
-        documents.push(newDoc);
-        await this.writeDocuments(documents);
+        await this.appendOrRewrite([newDoc], documents);
 
         return {
           acknowledged: true,
@@ -2236,8 +2250,7 @@ export class MangoCollection<T extends Document = Document> {
             throw planExecutorError(error, 'findAndModify');
           }
 
-          documents.push(newDoc);
-          await this.writeDocuments(documents);
+          await this.appendOrRewrite([newDoc], documents);
 
           if (returnAfter) {
             // Clone so the result is driver-shaped (Buffer -> Binary) and
@@ -2671,6 +2684,7 @@ export class MangoCollection<T extends Document = Document> {
   async drop(): Promise<boolean> {
     return withLocks([this.lockKey], async () => {
       discardKeyState(this.lockKey);
+      forgetClean(this.lockKey);
       // Delete data file
       try {
         await unlink(this.filePath);
@@ -2793,6 +2807,8 @@ export class MangoCollection<T extends Document = Document> {
       // Both files change under their names: nothing known of either holds.
       discardKeyState(this.lockKey);
       discardKeyState(fileLockKey(newFilePath));
+      forgetClean(this.lockKey);
+      forgetClean(fileLockKey(newFilePath));
       // Check source exists
       try {
         await access(this.filePath);

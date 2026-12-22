@@ -291,4 +291,37 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
       assert.strictEqual((await cursor.toArray()).length, 3);
     });
   });
+
+  describe('snapshot (MAN-44): an append does not reach a cursor that has started', () => {
+    it('iterating half, inserting, then iterating the rest never yields the new documents', async () => {
+      await collection.insertMany(Array.from({ length: 50 }, (_, i) => ({ _id: i })));
+      const seen: unknown[] = [];
+      for await (const doc of collection.find({})) {
+        seen.push(doc._id);
+        if (seen.length === 25) {
+          await collection.insertOne({ _id: 'late' });
+          await collection.insertMany([{ _id: 'late2' }, { _id: 'late3' }]);
+        }
+      }
+      assert.strictEqual(seen.length, 50);
+      assert.ok(!seen.includes('late'));
+      assert.strictEqual(await collection.countDocuments({}), 53);
+    });
+
+    it('a cursor open across a rewrite finishes on the file it opened', async () => {
+      await collection.insertMany(Array.from({ length: 50 }, (_, i) => ({ _id: i })));
+      const seen: unknown[] = [];
+      for await (const doc of collection.find({})) {
+        seen.push(doc._id);
+        if (seen.length === 25) {
+          await collection.deleteMany({ _id: { $gte: 10 } });
+          await collection.insertOne({ _id: 'late' });
+        }
+      }
+      assert.deepStrictEqual(
+        seen,
+        Array.from({ length: 50 }, (_, i) => i)
+      );
+    });
+  });
 });
