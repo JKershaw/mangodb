@@ -290,6 +290,22 @@ describe('Collection size warning (MangoDB)', { skip: isMongoDBMode() }, () => {
       assert.match(seen[0].message, /app\.moved /);
     });
 
+    it('is silent for a $lookup run by a database-level aggregate, and a default client still warns', async () => {
+      await seed('big', N);
+      const lookup = stages([
+        { $documents: [{ k: 'd1' }] },
+        { $lookup: { from: 'big', localField: 'k', foreignField: '_id', as: 'hit' } },
+      ]);
+      const quiet = await open({ warnOnCollectionSize: false });
+      await quiet.db('app').aggregate(lookup).toArray();
+      assert.strictEqual((await warnings()).length, 0);
+
+      const loud = await open();
+      await loud.db('app').aggregate(lookup).toArray();
+      assert.strictEqual((await warnings()).length, 1);
+      assert.match(seen[0].message, /app\.big /);
+    });
+
     it('rejects an unknown or non-boolean option', () => {
       assert.throws(
         () =>
