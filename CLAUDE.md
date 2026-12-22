@@ -70,6 +70,7 @@ Test environment variables:
 - `src/options.ts` - `HONOURED_OPTIONS`: the one list of the options each method acts on; `docs/COMPATIBILITY.md` mirrors it and a test checks both
 - `src/collection-file.ts` - The collection file format (NDJSON; reads a legacy JSON array too), its one reader and its writers (rewrite, in-place append); read its header and the storage notes before touching how a data file is written
 - `src/key-state.ts` - Resident unique-key state that lets inserts check `_id` and unique keys without reading the collection; read its header and the storage notes before touching a write path
+- `src/size-warning.ts` - The once-per-collection-file process warning at 10,000 documents, its `warnOnCollectionSize` client option and the threshold; `MangoCollection` only reports counts to it (`noteSize`)
 - `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
 - `src/bson-types.ts` - The one classifier for BSON values (`isObjectIdLike`, `isLeafValue`, ...), by `_bsontype` tag; nothing else may use `instanceof ObjectId`
 - `src/document-utils.ts` - Value serialization (every BSON type as extended JSON), clone, compare
