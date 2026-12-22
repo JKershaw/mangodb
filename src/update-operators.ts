@@ -23,6 +23,7 @@ import {
 import { compare, isBSONRegExpLike } from './bson-types.ts';
 import { MongoServerError, MongoInvalidArgumentError } from './errors.ts';
 import { bsonTypeName, formatBsonValue } from './bson-format.ts';
+import { markPrepared } from './parse-tripwire.ts';
 
 /**
  * Context for positional update operators.
@@ -91,6 +92,13 @@ function findArrayFilter(
   return undefined;
 }
 
+/** `{_elem: condition}`, the filter that tests one array element; its condition was prepared. */
+function markedElemFilter(condition: unknown): Filter<Document> {
+  const filter = { _elem: condition } as Filter<Document>;
+  markPrepared(filter);
+  return filter;
+}
+
 /**
  * Check if an array element matches an array filter.
  * The filter uses identifier prefix, which we need to strip.
@@ -105,8 +113,11 @@ function elementMatchesArrayFilter(
   identifier: string,
   filter: ArrayFilter
 ): boolean {
-  // Translate the filter to remove identifier prefix
+  // Translate the filter to remove identifier prefix. The `arrayFilters` entry was prepared at
+  // the command; the filters built from its operands below (`{_elem: ...}`, `translatedFilter`)
+  // hold the same operators, so each is marked prepared (MAN-97 tripwire).
   const translatedFilter: Record<string, unknown> = {};
+  markPrepared(translatedFilter);
 
   for (const [key, value] of Object.entries(filter)) {
     if (key === identifier) {
@@ -117,11 +128,11 @@ function elementMatchesArrayFilter(
         const hasOperators = Object.keys(valueObj).some((k) => k.startsWith('$'));
         if (hasOperators) {
           // Value is operator object - apply directly to element
-          return matchesFilter({ _elem: element }, { _elem: valueObj });
+          return matchesFilter({ _elem: element }, markedElemFilter(valueObj));
         }
       }
       // Direct equality check
-      return matchesFilter({ _elem: element }, { _elem: value });
+      return matchesFilter({ _elem: element }, markedElemFilter(value));
     } else if (key.startsWith(identifier + '.')) {
       // Strip the identifier prefix: "elem.qty" → "qty"
       const newKey = key.slice(identifier.length + 1);

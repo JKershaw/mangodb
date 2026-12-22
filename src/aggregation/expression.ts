@@ -9,6 +9,7 @@ import { isLeafValue } from '../bson-types.ts';
 import { operators } from './operators/index.ts';
 import { MongoServerError } from '../errors.ts';
 import { finalError, unknownOperatorError } from './stage-errors.ts';
+import { assertPrepared } from '../parse-tripwire.ts';
 
 /**
  * Evaluate an aggregation expression against a document.
@@ -20,6 +21,7 @@ import { finalError, unknownOperatorError } from './stage-errors.ts';
  * - Operator expressions: { $add: [...] }, { $concat: [...] }, etc.
  */
 export function evaluateExpression(expr: unknown, doc: Document, vars?: VariableContext): unknown {
+  assertPrepared('expression', expr);
   // String starting with $$ is a variable reference
   if (typeof expr === 'string' && expr.startsWith('$$')) {
     const varPath = expr.slice(2);

@@ -2,23 +2,21 @@
  * MAN-47 parse-time inventory: nothing that takes an argument is left unclassified.
  *
  * Every expression operator, `matchesOperators` case, top-level filter key and stage must
- * have a row in the oracle table or an entry in the allow-list (`parse-time-allow-list.ts`),
- * which is the progress measure for the whole change. Adding an operator fails this test
+ * have a row in the oracle table or a `probed: none` entry in the allow-list
+ * (`parse-time-allow-list.ts`). Adding an operator fails this test
  * until it is classified. MangoDB-only: it reads the code, not a server.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { operators, parsers } from '../../../src/aggregation/operators/index.ts';
 import { inventoryNames, readInventory } from './parse-time-inventory.ts';
-import { ORACLE_ROWS, OWNERS } from './parse-time-oracle-rows.ts';
+import { ORACLE_ROWS } from './parse-time-oracle-rows.ts';
 import { VALID_ROWS } from './parse-time-valid-rows.ts';
-import { PROBED_NONE, UNMIGRATED } from './parse-time-allow-list.ts';
+import { PROBED_NONE } from './parse-time-allow-list.ts';
 
 const inventory = readInventory();
 const names = new Set(inventoryNames(inventory));
 const covered = new Set(ORACLE_ROWS.flatMap((row) => row.covers));
-const unmigrated = new Map(
-  Object.entries(UNMIGRATED).flatMap(([owner, list]) => list.map((name) => [name, owner] as const))
-);
 
 describe('Parse-time inventory', () => {
   it('finds what it is meant to find (the readers have not drifted from the code)', () => {
@@ -34,9 +32,7 @@ describe('Parse-time inventory', () => {
   });
 
   it('classifies every name: an oracle row, or an allow-list entry', () => {
-    const unclassified = [...names].filter(
-      (name) => !covered.has(name) && !unmigrated.has(name) && !(name in PROBED_NONE)
-    );
+    const unclassified = [...names].filter((name) => !covered.has(name) && !(name in PROBED_NONE));
     assert.deepStrictEqual(
       unclassified,
       [],
@@ -44,23 +40,23 @@ describe('Parse-time inventory', () => {
     );
   });
 
-  it('lists nothing that has a row, and nothing twice', () => {
-    const all = Object.values(UNMIGRATED).flat();
+  it('has a parse function for every expression operator (MAN-47 is finished)', () => {
+    const without = Object.keys(operators).filter((name) => !(name in parsers));
     assert.deepStrictEqual(
-      all.filter((name, i) => all.indexOf(name) !== i),
+      without,
       [],
-      'listed under two owners'
+      'write parseX and list it in `parsers` (operators/index.ts)'
     );
-    for (const name of [...all, ...Object.keys(PROBED_NONE)]) {
-      assert.ok(!covered.has(name), `${name} has an oracle row: delete its allow-list entry`);
-    }
+  });
+
+  it('lists nothing that has a row, and nothing twice', () => {
     for (const name of Object.keys(PROBED_NONE)) {
-      assert.ok(!unmigrated.has(name), `${name} is both unmigrated and probed: none`);
+      assert.ok(!covered.has(name), `${name} has an oracle row: delete its allow-list entry`);
     }
   });
 
   it('lists only names that exist', () => {
-    for (const name of [...unmigrated.keys(), ...Object.keys(PROBED_NONE)]) {
+    for (const name of Object.keys(PROBED_NONE)) {
       assert.ok(
         names.has(name),
         `${name} is in the allow-list but not in the code: delete the entry`
@@ -68,12 +64,9 @@ describe('Parse-time inventory', () => {
     }
   });
 
-  it('gives every probed: none entry what was probed, and every unmigrated entry a known owner', () => {
+  it('gives every probed: none entry what was probed', () => {
     for (const [name, probed] of Object.entries(PROBED_NONE)) {
       assert.ok(probed.trim().length > 0, `${name}: say what was probed, on which server`);
-    }
-    for (const owner of Object.keys(UNMIGRATED)) {
-      assert.ok(owner in OWNERS, `unknown owner ${owner}`);
     }
   });
 
@@ -86,7 +79,6 @@ describe('Parse-time inventory', () => {
     );
     for (const row of ORACLE_ROWS) {
       assert.ok(row.covers.length > 0, `${row.id} covers nothing`);
-      if (row.owner) assert.ok(row.owner in OWNERS, `${row.id}: unknown owner ${row.owner}`);
       const text = JSON.stringify(row.operand);
       for (const cover of row.covers) {
         assert.ok(names.has(cover), `${row.id} covers ${cover}, which is not in the code`);

@@ -7,16 +7,17 @@
  * field path or variable name, an undefined variable, a bad object literal, and whatever an
  * operator's own parse function refuses. `$literal` and BSON values are data.
  *
- * An operator with a parse function (`parsers`) is walked through its operands. One without
- * (not migrated yet; the inventory's allow-list names them) is descended into leniently: its
- * strings, arrays and operator objects are checked, but the keys of a plain object are not,
- * since its arguments may be named parameters (`$sortArray`'s `sortBy`) and not expressions.
- * The operator's own argument checks stay per-document until it is migrated.
+ * An operator with a parse function (`parsers`) is walked through its operands; every
+ * operator has one (MAN-97). One without, which a new operator would be until its function is
+ * written, is descended into leniently: its strings, arrays and operator objects are checked,
+ * but the keys of a plain object are not, since its arguments may be named parameters and not
+ * expressions. Its own argument checks would then stay per-document.
  *
  * Every error raised here is a parse-phase error (`expressionParseError`), so a stage gives
  * it the `Invalid <stage> :: caused by ::` prefix and `$expr` raises it bare.
  */
 import { isLeafValue } from '../bson-types.ts';
+import { markPrepared } from '../parse-tripwire.ts';
 import { operators, parsers } from './operators/index.ts';
 import { operandsOf, checkVariableName } from './operand.ts';
 import {
@@ -102,7 +103,7 @@ function checkVariable(reference: string, scope: Scope): void {
 
 /**
  * Walk an expression. `strict` is whether a plain object is an object literal whose keys
- * must be field names (an operand of a migrated operator); a lenient walk leaves its keys.
+ * must be field names (an operand of an operator with a parse function); a lenient walk leaves its keys.
  */
 function walk(expr: unknown, scope: Scope, strict: boolean): void {
   if (typeof expr === 'string') {
@@ -111,10 +112,12 @@ function walk(expr: unknown, scope: Scope, strict: boolean): void {
     return;
   }
   if (Array.isArray(expr)) {
+    markPrepared(expr);
     for (const item of expr) walk(item, scope, strict);
     return;
   }
   if (!isDocument(expr)) return;
+  markPrepared(expr);
 
   const keys = Object.keys(expr);
   if (keys.length > 0 && keys[0].startsWith('$') && (keys.length === 1 || strict)) {
@@ -194,6 +197,7 @@ function walkField(
     walk(value, scope, true);
     return;
   }
+  markPrepared(value);
   const keys = Object.keys(value);
   const dollar = keys.find((k) => k.startsWith('$'));
   if (dollar !== undefined) {
