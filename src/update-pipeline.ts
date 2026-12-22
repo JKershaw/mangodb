@@ -2,10 +2,10 @@
  * Pipeline-style updates (MAN-73, finding-1d9d7d93): `update` is an array of
  * stages, run by the aggregation engine on each matched document.
  *
- * The update core (`MangoCollection.runUpdate`) calls `validateUpdatePipeline`
- * before it matches anything, then `runUpdatePipeline` and `settlePipelineOutput`
- * for the documents it picked. The checks, their order and their texts were probed
- * on mongod 8.2 (see docs/COMPATIBILITY.md).
+ * The synchronous `MangoCollection.prepareUpdate` calls `validateUpdatePipeline`
+ * before anything matches; the update core (`MangoCollection.runUpdate`) then runs
+ * `runUpdatePipeline` and `settlePipelineOutput` for the documents it picked. The checks,
+ * their order and their texts were probed on mongod 8.2 (see docs/COMPATIBILITY.md).
  */
 import { AggregationCursor } from './aggregation/index.ts';
 import { checkStageShapes } from './aggregation/cursor.ts';

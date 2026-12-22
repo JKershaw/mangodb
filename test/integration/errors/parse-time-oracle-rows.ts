@@ -2013,9 +2013,9 @@ add({
     name: 'MongoBulkWriteError',
     code: 16020,
     message: UPDATE_EXPRESSION_MESSAGE,
-    writeErrors: [{ index: 1, code: 16020, errmsg: UPDATE_EXPRESSION_MESSAGE }],
+    writeErrors: [{ index: 0, code: 16020, errmsg: UPDATE_EXPRESSION_MESSAGE }],
   },
-  note: 'ordered: the insert before it ran, the one after did not',
+  note: 'ordered: the update is first, so no document exists for it on an absent or empty collection; the inserts after it did not run',
 });
 add({
   id: 'update-pipeline/$set/arrayElemAt-one-argument/beats-filter',

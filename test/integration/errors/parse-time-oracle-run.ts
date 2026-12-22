@@ -259,9 +259,11 @@ export async function runEntry(
     case 'findOneAndUpdatePipeline':
       return coll.findOneAndUpdate({}, operand);
     case 'bulkWriteUpdatePipeline':
+      // The update goes first so no document exists when it runs on an absent or empty
+      // collection: only the command-level parse can raise the error (finding-d9ca9518).
       return coll.bulkWrite([
-        { insertOne: { document: { _id: 9001 } } },
         { updateOne: { filter: {}, update: operand } },
+        { insertOne: { document: { _id: 9001 } } },
         { insertOne: { document: { _id: 9002 } } },
       ]);
     case 'updatePipelineBeforeFilter':
