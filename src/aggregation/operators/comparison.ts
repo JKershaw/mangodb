@@ -6,9 +6,8 @@
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { compareValues } from '../../document-utils.ts';
-import { argumentList, operand } from '../operand.ts';
-import { parseBinary, parseUnary } from './arithmetic.ts';
-import type { BinaryParsed, UnaryParsed, VariadicParsed } from './arithmetic.ts';
+import { parseBinary, parseUnary, parseVariadic } from './arithmetic.ts';
+import type { BinaryParsed, UnaryParsed } from './arithmetic.ts';
 
 export const parseGt = (args: unknown): BinaryParsed => parseBinary('$gt', args);
 export const parseGte = (args: unknown): BinaryParsed => parseBinary('$gte', args);
@@ -20,11 +19,8 @@ export const parseCmp = (args: unknown): BinaryParsed => parseBinary('$cmp', arg
 export const parseNot = (args: unknown): UnaryParsed => parseUnary('$not', args);
 
 /** `$and` and `$or`: any number of operands; a bare argument is one operand, as on the server. */
-function parseBoolean(args: unknown): VariadicParsed {
-  return { values: argumentList(args).map((arg) => operand(arg)) };
-}
-export const parseAnd = parseBoolean;
-export const parseOr = parseBoolean;
+export const parseAnd = parseVariadic;
+export const parseOr = parseVariadic;
 
 /** Evaluate a binary operator's two operands, left first. */
 function evalPair(
