@@ -169,6 +169,22 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **String and regex operators are parsed at the command** (MAN-90, part of MAN-47). The wrong
+  number of arguments to `$toUpper`, `$toLower`, `$strLenCP`, `$strLenBytes` (16020, exactly 1),
+  `$strcasecmp`, `$split` (16020, exactly 2), `$substrCP`, `$substrBytes` (16020, exactly 3),
+  `$indexOfCP`, `$indexOfBytes` (28667, 2 to 4) and `$toString` (50723), and a malformed argument
+  to `$trim`, `$ltrim`, `$rtrim` (not an object 50696, no `input` 50695, an unknown name 50694),
+  `$regexMatch`, `$regexFind`, `$regexFindAll` (not an object 51103, no `input` 31022, no `regex`
+  31023, an unknown name 31024) and `$replaceOne`, `$replaceAll` (not an object 51751, no `input`
+  51749, `find` 51748 or `replacement` 51747, an unknown name 51750), are raised with the server's
+  code, message and prefix on an absent, empty or non-matching collection, in an untaken branch
+  and in `$expr`; so is an error inside any operand of these and of `$concat`. Value-dependent
+  errors (the type of an input, a regex or option that is a field) stay per document. Valid input
+  that used to fail or misbehave is now accepted as on the server: a one-element list
+  (`{$toUpper: ['$a']}`), a bare `$concat` argument (it used to be read character by character),
+  and a variable from an enclosing `$map`, `$let` or `$filter` in the operand of every operator
+  above that dropped variables (`$toUpper`, `$toLower`, `$substrCP`, `$substrBytes`, `$strLenCP`,
+  `$strLenBytes`, `$split`, `$trim` family, `$toString`, `$indexOfCP`, `$indexOfBytes`).
 - **Arithmetic, comparison and boolean operators are parsed at the command** (MAN-89, part of
   MAN-47). The wrong number of arguments to `$abs`, `$ceil`, `$floor`, `$exp`, `$ln`, `$log10`,
   `$sqrt`, `$not` (16020, exactly 1), `$subtract`, `$divide`, `$mod`, `$pow`, `$log`, `$eq`,
