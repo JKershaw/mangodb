@@ -488,9 +488,10 @@ export class MangoCollection<T extends Document = Document> {
    * Yield the collection's documents one at a time as they are parsed from the
    * file, deserialized per document. A missing file yields nothing.
    *
-   * Takes no lock: writes replace the file by renaming a fresh one over it, so
-   * a reader that already has the file open keeps reading the version it
-   * opened, whole, however many writes happen meanwhile. The documents are the
+   * Takes no lock: a rewrite renames a fresh file over the old one and an
+   * insert appends past the end, so a reader that already has the file open
+   * keeps reading the version it opened (it stops at the size it captured),
+   * whole, however many writes happen meanwhile. The documents are the
    * collection as of the first read from this generator. Closing the generator
    * (return, break, or running to the end) releases the file handle.
    */
