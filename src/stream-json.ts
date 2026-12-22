@@ -1,5 +1,10 @@
 /**
- * Streaming reader for the JSON-array files a collection is stored in.
+ * Streaming reader for JSON-array files: the legacy collection format.
+ *
+ * Collections are now written as NDJSON (`src/collection-file.ts`, MAN-44), which
+ * is also where the format is detected and where the one reader of collection
+ * files lives; this scanner is what that reader uses for a legacy array file
+ * (every file an older version wrote, or a `mongoimport --jsonArray` copy).
  *
  * The write path (`MangoCollection.writeDocuments`) already streams one
  * document at a time, so a large collection never has to exist as a single JS
@@ -18,10 +23,9 @@
  * `streamDocuments()`, and the cursor, `find`, count and distinct paths consume
  * it document by document. Paths that need the whole set (sorted, geo, `$text`
  * and index-served queries, or any read-modify-write) still hold every document
- * in memory; lifting that needs the NDJSON rearchitecture and is out of scope.
+ * in memory.
  *
- * The format written by `writeDocuments` is a pretty-printed array of objects,
- * but the scanner is a general JSON-array reader (objects, arrays, strings,
+ * The scanner is a general JSON-array reader (objects, arrays, strings,
  * numbers, booleans, null) so files written by older versions — or by hand —
  * parse identically.
  */
@@ -53,7 +57,19 @@ export async function* streamJsonArrayEntries(
     encoding: 'utf-8',
     highWaterMark: chunkSize,
   });
+  yield* scanJsonArray(stream, filePath);
+}
 
+/**
+ * The scanner behind `streamJsonArrayEntries`, over any source of text chunks
+ * (`label` names the source in errors). `src/collection-file.ts` feeds it the
+ * chunks of a descriptor it already opened, so the format check and the read
+ * are of one inode.
+ */
+export async function* scanJsonArray(
+  stream: AsyncIterable<string>,
+  filePath: string
+): AsyncGenerator<string> {
   let buf = '';
   let pos = 0; // scan cursor into `buf`
   let start = -1; // where the value currently being scanned began, or -1
@@ -181,7 +197,7 @@ export async function* streamJsonArrayEntries(
  *
  * Equivalent in result to `JSON.parse(await readFile(path, 'utf-8'))` for an
  * array file, but never builds the whole file as a single string. Currently
- * only the unit tests call it; `src/` reads through `streamJsonArrayEntries`.
+ * only the unit tests call it; `src/` reads through `streamStoredEntries`.
  */
 export async function readJsonArray<T = unknown>(filePath: string): Promise<T[]> {
   const out: T[] = [];
@@ -193,8 +209,8 @@ export async function readJsonArray<T = unknown>(filePath: string): Promise<T[]>
 
 /**
  * Count the elements of a JSON array file without parsing or retaining them.
- * Used by `db.stats()` and by the collection's `countStored()` /
- * `estimatedDocumentCount` / `stats()`, which only need the length.
+ * Only the unit tests call it; counters use `countStoredDocuments`, which reads
+ * both formats.
  */
 export async function countJsonArray(filePath: string): Promise<number> {
   let n = 0;

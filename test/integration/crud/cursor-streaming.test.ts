@@ -44,18 +44,22 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
     );
   }
 
-  /** Cut the file mid-way through a sixth document: valid prefix, corrupt tail. */
+  /**
+   * Cut the file mid-way through a sixth document: the five documents, no commit
+   * line, then half a line. The base image is written atomically, so a file like
+   * this is corruption (a torn tail after a commit is not; see ndjson-format.test.ts).
+   */
   async function truncateTail(): Promise<void> {
     const text = await readFile(file, 'utf-8');
-    const end = text.lastIndexOf('\n]');
-    await writeFile(file, `${text.slice(0, end)},\n  {"n": 6, "tail": "never fini`);
+    const end = text.lastIndexOf('["commit"');
+    await writeFile(file, `${text.slice(0, end)}{"n":6,"tail":"never fini`);
   }
 
   describe('early termination', () => {
     it('the corrupt-tail fixture really is unreadable by a full read', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(() => collection.find({}).toArray(), SyntaxError);
+      await assert.rejects(() => collection.find({}).toArray(), { name: 'MongoRuntimeError' });
     });
 
     it('limit(n) stops reading once it has n documents', async () => {
@@ -104,17 +108,20 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
     it('findOne() with no match reads to the end and so reports the corrupt tail', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(() => collection.findOne({ n: 999 }), SyntaxError);
+      await assert.rejects(() => collection.findOne({ n: 999 }), { name: 'MongoRuntimeError' });
     });
 
     it('a cursor read to the end of a corrupt file throws, rather than ending quietly', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(async () => {
-        for await (const _doc of collection.find({})) {
-          // consume
-        }
-      }, SyntaxError);
+      await assert.rejects(
+        async () => {
+          for await (const _doc of collection.find({})) {
+            // consume
+          }
+        },
+        { name: 'MongoRuntimeError' }
+      );
     });
   });
 
@@ -123,44 +130,58 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
     it('sort', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(async () => {
-        for await (const _doc of collection.find({}).sort({ n: -1 }).limit(1)) {
-          // consume
-        }
-      }, SyntaxError);
+      await assert.rejects(
+        async () => {
+          for await (const _doc of collection.find({}).sort({ n: -1 }).limit(1)) {
+            // consume
+          }
+        },
+        { name: 'MongoRuntimeError' }
+      );
     });
 
     it('$natural: -1', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(async () => {
-        for await (const _doc of collection.find({}).hint({ $natural: -1 }).limit(1)) {
-          // consume
-        }
-      }, SyntaxError);
+      await assert.rejects(
+        async () => {
+          for await (const _doc of collection.find({}).hint({ $natural: -1 }).limit(1)) {
+            // consume
+          }
+        },
+        { name: 'MongoRuntimeError' }
+      );
     });
 
     it('an indexed filter (the always-present _id index)', async () => {
       await seed();
       const first = await collection.findOne({});
       await truncateTail();
-      await assert.rejects(async () => {
-        for await (const _doc of collection.find({ _id: first!._id })) {
-          // consume
-        }
-      }, SyntaxError);
-      await assert.rejects(() => collection.findOne({ _id: first!._id }), SyntaxError);
+      await assert.rejects(
+        async () => {
+          for await (const _doc of collection.find({ _id: first!._id })) {
+            // consume
+          }
+        },
+        { name: 'MongoRuntimeError' }
+      );
+      await assert.rejects(() => collection.findOne({ _id: first!._id }), {
+        name: 'MongoRuntimeError',
+      });
     });
 
     it('a secondary index on the filtered field', async () => {
       await seed();
       await collection.createIndex({ n: 1 });
       await truncateTail();
-      await assert.rejects(async () => {
-        for await (const _doc of collection.find({ n: 1 }).limit(1)) {
-          // consume
-        }
-      }, SyntaxError);
+      await assert.rejects(
+        async () => {
+          for await (const _doc of collection.find({ n: 1 }).limit(1)) {
+            // consume
+          }
+        },
+        { name: 'MongoRuntimeError' }
+      );
     });
 
     it('still returns the right documents, indexed or not', async () => {
@@ -189,9 +210,11 @@ describe('Cursor streaming (MangoDB)', { skip }, () => {
     it('a corrupt file is an error, not an empty collection', async () => {
       await seed();
       await truncateTail();
-      await assert.rejects(() => collection.estimatedDocumentCount(), SyntaxError);
-      await assert.rejects(() => collection.stats(), SyntaxError);
-      await assert.rejects(() => collection.countDocuments({}), SyntaxError);
+      await assert.rejects(() => collection.estimatedDocumentCount(), {
+        name: 'MongoRuntimeError',
+      });
+      await assert.rejects(() => collection.stats(), { name: 'MongoRuntimeError' });
+      await assert.rejects(() => collection.countDocuments({}), { name: 'MongoRuntimeError' });
     });
   });
 

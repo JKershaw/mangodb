@@ -10,12 +10,13 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MangoClient } from '../../../src/index.ts';
 import { isMongoDBMode } from '../../test-harness.ts';
 import { describeValue, foreignBson, ownBson } from './bson-helpers.ts';
+import { readStoredFile } from '../../helpers/stored-file.ts';
 
 describe('Files in the old format (MangoDB)', { skip: isMongoDBMode() }, () => {
   let dataDir: string;
@@ -84,7 +85,7 @@ describe('Files in the old format (MangoDB)', { skip: isMongoDBMode() }, () => {
     } as never);
     await client.close();
 
-    const raw = JSON.parse(await readFile(join(dataDir, 'old', 'written.json'), 'utf8'));
+    const raw = await readStoredFile(join(dataDir, 'old', 'written.json'));
     assert.deepStrictEqual(raw, [
       {
         _id: { $oid: '507f1f77bcf86cd799439013' },
@@ -114,7 +115,7 @@ describe('Files in the old format (MangoDB)', { skip: isMongoDBMode() }, () => {
       .collection('things')
       .updateOne({}, { $set: { n: 8 } });
     await client.close();
-    const raw = JSON.parse(await readFile(file(), 'utf8'));
+    const raw = await readStoredFile(file());
     assert.deepStrictEqual(raw, [{ ...OLD_FILE[0], n: 8 }]);
   });
 });
