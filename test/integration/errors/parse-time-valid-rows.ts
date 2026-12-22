@@ -1,0 +1,259 @@
+/**
+ * MAN-47 parse-time oracle: rows that must NOT raise.
+ *
+ * `valid` rows are input the server accepts and MangoDB accepts today: strings that look
+ * like operators or variables but are data (`$literal` payloads, `$let` and `as` names,
+ * `$getField` names), the built-in variables, and every binder (`$let`, `$map`, `$filter`,
+ * `$reduce`, `$lookup` `let`) nested inside every nested-pipeline stage (`$lookup`,
+ * `$facet`, `$unionWith`, `$merge`). The walk MAN-47 adds visits branches nobody evaluated
+ * before, so it is the likeliest thing to refuse these. They pass today and must keep passing.
+ *
+ * A valid row runs on all five collection states and must not throw on any; on `populated`
+ * its result must also equal the server's, kept in `parse-time-valid-snapshot.json`
+ * (rewrite it against a server with `UPDATE_ORACLE_SNAPSHOT=1 MONGODB_URI=... node
+ * --experimental-strip-types --test test/integration/errors/parse-time-oracle.test.ts`;
+ * the test fails when the file and the server disagree, so it cannot drift).
+ *
+ * `lazy` rows are the other half: input that LOOKS wrong but the server only checks when a
+ * document reaches it, or never (anything inside `$literal`). They must not throw on a
+ * collection that has no document to evaluate (absent, empty). The plan's third case, a
+ * constant `{$divide: [1, 0]}`, is optimizer-time on the server (MAN-48), not here.
+ */
+import type { CollectionState, EntryPoint } from './parse-time-oracle-run.ts';
+import { OTHER } from './parse-time-oracle-run.ts';
+
+export interface ValidRow {
+  id: string;
+  entry: EntryPoint;
+  operand: unknown;
+  kind: 'valid' | 'lazy';
+  /** Also return the sibling collection's documents (for `$merge`, which returns nothing). */
+  readback?: boolean;
+  /** States the row runs on; a lazy row runs only where no document reaches the operator. */
+  states?: readonly CollectionState[];
+}
+
+/** The binders, over constants so the same expression works in any stage's input. */
+const BINDERS: Record<string, unknown> = {
+  // `$$w` holds the string '$$no': a value, not a variable reference.
+  let: {
+    $let: {
+      vars: { v: 3, w: { $literal: '$$no' } },
+      in: { word: '$$w', n: { $add: ['$$v', 1] } },
+    },
+  },
+  map: { $map: { input: [1, 2, 3], as: 'elem', in: { $multiply: ['$$elem', 2] } } },
+  filter: { $filter: { input: [1, 2, 3], as: 'item', cond: { $gte: ['$$item', 2] } } },
+  reduce: {
+    $reduce: { input: [1, 2, 3], initialValue: 10, in: { $add: ['$$value', '$$this'] } },
+  },
+  // Three binders deep, each reading the one above.
+  deep: {
+    $reduce: {
+      input: {
+        $map: {
+          input: [1, 2],
+          as: 'e',
+          in: { $let: { vars: { d: '$$e' }, in: { $add: ['$$d', '$$e'] } } },
+        },
+      },
+      initialValue: 0,
+      in: {
+        $let: { vars: { acc: '$$value' }, in: { $add: ['$$acc', '$$this'] } },
+      },
+    },
+  },
+};
+
+const SORT_ID = { $sort: { _id: 1 } };
+
+/** `$lookup`'s `let` binds `$$kv` for the sub-pipeline. */
+const LOOKUP_LET = {
+  $lookup: {
+    from: OTHER,
+    let: { kv: '$k' },
+    pipeline: [{ $match: { $expr: { $eq: ['$k', '$$kv'] } } }, { $project: { _id: 0, v: 1 } }],
+    as: 'joined',
+  },
+};
+
+/** A pipeline that evaluates `binder` once per document, nested in each stage kind. */
+const WRAPPERS: Record<string, (project: unknown[]) => unknown[]> = {
+  top: (inner) => [SORT_ID, ...inner],
+  lookup: (inner) => [
+    SORT_ID,
+    { $project: { _id: 1 } },
+    { $lookup: { from: OTHER, pipeline: [SORT_ID, ...inner], as: 'j' } },
+  ],
+  facet: (inner) => [{ $facet: { f: [SORT_ID, ...inner] } }],
+  unionWith: (inner) => [
+    SORT_ID,
+    { $project: { _id: 1 } },
+    { $unionWith: { coll: OTHER, pipeline: [SORT_ID, ...inner] } },
+    { $sort: { _id: 1, r: 1 } },
+  ],
+};
+
+const rows: ValidRow[] = [];
+
+function valid(id: string, operand: unknown, extra: Partial<ValidRow> = {}): void {
+  rows.push({ id, entry: 'aggregate', operand, kind: 'valid', ...extra });
+}
+
+// Literals, $literal payloads and names that look like syntax but are data.
+valid('literals', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      n: { $literal: 5 },
+      t: true,
+      nl: { $literal: null },
+      arr: { $literal: [1, 2] },
+    },
+  },
+]);
+valid('literal-payloads', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      var: { $literal: '$$no' },
+      op: { $literal: { $nope: 1 } },
+      bad: { $literal: { $arrayElemAt: [[1]] } },
+      field: { $literal: '$a' },
+      path: { $literal: '$a..b' },
+    },
+  },
+]);
+valid('let-names', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      r: {
+        $let: {
+          vars: { alpha: '$a', beta_2: { $add: ['$b', 1] }, x1: { $literal: '$$ROOT' } },
+          in: { alpha: '$$alpha', beta: '$$beta_2', x1: '$$x1' },
+        },
+      },
+    },
+  },
+]);
+valid('getfield-names', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      plain: { $getField: 's' },
+      withInput: { $getField: { field: 's', input: '$$ROOT' } },
+      dollarName: { $getField: { field: { $literal: '$price' }, input: '$$ROOT' } },
+      dottedName: { $getField: { field: { $literal: 'a.b' }, input: '$$ROOT' } },
+    },
+  },
+]);
+valid('as-names', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      mapped: { $map: { input: '$arr', as: 'n', in: { $add: ['$$n', 1] } } },
+      kept: { $filter: { input: '$arr', as: 'keep', cond: { $gt: ['$$keep', 1] } } },
+      defaultThis: { $filter: { input: '$arr', cond: { $gt: ['$$this', 1] } } },
+    },
+  },
+]);
+valid('builtin-variables', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      removed: '$$REMOVE',
+      conditionallyRemoved: { $cond: [{ $gt: ['$a', 1] }, '$$REMOVE', 'kept'] },
+      root: '$$ROOT.a',
+      current: '$$CURRENT.b',
+      currentPath: '$$CURRENT.o.p',
+    },
+  },
+]);
+valid('addfields-and-set-use-variables', [
+  SORT_ID,
+  { $addFields: { fromRoot: '$$ROOT.a' } },
+  { $set: { viaLet: { $let: { vars: { x: '$b' }, in: { $multiply: ['$$x', 3] } } } } },
+  { $project: { _id: 0, fromRoot: 1, viaLet: 1 } },
+]);
+valid('expr-binders', [
+  { $match: { $expr: { $gt: [{ $let: { vars: { x: '$a' }, in: '$$x' } }, 0] } } },
+  SORT_ID,
+  { $project: { _id: 1 } },
+]);
+valid('group-expression-keys', [
+  { $group: { _id: { $let: { vars: { m: '$b' }, in: '$$m' } }, n: { $sum: 1 } } },
+]);
+
+// Every binder, nested in every nested-pipeline stage and at the top.
+for (const [binderName, binder] of Object.entries(BINDERS)) {
+  const inner = [{ $project: { _id: 1, r: binder } }];
+  for (const [wrapperName, wrap] of Object.entries(WRAPPERS)) {
+    valid(`binder/${binderName}/in-${wrapperName}`, wrap(inner));
+  }
+  // $merge: the whenMatched pipeline runs against the matching document of the target.
+  valid(
+    `binder/${binderName}/in-merge`,
+    [
+      SORT_ID,
+      { $project: { _id: 1 } },
+      {
+        $merge: {
+          into: OTHER,
+          on: '_id',
+          whenMatched: [{ $addFields: { r: binder } }],
+          whenNotMatched: 'insert',
+        },
+      },
+    ],
+    { readback: true }
+  );
+}
+
+// $lookup's let binds a name for its pipeline, at the top and nested in the other stages.
+valid('binder/lookup-let/in-top', [SORT_ID, LOOKUP_LET, { $project: { _id: 1, joined: 1 } }]);
+valid('binder/lookup-let/in-lookup', [
+  SORT_ID,
+  { $project: { _id: 1, k: 1 } },
+  {
+    $lookup: {
+      from: OTHER,
+      pipeline: [SORT_ID, LOOKUP_LET, { $project: { _id: 1, joined: 1 } }],
+      as: 'j',
+    },
+  },
+]);
+valid('binder/lookup-let/in-facet', [
+  { $facet: { f: [SORT_ID, LOOKUP_LET, { $project: { _id: 1, joined: 1 } }] } },
+]);
+valid('binder/lookup-let/in-unionWith', [
+  SORT_ID,
+  { $project: { _id: 1 } },
+  {
+    $unionWith: {
+      coll: OTHER,
+      pipeline: [SORT_ID, LOOKUP_LET, { $project: { _id: 1, joined: 1 } }],
+    },
+  },
+  { $sort: { _id: 1, joined: 1 } },
+]);
+
+// Lazy: not an error until (and unless) a document reaches it. Run where none can.
+const NO_DOCUMENTS: readonly CollectionState[] = ['absent', 'empty'];
+function lazy(id: string, operand: unknown): void {
+  rows.push({ id, entry: 'aggregate', operand, kind: 'lazy', states: NO_DOCUMENTS });
+}
+// A field-dependent divisor: `$a` may be zero, so the server only knows per document.
+lazy('lazy/divide-by-field', [{ $project: { x: { $divide: [1, '$a'] } } }]);
+lazy('lazy/divide-numerator-field-by-zero', [{ $project: { x: { $divide: ['$a', 0] } } }]);
+lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
+lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
+lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);
+
+export const VALID_ROWS: readonly ValidRow[] = rows;
