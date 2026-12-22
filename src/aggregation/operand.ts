@@ -6,6 +6,7 @@
  * Nothing here knows the operator registry, so an operator file can import it.
  */
 import type { VariableContext } from './types.ts';
+import { isLeafValue } from '../bson-types.ts';
 import { expressionParseError } from './stage-errors.ts';
 
 /**
@@ -72,6 +73,13 @@ export function arityError(op: string, expected: number, passed: number) {
     `Expression ${op} takes exactly ${expected} arguments. ${passed} were passed in.`,
     16020
   );
+}
+
+/** The argument of a named-parameter operator, when it is an object (not a BSON value). */
+export function namedArguments(args: unknown): Record<string, unknown> | undefined {
+  return typeof args === 'object' && args !== null && !Array.isArray(args) && !isLeafValue(args)
+    ? (args as Record<string, unknown>)
+    : undefined;
 }
 
 /** An operator's argument list: `[a, b]` is two arguments, anything else (`a`) is one. */

@@ -13,9 +13,11 @@
  *    It never sees a document, evaluates nothing and has no side effects. It holds every
  *    argument check that does not need a value: arity, named parameters, argument form,
  *    which sub-values are expressions, the names it binds, and checks on a constant argument
- *    (a regex, a `$type` alias, a date format). It throws `expressionParseError` (so the
- *    stage prefix and the parse phase are the error's own, not a list of codes) with the
- *    server's code and message, probed from a server (docs/areas/errors.md).
+ *    (a `$type` alias, say; a constant the server only checks when it optimizes the
+ *    pipeline, such as a regex or a date format, is MAN-48's and stays in the handler). It
+ *    throws `expressionParseError` (so the stage prefix and the parse phase are the error's
+ *    own, not a list of codes) with the server's code and message, probed from a server
+ *    (docs/areas/errors.md).
  * 2. It returns a plain object. Each sub-expression of the operator is an `Operand`
  *    (`operand(expr, binds?)`), alone, in an array or in a nested plain object; other fields
  *    are data. Operands are set in the order the server parses them, which is the order the
@@ -300,6 +302,27 @@ export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | und
   $setIsSubset: array.parseSetIsSubset,
   $allElementsTrue: array.parseAllElementsTrue,
   $anyElementTrue: array.parseAnyElementTrue,
+  // Date (MAN-92)
+  $year: date.parseYear,
+  $month: date.parseMonth,
+  $dayOfMonth: date.parseDayOfMonth,
+  $hour: date.parseHour,
+  $minute: date.parseMinute,
+  $second: date.parseSecond,
+  $millisecond: date.parseMillisecond,
+  $dayOfWeek: date.parseDayOfWeek,
+  $dayOfYear: date.parseDayOfYear,
+  $week: date.parseWeek,
+  $isoWeek: date.parseIsoWeek,
+  $isoWeekYear: date.parseIsoWeekYear,
+  $isoDayOfWeek: date.parseIsoDayOfWeek,
+  $dateAdd: date.parseDateAdd,
+  $dateSubtract: date.parseDateSubtract,
+  $dateDiff: date.parseDateDiff,
+  $dateFromParts: date.parseDateFromParts,
+  $dateToParts: date.parseDateToParts,
+  $dateFromString: date.parseDateFromString,
+  $dateToString: date.parseDateToString,
   // Conditional and array exemplars (MAN-88)
   $cond: conditional.parseCond,
   $ifNull: conditional.parseIfNull,
