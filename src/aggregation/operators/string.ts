@@ -12,9 +12,16 @@ import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { assertSafeRegex } from '../../regex-guard.ts';
 import { convertToString } from './type-conversion.ts';
-import { isBSONRegExpLike, isLeafValue, isObjectIdLike } from '../../bson-types.ts';
+import { isBSONRegExpLike, isObjectIdLike } from '../../bson-types.ts';
 import { expressionParseError } from '../stage-errors.ts';
-import { argumentList, boundedOperands, exactOperands, operand, type Operand } from '../operand.ts';
+import {
+  argumentList,
+  boundedOperands,
+  exactOperands,
+  namedArguments,
+  operand,
+  type Operand,
+} from '../operand.ts';
 import { parseUnary, parseBinary, type UnaryParsed, type BinaryParsed } from './arithmetic.ts';
 
 export interface ConcatParsed {
@@ -46,13 +53,6 @@ export interface ReplaceParsed {
   input: Operand;
   find: Operand;
   replacement: Operand;
-}
-
-/** The argument of a named-parameter operator, when it is an object (not a BSON value). */
-function namedArguments(args: unknown): Record<string, unknown> | undefined {
-  return typeof args === 'object' && args !== null && !Array.isArray(args) && !isLeafValue(args)
-    ? (args as Record<string, unknown>)
-    : undefined;
 }
 
 /** `{$concat: [a, b, ...]}` or `{$concat: a}`: any number of arguments; a bare one is one. */

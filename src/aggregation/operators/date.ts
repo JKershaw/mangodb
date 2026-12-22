@@ -1,23 +1,320 @@
 /**
- * Date expression operators.
+ * Date expression operators. Each has a parse function (the contract is at the top of
+ * `operators/index.ts`) that holds the argument checks the server makes when it parses the
+ * command: the shape of the argument, which named parameters are present, and the operands.
+ * The handler parses, then evaluates. What stays in the handler needs a value: the type of a
+ * date, `amount`, `unit` or a part, the format string. A CONSTANT that is wrong (`unit: 'x'`,
+ * a time zone that does not exist) is the server's optimizer (MAN-48), not a parse error.
+ *
+ * MangoDB has no time zones, so `timezone` is an operand (it is walked, as on the server) that
+ * the handlers do not read, as before; the extractors (`$year` and the rest), which refused
+ * the whole `{date, timezone}` form before, still refuse a `timezone`.
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
+import { formatBsonDocument } from '../../bson-format.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { namedArguments, operand, type Operand } from '../operand.ts';
 import {
   addDateStep,
   dateDiff,
   isoWeekOfYear,
   isoWeekYearOf,
   isValidTimeUnit,
-  parseDayOfWeek,
+  parseDayOfWeek as parseWeekdayName,
   weekOfYear,
   type TimeUnit,
 } from '../date-utils.ts';
 import { parseDateString } from '../date-string.ts';
 import { renderValue } from './string.ts';
+
+// ---- Parse functions ----------------------------------------------------------------------
+
+/** What the extractors (`$year` and the rest) parse: the date, and a time zone if one was given. */
+export interface DatePartParsed {
+  date: Operand;
+  timezone?: Operand;
+}
+export interface DateArithmeticParsed {
+  startDate: Operand;
+  unit: Operand;
+  amount: Operand;
+  timezone?: Operand;
+}
+export interface DateDiffParsed {
+  startDate: Operand;
+  endDate: Operand;
+  unit: Operand;
+  startOfWeek?: Operand;
+  timezone?: Operand;
+}
+export interface DateFromPartsParsed {
+  /** True for the ISO week form (`isoWeekYear`), false for the calendar form (`year`). */
+  iso: boolean;
+  /** Every part that was given, and `timezone`, in the order written. */
+  parts: Record<string, Operand>;
+}
+export interface DateToPartsParsed {
+  date: Operand;
+  iso8601?: Operand;
+  timezone?: Operand;
+}
+export interface DateFromStringParsed {
+  dateString: Operand;
+  format?: Operand;
+  timezone?: Operand;
+  onError?: Operand;
+  onNull?: Operand;
+}
+export interface DateToStringParsed {
+  date: Operand;
+  format?: Operand;
+  timezone?: Operand;
+  onNull?: Operand;
+}
+
+/**
+ * The named parameters of an operator, as operands in the order written. The server reads the
+ * keys in order and refuses an unknown one where it meets it, before it looks for a missing
+ * one, so the caller checks what is missing after this.
+ */
+function namedOperands(
+  named: Record<string, unknown>,
+  allowed: readonly string[],
+  unknown: (key: string) => Error
+): Record<string, Operand> {
+  const out: Record<string, Operand> = {};
+  for (const [key, value] of Object.entries(named)) {
+    if (!allowed.includes(key)) throw unknown(key);
+    out[key] = operand(value);
+  }
+  return out;
+}
+
+/**
+ * `{$year: <date>}`, `{$year: [<date>]}` or `{$year: {date, timezone?}}`. An object whose
+ * first key starts with `$` is an expression (`{$year: {$toDate: '$s'}}`), not the named form.
+ */
+export function parseDatePart(op: string, args: unknown): DatePartParsed {
+  if (Array.isArray(args)) {
+    if (args.length !== 1) {
+      throw expressionParseError(
+        `${op} accepts exactly one argument if given an array, but was given ${args.length}`,
+        40536
+      );
+    }
+    return { date: operand(args[0]) };
+  }
+  const named = namedArguments(args);
+  if (named === undefined || Object.keys(named)[0]?.startsWith('$')) {
+    return { date: operand(args) };
+  }
+  const parsed = namedOperands(named, ['date', 'timezone'], (key) =>
+    expressionParseError(`unrecognized option to ${op}: "${key}"`, 40535)
+  );
+  if (parsed.date === undefined) {
+    throw expressionParseError(
+      `missing 'date' argument to ${op}, provided: ${op}: ${formatBsonDocument(named)}`,
+      40539
+    );
+  }
+  return { date: parsed.date, timezone: parsed.timezone };
+}
+
+function parseDateArithmetic(op: string, args: unknown): DateArithmeticParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError(`${op} expects an object as its argument`, 5166400);
+  }
+  const parsed = namedOperands(named, ['startDate', 'unit', 'amount', 'timezone'], (key) =>
+    expressionParseError(
+      `Unrecognized argument to ${op}: ${key}. Expected arguments are startDate, unit, amount, and optionally timezone.`,
+      5166401
+    )
+  );
+  if (!parsed.startDate || !parsed.unit || !parsed.amount) {
+    throw expressionParseError(`${op} requires startDate, unit, and amount to be present`, 5166402);
+  }
+  return {
+    startDate: parsed.startDate,
+    unit: parsed.unit,
+    amount: parsed.amount,
+    timezone: parsed.timezone,
+  };
+}
+export const parseDateAdd = (args: unknown): DateArithmeticParsed =>
+  parseDateArithmetic('$dateAdd', args);
+export const parseDateSubtract = (args: unknown): DateArithmeticParsed =>
+  parseDateArithmetic('$dateSubtract', args);
+
+/** `{$dateDiff: {startDate, endDate, unit, timezone?, startOfWeek?}}` (5166301-5166305). */
+export function parseDateDiff(args: unknown): DateDiffParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError('$dateDiff only supports an object as its argument', 5166301);
+  }
+  const parsed = namedOperands(
+    named,
+    ['startDate', 'endDate', 'unit', 'timezone', 'startOfWeek'],
+    (key) => expressionParseError(`Unrecognized argument to $dateDiff: ${key}`, 5166302)
+  );
+  if (!parsed.startDate) {
+    throw expressionParseError("Missing 'startDate' parameter to $dateDiff", 5166303);
+  }
+  if (!parsed.endDate) {
+    throw expressionParseError("Missing 'endDate' parameter to $dateDiff", 5166304);
+  }
+  if (!parsed.unit) {
+    throw expressionParseError("Missing 'unit' parameter to $dateDiff", 5166305);
+  }
+  return {
+    startDate: parsed.startDate,
+    endDate: parsed.endDate,
+    unit: parsed.unit,
+    startOfWeek: parsed.startOfWeek,
+    timezone: parsed.timezone,
+  };
+}
+
+const CALENDAR_PARTS = ['year', 'month', 'day'];
+const ISO_PARTS = ['isoWeekYear', 'isoWeek', 'isoDayOfWeek'];
+const CLOCK_PARTS = ['hour', 'minute', 'second', 'millisecond'];
+
+/**
+ * `{$dateFromParts: {year, month?, day?, ...}}` or the ISO form `{isoWeekYear, isoWeek?,
+ * isoDayOfWeek?, ...}`. An unknown name (40518) comes first, then a missing `year` and
+ * `isoWeekYear` (40516), then a `year` with any ISO part (40489), then an `isoWeekYear` with a
+ * `month` or `day` (40525).
+ */
+export function parseDateFromParts(args: unknown): DateFromPartsParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError('$dateFromParts only supports an object as its argument', 40519);
+  }
+  const parts = namedOperands(
+    named,
+    [...CALENDAR_PARTS, ...ISO_PARTS, ...CLOCK_PARTS, 'timezone'],
+    (key) => expressionParseError(`Unrecognized argument to $dateFromParts: ${key}`, 40518)
+  );
+  if (!parts.year && !parts.isoWeekYear) {
+    throw expressionParseError(
+      "$dateFromParts requires either 'year' or 'isoWeekYear' to be present",
+      40516
+    );
+  }
+  if (parts.year && ISO_PARTS.some((name) => parts[name])) {
+    throw expressionParseError(
+      '$dateFromParts does not allow mixing natural dates with ISO dates',
+      40489
+    );
+  }
+  if (!parts.year && (parts.month || parts.day)) {
+    throw expressionParseError(
+      '$dateFromParts does not allow mixing ISO dates with natural dates',
+      40525
+    );
+  }
+  return { iso: parts.isoWeekYear !== undefined, parts };
+}
+
+/** `{$dateToParts: {date, timezone?, iso8601?}}` (40520, 40522, 40524). */
+export function parseDateToParts(args: unknown): DateToPartsParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError('$dateToParts only supports an object as its argument', 40524);
+  }
+  const parsed = namedOperands(named, ['date', 'timezone', 'iso8601'], (key) =>
+    expressionParseError(`Unrecognized argument to $dateToParts: ${key}`, 40520)
+  );
+  if (!parsed.date) {
+    throw expressionParseError("Missing 'date' parameter to $dateToParts", 40522);
+  }
+  return { date: parsed.date, iso8601: parsed.iso8601, timezone: parsed.timezone };
+}
+
+/** `{$dateFromString: {dateString, format?, timezone?, onError?, onNull?}}` (40540-40542). */
+export function parseDateFromString(args: unknown): DateFromStringParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError(
+      `$dateFromString only supports an object as an argument, found: ${getBSONTypeName(args)}`,
+      40540
+    );
+  }
+  const parsed = namedOperands(
+    named,
+    ['dateString', 'timezone', 'format', 'onError', 'onNull'],
+    (key) => expressionParseError(`Unrecognized argument to $dateFromString: ${key}`, 40541)
+  );
+  if (!parsed.dateString) {
+    throw expressionParseError("Missing 'dateString' parameter to $dateFromString", 40542);
+  }
+  return {
+    dateString: parsed.dateString,
+    format: parsed.format,
+    timezone: parsed.timezone,
+    onError: parsed.onError,
+    onNull: parsed.onNull,
+  };
+}
+
+/** `{$dateToString: {date, format?, timezone?, onNull?}}` (18534, 18628, 18629). */
+export function parseDateToString(args: unknown): DateToStringParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError('$dateToString only supports an object as its argument', 18629);
+  }
+  const parsed = namedOperands(named, ['date', 'format', 'timezone', 'onNull'], (key) =>
+    expressionParseError(`Unrecognized argument to $dateToString: ${key}`, 18534)
+  );
+  if (!parsed.date) {
+    throw expressionParseError("Missing 'date' parameter to $dateToString", 18628);
+  }
+  return {
+    date: parsed.date,
+    format: parsed.format,
+    timezone: parsed.timezone,
+    onNull: parsed.onNull,
+  };
+}
+
+/** The extractors: every operator that takes `<date>`, `[<date>]` or `{date, timezone?}`. */
+export const DATE_PART_OPERATORS = [
+  '$year',
+  '$month',
+  '$dayOfMonth',
+  '$hour',
+  '$minute',
+  '$second',
+  '$millisecond',
+  '$dayOfWeek',
+  '$dayOfYear',
+  '$week',
+  '$isoWeek',
+  '$isoWeekYear',
+  '$isoDayOfWeek',
+] as const;
+
+export const parseYear = (args: unknown): DatePartParsed => parseDatePart('$year', args);
+export const parseMonth = (args: unknown): DatePartParsed => parseDatePart('$month', args);
+export const parseDayOfMonth = (args: unknown): DatePartParsed =>
+  parseDatePart('$dayOfMonth', args);
+export const parseHour = (args: unknown): DatePartParsed => parseDatePart('$hour', args);
+export const parseMinute = (args: unknown): DatePartParsed => parseDatePart('$minute', args);
+export const parseSecond = (args: unknown): DatePartParsed => parseDatePart('$second', args);
+export const parseMillisecond = (args: unknown): DatePartParsed =>
+  parseDatePart('$millisecond', args);
+export const parseDayOfWeek = (args: unknown): DatePartParsed => parseDatePart('$dayOfWeek', args);
+export const parseDayOfYear = (args: unknown): DatePartParsed => parseDatePart('$dayOfYear', args);
+export const parseWeek = (args: unknown): DatePartParsed => parseDatePart('$week', args);
+export const parseIsoWeek = (args: unknown): DatePartParsed => parseDatePart('$isoWeek', args);
+export const parseIsoWeekYear = (args: unknown): DatePartParsed =>
+  parseDatePart('$isoWeekYear', args);
+export const parseIsoDayOfWeek = (args: unknown): DatePartParsed =>
+  parseDatePart('$isoDayOfWeek', args);
 
 /**
  * Convert an evaluated value to a Date the way the date operators do:
@@ -48,7 +345,15 @@ function extractDateValue(
   operatorName: string,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const value = toDateOrNull(evaluate(args, doc, vars));
+  const parsed = parseDatePart(operatorName, args);
+  if (parsed.timezone !== undefined) {
+    // MangoDB has no time zones: answering in UTC would be a different result, not an error.
+    throw new MongoServerError(
+      `${operatorName} does not support the 'timezone' argument: MangoDB would ignore it and return a different result than MongoDB.`,
+      72
+    );
+  }
+  const value = toDateOrNull(evaluate(parsed.date.expr, doc, vars));
 
   if (value === null) {
     return null;
@@ -189,11 +494,11 @@ export function evalDateToString(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { date: unknown; format?: unknown; onNull?: unknown };
+  const spec = parseDateToString(args);
 
   let format = '%Y-%m-%dT%H:%M:%S.%LZ';
   if (spec.format !== undefined) {
-    const formatValue = evaluate(spec.format, doc, vars);
+    const formatValue = evaluate(spec.format.expr, doc, vars);
     if (formatValue === null || formatValue === undefined) {
       return null;
     }
@@ -207,11 +512,11 @@ export function evalDateToString(
     format = formatValue;
   }
 
-  const rawDate = evaluate(spec.date, doc, vars);
+  const rawDate = evaluate(spec.date.expr, doc, vars);
 
   if (rawDate === null || rawDate === undefined) {
     if (spec.onNull !== undefined) {
-      const onNullValue = evaluate(spec.onNull, doc, vars);
+      const onNullValue = evaluate(spec.onNull.expr, doc, vars);
       return onNullValue as string | null;
     }
     return null;
@@ -354,10 +659,10 @@ function dateArithmetic(
   evaluate: EvaluateExpressionFn,
   sign: 1 | -1
 ): Date | null {
-  const spec = args as { startDate: unknown; unit: unknown; amount: unknown };
-  const startValue = evaluate(spec.startDate, doc, vars);
-  const unitValue = evaluate(spec.unit, doc, vars);
-  const amountValue = evaluate(spec.amount, doc, vars);
+  const spec = parseDateArithmetic(op, args);
+  const startValue = evaluate(spec.startDate.expr, doc, vars);
+  const unitValue = evaluate(spec.unit.expr, doc, vars);
+  const amountValue = evaluate(spec.amount.expr, doc, vars);
 
   if (
     startValue === null ||
@@ -408,15 +713,10 @@ export function evalDateDiff(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const spec = args as {
-    startDate: unknown;
-    endDate: unknown;
-    unit: unknown;
-    startOfWeek?: unknown;
-  };
-  const startValue = evaluate(spec.startDate, doc, vars);
-  const endValue = evaluate(spec.endDate, doc, vars);
-  const unitValue = evaluate(spec.unit, doc, vars);
+  const spec = parseDateDiff(args);
+  const startValue = evaluate(spec.startDate.expr, doc, vars);
+  const endValue = evaluate(spec.endDate.expr, doc, vars);
+  const unitValue = evaluate(spec.unit.expr, doc, vars);
 
   if (
     startValue === null ||
@@ -447,7 +747,7 @@ export function evalDateDiff(
   // included, and a null one makes only a week difference null.
   let startOfWeek = 0;
   if (unit === 'week' && spec.startOfWeek !== undefined) {
-    const sowValue = evaluate(spec.startOfWeek, doc, vars);
+    const sowValue = evaluate(spec.startOfWeek.expr, doc, vars);
     if (sowValue === null || sowValue === undefined) {
       return null;
     }
@@ -457,7 +757,7 @@ export function evalDateDiff(
         5439015
       );
     }
-    const day = parseDayOfWeek(sowValue);
+    const day = parseWeekdayName(sowValue);
     if (day === undefined) {
       throw new MongoServerError(
         `$dateDiff parameter 'startOfWeek' value cannot be recognized as a day of a week: ${sowValue}`,
@@ -479,20 +779,7 @@ export function evalDateFromParts(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const spec = args as {
-    year: unknown;
-    month?: unknown;
-    day?: unknown;
-    hour?: unknown;
-    minute?: unknown;
-    second?: unknown;
-    millisecond?: unknown;
-    isoWeekYear?: unknown;
-    isoWeek?: unknown;
-    isoDayOfWeek?: unknown;
-  };
-
-  const iso = 'isoWeekYear' in spec;
+  const { iso, parts: operands } = parseDateFromParts(args);
   const names = iso
     ? (['isoWeekYear', 'isoWeek', 'isoDayOfWeek'] as const)
     : (['year', 'month', 'day'] as const);
@@ -507,13 +794,12 @@ export function evalDateFromParts(
     millisecond: 0,
   };
   const parts: Record<string, number> = {};
-  const specRecord = spec as Record<string, unknown>;
   for (const name of [...names, 'hour', 'minute', 'second', 'millisecond']) {
-    if (specRecord[name] === undefined && name in defaults) {
+    if (operands[name] === undefined && name in defaults) {
       parts[name] = defaults[name];
       continue;
     }
-    const value = evaluate(specRecord[name], doc, vars);
+    const value = evaluate(operands[name].expr, doc, vars);
     if (value === null || value === undefined) {
       return null;
     }
@@ -578,14 +864,29 @@ export function evalDateToParts(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Record<string, number> | null {
-  const spec = args as { date: unknown; iso8601?: boolean };
-  const dateValue = toDateOrNull(evaluate(spec.date, doc, vars));
+  const spec = parseDateToParts(args);
+  // The server reads `iso8601` before the date: a null one answers null, a non-boolean fails.
+  let iso8601 = false;
+  if (spec.iso8601 !== undefined) {
+    const isoValue = evaluate(spec.iso8601.expr, doc, vars);
+    if (isoValue === null || isoValue === undefined) {
+      return null;
+    }
+    if (typeof isoValue !== 'boolean') {
+      throw new MongoServerError(
+        `iso8601 must evaluate to a bool, found ${getBSONTypeName(isoValue)}`,
+        40521
+      );
+    }
+    iso8601 = isoValue;
+  }
+  const dateValue = toDateOrNull(evaluate(spec.date.expr, doc, vars));
 
   if (dateValue === null) {
     return null;
   }
 
-  if (spec.iso8601) {
+  if (iso8601) {
     const day = dateValue.getUTCDay();
     const isoDayOfWeek = day === 0 ? 7 : day;
 
@@ -623,24 +924,19 @@ export function evalDateFromString(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  const spec = args as {
-    dateString: unknown;
-    format?: string;
-    onNull?: unknown;
-    onError?: unknown;
-  };
-  const dateString = evaluate(spec.dateString, doc, vars);
+  const spec = parseDateFromString(args);
+  const dateString = evaluate(spec.dateString.expr, doc, vars);
 
   if (dateString === null || dateString === undefined) {
     if (spec.onNull !== undefined) {
-      return evaluate(spec.onNull, doc, vars) as Date | null;
+      return evaluate(spec.onNull.expr, doc, vars) as Date | null;
     }
     return null;
   }
 
   if (typeof dateString !== 'string') {
     if (spec.onError !== undefined) {
-      return evaluate(spec.onError, doc, vars) as Date | null;
+      return evaluate(spec.onError.expr, doc, vars) as Date | null;
     }
     throw new MongoServerError(
       `$dateFromString requires that 'dateString' be a string, found: ${getBSONTypeName(dateString)} with value ${renderValue(dateString, true)}`,
@@ -653,7 +949,7 @@ export function evalDateFromString(
   } catch (err) {
     // onError catches the parse failure (241) only, not the '@' overflow (159)
     if (spec.onError !== undefined && err instanceof MongoServerError && err.code === 241) {
-      return evaluate(spec.onError, doc, vars) as Date | null;
+      return evaluate(spec.onError.expr, doc, vars) as Date | null;
     }
     throw err;
   }

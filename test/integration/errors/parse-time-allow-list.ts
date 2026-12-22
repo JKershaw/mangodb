@@ -19,28 +19,6 @@
 import type { Owner } from './parse-time-oracle-rows.ts';
 
 export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
-  'piece-7': [
-    'operator:$dateAdd',
-    'operator:$dateDiff',
-    'operator:$dateFromParts',
-    'operator:$dateFromString',
-    'operator:$dateSubtract',
-    'operator:$dateToParts',
-    'operator:$dateToString',
-    'operator:$dayOfMonth',
-    'operator:$dayOfWeek',
-    'operator:$dayOfYear',
-    'operator:$hour',
-    'operator:$isoDayOfWeek',
-    'operator:$isoWeek',
-    'operator:$isoWeekYear',
-    'operator:$millisecond',
-    'operator:$minute',
-    'operator:$month',
-    'operator:$second',
-    'operator:$week',
-    'operator:$year',
-  ],
   'piece-8': [
     'operator:$acos',
     'operator:$acosh',
