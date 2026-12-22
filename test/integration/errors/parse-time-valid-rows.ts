@@ -309,6 +309,101 @@ valid('family-4a-literal-operands', [
   },
 ]);
 
+// Family 4b (MAN-90): the argument forms the server accepts for string and regex operators. A
+// bare argument is a one-element list (`$toUpper: '$s'` and `$toUpper: ['$s']`); `$concat` takes
+// any number; `$indexOfCP`/`$indexOfBytes` take two to four; `$trim` and the regex and replace
+// operators take named parameters, some optional. Variables bound by an enclosing `$map` reach
+// every one of them, and `s` is a string in every state that has documents.
+valid('family-4b-argument-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      concatNone: { $concat: [] },
+      concatBare: { $concat: '$s' },
+      concatList: { $concat: ['$s', '-', '$s'] },
+      upperBare: { $toUpper: '$s' },
+      upperList: { $toUpper: ['$s'] },
+      lowerBare: { $toLower: '$s' },
+      lowerList: { $toLower: ['$s'] },
+      lenCPBare: { $strLenCP: '$s' },
+      lenCPList: { $strLenCP: ['$s'] },
+      lenBytesBare: { $strLenBytes: '$s' },
+      lenBytesList: { $strLenBytes: ['$s'] },
+      toStringBare: { $toString: '$s' },
+      toStringList: { $toString: ['$s'] },
+      substrCP: { $substrCP: ['$s', 1, 1] },
+      substrBytes: { $substrBytes: ['$s', 1, 1] },
+      casecmp: { $strcasecmp: ['$s', 'ABC'] },
+      split: { $split: ['$s', 'b'] },
+      indexCP2: { $indexOfCP: ['$s', 'b'] },
+      indexCP3: { $indexOfCP: ['$s', 'b', 0] },
+      indexCP4: { $indexOfCP: ['$s', 'b', 0, 3] },
+      indexBytes2: { $indexOfBytes: ['$s', 'b'] },
+      indexBytes4: { $indexOfBytes: ['$s', 'b', 0, 3] },
+      trim: { $trim: { input: '$s' } },
+      trimChars: { $trim: { input: '$s', chars: 'a' } },
+      ltrimChars: { $ltrim: { input: '$s', chars: 'a' } },
+      rtrimChars: { $rtrim: { input: '$s', chars: 'c' } },
+      trimNullChars: { $trim: { input: '$s', chars: null } },
+      regexMatch: { $regexMatch: { input: '$s', regex: 'b' } },
+      regexMatchOptions: { $regexMatch: { input: '$s', regex: 'B', options: 'i' } },
+      regexFind: { $regexFind: { input: '$s', regex: 'b' } },
+      regexFindAll: { $regexFindAll: { input: '$s', regex: '[a-c]', options: 'i' } },
+      replaceOne: { $replaceOne: { input: '$s', find: 'b', replacement: 'X' } },
+      replaceAll: { $replaceAll: { input: '$s', find: 'b', replacement: 'X' } },
+    },
+  },
+]);
+// Named parameters in any order, and variables bound by `$map` and `$let` reaching them.
+valid('family-4b-parameter-order-and-variables', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      trimReversed: { $trim: { chars: 'a', input: '$s' } },
+      regexReversed: { $regexMatch: { regex: 'b', input: '$s' } },
+      replaceReversed: { $replaceOne: { replacement: 'X', find: 'b', input: '$s' } },
+      mapped: {
+        $map: {
+          input: '$tags',
+          as: 't',
+          in: {
+            $concat: [
+              { $toUpper: '$$t' },
+              { $trim: { input: '$$t', chars: '$$t' } },
+              { $replaceAll: { input: '$$t', find: '$$t', replacement: '$s' } },
+              { $toString: { $indexOfCP: ['$$t', '$$t'] } },
+            ],
+          },
+        },
+      },
+      lets: {
+        $let: {
+          vars: { w: '$s' },
+          in: {
+            $regexFind: { input: '$$w', regex: { $concat: ['^', { $substrCP: ['$$w', 0, 1] }] } },
+          },
+        },
+      },
+    },
+  },
+]);
+// A literal that looks like an operator or a variable is a string, not an expression.
+valid('family-4b-literal-operands', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      concatLiteral: { $concat: ['$s', { $literal: '$$no' }, { $literal: '$abc' }] },
+      splitLiteral: { $split: [{ $literal: '$a$b' }, { $literal: '$' }] },
+      replaceLiteral: {
+        $replaceAll: { input: '$s', find: 'b', replacement: { $literal: '$$no' } },
+      },
+    },
+  },
+]);
+
 // Every binder, nested in every nested-pipeline stage and at the top.
 for (const [binderName, binder] of Object.entries(BINDERS)) {
   const inner = [{ $project: { _id: 1, r: binder } }];
@@ -439,6 +534,33 @@ lazy('lazy/pow-of-fields', [{ $project: { x: { $pow: ['$a', '$b'] } } }]);
 lazy('lazy/round-precision-field', [{ $project: { x: { $round: ['$a', '$b'] } } }]);
 lazy('lazy/trunc-precision-field', [{ $project: { x: { $trunc: ['$a', '$b'] } } }]);
 lazy('lazy/add-of-field-and-string', [{ $project: { x: { $add: ['$a', '$s'] } } }]);
+// Family 4b: the type of a value is only known per document, so a field of the wrong type is
+// not a parse error.
+lazy('lazy/toUpper-of-array-field', [{ $project: { x: { $toUpper: '$arr' } } }]);
+lazy('lazy/strLenCP-of-number-field', [{ $project: { x: { $strLenCP: '$a' } } }]);
+lazy('lazy/strLenBytes-of-number-field', [{ $project: { x: { $strLenBytes: '$a' } } }]);
+lazy('lazy/concat-number-field', [{ $project: { x: { $concat: ['$s', '$a'] } } }]);
+lazy('lazy/split-number-field', [{ $project: { x: { $split: ['$a', '$s'] } } }]);
+lazy('lazy/indexOfCP-number-field', [{ $project: { x: { $indexOfCP: ['$a', '$s'] } } }]);
+lazy('lazy/trim-input-number-field', [{ $project: { x: { $trim: { input: '$a' } } } }]);
+lazy('lazy/trim-chars-number-field', [
+  { $project: { x: { $trim: { input: '$s', chars: '$a' } } } },
+]);
+lazy('lazy/regexMatch-regex-number-field', [
+  { $project: { x: { $regexMatch: { input: '$s', regex: '$a' } } } },
+]);
+lazy('lazy/regexMatch-regex-field', [
+  { $project: { x: { $regexMatch: { input: '$s', regex: '$k' } } } },
+]);
+lazy('lazy/regexFind-options-number-field', [
+  { $project: { x: { $regexFind: { input: '$s', regex: 'a', options: '$a' } } } },
+]);
+lazy('lazy/replaceOne-find-number-field', [
+  { $project: { x: { $replaceOne: { input: '$s', find: '$a', replacement: 'x' } } } },
+]);
+lazy('lazy/replaceAll-replacement-number-field', [
+  { $project: { x: { $replaceAll: { input: '$s', find: 'a', replacement: '$a' } } } },
+]);
 lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
 lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);

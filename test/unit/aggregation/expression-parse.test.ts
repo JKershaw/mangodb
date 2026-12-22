@@ -16,6 +16,11 @@ import { prepareExpression, prepareStageExpressions } from '../../../src/aggrega
 import { evaluateExpression } from '../../../src/aggregation/expression.ts';
 import { MongoServerError } from '../../../src/errors.ts';
 
+const STR = { $literal: 'abc' };
+const SUB = { $literal: 'b' };
+/** A string that reads the outer variable, so the handler must pass its variables on. */
+const OUTER_STR = { $toString: '$$outerVar' };
+
 /** Valid arguments of every migrated operator, with a document they can run on. */
 const SAMPLES: Record<string, unknown[]> = {
   $cond: [['$a', 1, 2], { if: '$a', then: 'yes', else: 'no' }, [0, 1, 2]],
@@ -89,6 +94,66 @@ const SAMPLES: Record<string, unknown[]> = {
   $and: [[], '$a', ['$a', '$$outerVar']],
   $or: [[], '$a', ['$a', '$$outerVar']],
   $not: ['$a', ['$a'], '$$outerVar'],
+  // Family 4b, string and regex (MAN-90): strings come from `$literal` and `$toString`, so the
+  // handlers run on DOC (`a` is a number) without a type error.
+  $concat: [[], STR, [STR, SUB, OUTER_STR]],
+  $toUpper: [STR, [STR], OUTER_STR],
+  $toLower: [STR, [STR], OUTER_STR],
+  $strLenCP: [STR, [STR], OUTER_STR],
+  $strLenBytes: [STR, [STR], OUTER_STR],
+  $toString: ['$a', ['$a'], '$$outerVar'],
+  $substrCP: [
+    [STR, 0, 1],
+    [STR, '$a', '$$outerVar'],
+  ],
+  $substrBytes: [
+    [STR, 0, 1],
+    [STR, '$a', '$$outerVar'],
+  ],
+  $strcasecmp: [
+    [STR, SUB],
+    [OUTER_STR, STR],
+  ],
+  $split: [
+    [STR, SUB],
+    [OUTER_STR, SUB],
+  ],
+  $indexOfCP: [
+    [STR, SUB],
+    [STR, SUB, 0],
+    [STR, SUB, 0, '$$outerVar'],
+  ],
+  $indexOfBytes: [
+    [STR, SUB],
+    [STR, SUB, 0],
+    [STR, SUB, 0, '$$outerVar'],
+  ],
+  $trim: [{ input: STR }, { input: STR, chars: SUB }, { input: OUTER_STR, chars: SUB }],
+  $ltrim: [{ input: STR }, { input: STR, chars: SUB }, { input: OUTER_STR, chars: SUB }],
+  $rtrim: [{ input: STR }, { input: STR, chars: SUB }, { input: OUTER_STR, chars: SUB }],
+  $regexMatch: [
+    { input: STR, regex: SUB },
+    { input: STR, regex: SUB, options: { $literal: 'i' } },
+    { input: OUTER_STR, regex: SUB },
+  ],
+  $regexFind: [
+    { input: STR, regex: SUB },
+    { input: STR, regex: SUB, options: { $literal: 'i' } },
+    { input: OUTER_STR, regex: SUB },
+  ],
+  $regexFindAll: [
+    { input: STR, regex: SUB },
+    { input: STR, regex: SUB, options: { $literal: 'i' } },
+    { input: OUTER_STR, regex: SUB },
+  ],
+  $replaceOne: [
+    { input: STR, find: SUB, replacement: { $literal: 'x' } },
+    { input: OUTER_STR, find: SUB, replacement: SUB },
+  ],
+  $replaceAll: [
+    { input: STR, find: SUB, replacement: { $literal: 'x' } },
+    { input: OUTER_STR, find: SUB, replacement: SUB },
+  ],
 };
 
 const DOC = { a: 1, arr: [1, 2, 3] };
