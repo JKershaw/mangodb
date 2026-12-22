@@ -1,13 +1,49 @@
 /**
- * Conditional expression operators.
+ * Conditional expression operators: `$cond`, `$ifNull`, `$switch` and `$let`. Each has a
+ * parse function (the contract is at the top of `operators/index.ts`) that holds every
+ * argument check and names the operands; the handler parses, then evaluates.
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { operand, bound, checkVariableName, type Operand } from '../operand.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export interface CondParsed {
+  if: Operand;
+  then: Operand;
+  else: Operand;
+}
+
+/** `{$cond: [if, then, else]}` or `{$cond: {if, then, else}}`; operands in the order written. */
+export function parseCond(args: unknown): CondParsed {
+  if (isPlainObject(args)) {
+    // The operands are set in key order, which is the order the server parses them in.
+    const parsed: Partial<CondParsed> = {};
+    for (const [key, value] of Object.entries(args)) {
+      if (key !== 'if' && key !== 'then' && key !== 'else') {
+        throw expressionParseError(`Unrecognized parameter to $cond: ${key}`, 17083);
+      }
+      parsed[key] = operand(value);
+    }
+    if (!parsed.if) throw expressionParseError("Missing 'if' parameter to $cond", 17080);
+    if (!parsed.then) throw expressionParseError("Missing 'then' parameter to $cond", 17081);
+    if (!parsed.else) throw expressionParseError("Missing 'else' parameter to $cond", 17082);
+    return parsed as CondParsed;
+  }
+  const argCount = Array.isArray(args) ? args.length : 1;
+  if (!Array.isArray(args) || argCount !== 3) {
+    throw expressionParseError(
+      `Expression $cond takes exactly 3 arguments. ${argCount} were passed in.`,
+      16020
+    );
+  }
+  return { if: operand(args[0]), then: operand(args[1]), else: operand(args[2]) };
 }
 
 export function evalCond(
@@ -16,46 +52,22 @@ export function evalCond(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  let condition: unknown;
-  let thenValue: unknown;
-  let elseValue: unknown;
+  const parsed = parseCond(args);
+  const branch = evaluate(parsed.if.expr, doc, vars) ? parsed.then : parsed.else;
+  return evaluate(branch.expr, doc, vars);
+}
 
-  if (isPlainObject(args)) {
-    for (const key of Object.keys(args)) {
-      if (key !== 'if' && key !== 'then' && key !== 'else') {
-        throw new MongoServerError(`Unrecognized parameter to $cond: ${key}`, 17083);
-      }
-    }
-    if (!('if' in args)) {
-      throw new MongoServerError("Missing 'if' parameter to $cond", 17080);
-    }
-    if (!('then' in args)) {
-      throw new MongoServerError("Missing 'then' parameter to $cond", 17081);
-    }
-    if (!('else' in args)) {
-      throw new MongoServerError("Missing 'else' parameter to $cond", 17082);
-    }
-    condition = args.if;
-    thenValue = args.then;
-    elseValue = args.else;
-  } else {
-    const argCount = Array.isArray(args) ? args.length : 1;
-    if (argCount !== 3) {
-      throw new MongoServerError(
-        `Expression $cond takes exactly 3 arguments. ${argCount} were passed in.`,
-        16020
-      );
-    }
-    [condition, thenValue, elseValue] = args as unknown[];
+export interface IfNullParsed {
+  values: Operand[];
+}
+
+/** `{$ifNull: [a, b, ...]}`: at least two arguments; the last is the default. */
+export function parseIfNull(args: unknown): IfNullParsed {
+  const argCount = Array.isArray(args) ? args.length : 1;
+  if (!Array.isArray(args) || argCount < 2) {
+    throw expressionParseError(`$ifNull needs at least two arguments, had: ${argCount}`, 1257300);
   }
-
-  const evalCondition = evaluate(condition, doc, vars);
-
-  if (evalCondition) {
-    return evaluate(thenValue, doc, vars);
-  } else {
-    return evaluate(elseValue, doc, vars);
-  }
+  return { values: args.map((arg) => operand(arg)) };
 }
 
 export function evalIfNull(
@@ -64,18 +76,81 @@ export function evalIfNull(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  const argCount = Array.isArray(args) ? args.length : 1;
-  if (argCount < 2) {
-    throw new MongoServerError(`$ifNull needs at least two arguments, had: ${argCount}`, 1257300);
-  }
-
-  for (const arg of args) {
-    const value = evaluate(arg, doc, vars);
+  for (const arg of parseIfNull(args).values) {
+    const value = evaluate(arg.expr, doc, vars);
     if (value !== null && value !== undefined) {
       return value;
     }
   }
   return null;
+}
+
+export interface SwitchParsed {
+  branches: { case: Operand; then: Operand }[];
+  default?: Operand;
+}
+
+/** `{$switch: {branches: [{case, then}, ...], default}}`; operands in the order written. */
+export function parseSwitch(args: unknown): SwitchParsed {
+  if (!isPlainObject(args)) {
+    throw expressionParseError(
+      `$switch requires an object as an argument, found: ${getBSONTypeName(args)}`,
+      40060
+    );
+  }
+
+  // Validate in field order, as the server's parser does.
+  const parsed: Partial<SwitchParsed> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (key === 'branches') {
+      if (!Array.isArray(value)) {
+        throw expressionParseError(
+          `$switch expected an array for 'branches', found: ${getBSONTypeName(value)}`,
+          40061
+        );
+      }
+      const branches: SwitchParsed['branches'] = [];
+      for (const branch of value) {
+        if (!isPlainObject(branch)) {
+          throw expressionParseError(
+            `$switch expected each branch to be an object, found: ${getBSONTypeName(branch)}`,
+            40062
+          );
+        }
+        for (const branchKey of Object.keys(branch)) {
+          if (branchKey !== 'case' && branchKey !== 'then') {
+            throw expressionParseError(
+              `$switch found an unknown argument to a branch: ${branchKey}`,
+              40063
+            );
+          }
+        }
+        if (!('case' in branch)) {
+          throw expressionParseError(
+            "$switch requires each branch have a 'case' expression",
+            40064
+          );
+        }
+        if (!('then' in branch)) {
+          throw expressionParseError(
+            "$switch requires each branch have a 'then' expression.",
+            40065
+          );
+        }
+        branches.push({ case: operand(branch.case), then: operand(branch.then) });
+      }
+      parsed.branches = branches;
+    } else if (key === 'default') {
+      parsed.default = operand(value);
+    } else {
+      throw expressionParseError(`$switch found an unknown argument: ${key}`, 40067);
+    }
+  }
+
+  if (parsed.branches === undefined || parsed.branches.length === 0) {
+    throw expressionParseError('$switch requires at least one branch', 40068);
+  }
+  return parsed as SwitchParsed;
 }
 
 /**
@@ -88,76 +163,71 @@ export function evalSwitch(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  if (!isPlainObject(args)) {
-    throw new MongoServerError(
-      `$switch requires an object as an argument, found: ${getBSONTypeName(args)}`,
-      40060
-    );
-  }
+  const parsed = parseSwitch(args);
 
-  // Validate in field order, as the server's parser does.
-  const branches: { case: unknown; then: unknown }[] = [];
-  for (const [key, value] of Object.entries(args)) {
-    if (key === 'branches') {
-      if (!Array.isArray(value)) {
-        throw new MongoServerError(
-          `$switch expected an array for 'branches', found: ${getBSONTypeName(value)}`,
-          40061
-        );
-      }
-      for (const branch of value) {
-        if (!isPlainObject(branch)) {
-          throw new MongoServerError(
-            `$switch expected each branch to be an object, found: ${getBSONTypeName(branch)}`,
-            40062
-          );
-        }
-        for (const branchKey of Object.keys(branch)) {
-          if (branchKey !== 'case' && branchKey !== 'then') {
-            throw new MongoServerError(
-              `$switch found an unknown argument to a branch: ${branchKey}`,
-              40063
-            );
-          }
-        }
-        if (!('case' in branch)) {
-          throw new MongoServerError(
-            "$switch requires each branch have a 'case' expression",
-            40064
-          );
-        }
-        if (!('then' in branch)) {
-          throw new MongoServerError(
-            "$switch requires each branch have a 'then' expression.",
-            40065
-          );
-        }
-        branches.push({ case: branch.case, then: branch.then });
-      }
-    } else if (key !== 'default') {
-      throw new MongoServerError(`$switch found an unknown argument: ${key}`, 40067);
+  for (const branch of parsed.branches) {
+    if (evaluate(branch.case.expr, doc, vars)) {
+      return evaluate(branch.then.expr, doc, vars);
     }
   }
 
-  if (branches.length === 0) {
-    throw new MongoServerError('$switch requires at least one branch', 40068);
+  if (parsed.default) {
+    return evaluate(parsed.default.expr, doc, vars);
   }
 
-  for (const branch of branches) {
-    const caseResult = evaluate(branch.case, doc, vars);
-    if (caseResult) {
-      return evaluate(branch.then, doc, vars);
-    }
-  }
-
-  if ('default' in args) {
-    return evaluate(args.default, doc, vars);
-  }
-
+  // Not a parse error: the server raises it when no branch matches a document.
   throw new MongoServerError(
     '$switch could not find a matching branch for an input, and no default was specified.',
     40066
   );
+}
+
+export interface LetParsed {
+  /** The variables' expressions, in the order written, evaluated in the enclosing scope. */
+  vars: Operand[];
+  /** The body: it binds the variables' names, in the same order. */
+  in: Operand;
+}
+
+/**
+ * `{$let: {vars: {name: expr, ...}, in: expr}}`. The variables' expressions do not see one
+ * another; only `in` sees the names.
+ */
+export function parseLet(args: unknown): LetParsed {
+  if (!isPlainObject(args)) {
+    throw expressionParseError('$let only supports an object as its argument', 16874);
+  }
+
+  for (const key of Object.keys(args)) {
+    if (key !== 'vars' && key !== 'in') {
+      throw expressionParseError(`Unrecognized parameter to $let: ${key}`, 16875);
+    }
+  }
+
+  if (!('vars' in args)) {
+    throw expressionParseError("Missing 'vars' parameter to $let", 16876);
+  }
+
+  if (!('in' in args)) {
+    throw expressionParseError("Missing 'in' parameter to $let", 16877);
+  }
+
+  // The server accepts a BSON array here too (its indexes become the names).
+  if (typeof args.vars !== 'object' || args.vars === null) {
+    throw expressionParseError('invalid parameter: expected an object (vars)', 10065);
+  }
+
+  const entries = Object.entries(args.vars as Record<string, unknown>);
+  for (const [name] of entries) {
+    checkVariableName(name, 'write');
+  }
+  return {
+    vars: entries.map(([, expr]) => operand(expr)),
+    in: operand(
+      args.in,
+      entries.map(([name]) => name)
+    ),
+  };
 }
 
 /**
@@ -174,69 +244,7 @@ export function evalLet(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  if (!isPlainObject(args)) {
-    throw new MongoServerError('$let only supports an object as its argument', 16874);
-  }
-
-  for (const key of Object.keys(args)) {
-    if (key !== 'vars' && key !== 'in') {
-      throw new MongoServerError(`Unrecognized parameter to $let: ${key}`, 16875);
-    }
-  }
-
-  if (!('vars' in args)) {
-    throw new MongoServerError("Missing 'vars' parameter to $let", 16876);
-  }
-
-  if (!('in' in args)) {
-    throw new MongoServerError("Missing 'in' parameter to $let", 16877);
-  }
-
-  // The server accepts a BSON array here too (its indexes become the names).
-  if (typeof args.vars !== 'object' || args.vars === null) {
-    throw new MongoServerError('invalid parameter: expected an object (vars)', 10065);
-  }
-
-  const varEntries = Object.entries(args.vars as Record<string, unknown>);
-  for (const [varName] of varEntries) {
-    validateUserVariableName(varName);
-  }
-
-  // Evaluate each variable definition and merge with existing vars
-  const newVars: VariableContext = { ...vars };
-  for (const [varName, varExpr] of varEntries) {
-    newVars[varName] = evaluate(varExpr, doc, vars);
-  }
-
-  // Evaluate the 'in' expression with the new variables
-  return evaluate(args.in, doc, newVars);
-}
-
-/**
- * The server's rules for a user-defined variable name: it starts with a
- * lowercase ASCII letter or a non-ASCII character, and continues with ASCII
- * letters, digits, '_' or non-ASCII characters. CURRENT may be rebound.
- */
-function validateUserVariableName(name: string): void {
-  if (name === 'CURRENT') {
-    return;
-  }
-  if (name.length === 0) {
-    throw new MongoServerError('empty variable names are not allowed', 9);
-  }
-  const first = name.charCodeAt(0);
-  if (!((first >= 0x61 && first <= 0x7a) || first > 0x7f)) {
-    throw new MongoServerError(
-      `'${name}' starts with an invalid character for a user variable name`,
-      9
-    );
-  }
-  for (const ch of name.slice(1)) {
-    if (!/[A-Za-z0-9_]/.test(ch) && ch.charCodeAt(0) <= 0x7f) {
-      throw new MongoServerError(
-        `'${name}' contains an invalid character for a variable name: '${ch}'`,
-        9
-      );
-    }
-  }
+  const parsed = parseLet(args);
+  const values = parsed.vars.map((v) => evaluate(v.expr, doc, vars));
+  return evaluate(parsed.in.expr, doc, bound(vars, parsed.in, values));
 }

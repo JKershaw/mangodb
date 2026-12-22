@@ -144,7 +144,7 @@ The positional `$` takes the index the server reports for the query (its `elemMa
 | `$$CLUSTER_TIME` | Code 10071200, `system variable $$CLUSTER_TIME is not available in standalone mode`, in an update as in `aggregate`: MangoDB is a standalone server. A fresh standalone mongod 8.3 does the same; one that had been running a long test suite was seen to answer a fixed `Timestamp` instead, so the update test accepts either from the server |
 
 Known differences:
-- MangoDB's expression parser raises few errors at parse time, so an expression the server refuses before matching (`{ $bogusOp: 1 }` gives 168; `$set: { $x: 1 }` gives 16410) is raised only when a document is processed, and several are not raised at all. The stage-level errors above are raised whether or not anything matches.
+- MangoDB's expression parser raises few errors at parse time (see [Expressions are parsed at the command](#expressions-are-parsed-at-the-command) for those it does), so an expression the server refuses before matching is otherwise raised only when a document is processed, and several are not raised at all. The stage-level errors above are raised whether or not anything matches.
 - A disallowed stage whose own specification is also invalid (`{ $skip: {} }`) is refused as not allowed, not for its specification.
 - In `bulkWrite`, a pipeline the server cannot parse (code 14, 40323, 40324) is raised as a bulk error with no write errors, as on the server, but the operations before it have already run; the server sends one command per run of operations.
 - `$add` of a Decimal128 and `$set` of `a.0` over an array behave as the aggregation engine does today (finding-06bb7491).
@@ -536,7 +536,7 @@ Known differences:
 
 | Case | MongoDB | MangoDB |
 |------|---------|---------|
-| Invalid expression arguments, and a filter inside an aggregation (`$match`, `$lookup`, `$facet`), on an empty collection or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated (a filter given to `find`, `findOne`, `countDocuments`, `distinct`, a delete, update or findAndModify verb, `bulkWrite`, an array filter, a `$pull` condition, an `$elemMatch` projection or `listCollections` is parsed at the command: see [Filters are parsed at the command](#filters-are-parsed-at-the-command)) |
+| Invalid expression arguments, and a filter inside an aggregation (`$match`, `$lookup`, `$facet`), on an empty collection or when no document reaches the operator | Rejected at parse time | Raised only when a document is evaluated, except where [Expressions are parsed at the command](#expressions-are-parsed-at-the-command) says (a filter given to `find`, `findOne`, `countDocuments`, `distinct`, a delete, update or findAndModify verb, `bulkWrite`, an array filter, a `$pull` condition, an `$elemMatch` projection or `listCollections` is parsed at the command: see [Filters are parsed at the command](#filters-are-parsed-at-the-command)) |
 | Constant (literal) operator arguments | `Failed to optimize pipeline :: caused by :: ...` | Executor prefix |
 | `find` runtime errors | `Executor error during find command: ...` | Bare inner message |
 | `$group`/`$bucket` runtime errors (slot-based engine) | Different inner code, e.g. 7157700 | Classic-engine code |
@@ -606,7 +606,34 @@ Known gaps in the parse:
 - A `$pull` of a regex under a range operator names the field `(None)`; the server names `''`.
 - A filter inside an aggregation (`$match`, `$lookup`, `$facet`, `$unionWith`) is MAN-95's.
 
-Follow-up work: parse-time argument checks for expressions (MAN-47), the `find`/optimize
+### Expressions are parsed at the command
+
+`$expr` (in any filter that is parsed at the command, above) and the field values of a
+top-level `$project`, `$addFields` and `$set` are parsed before anything runs (MAN-88), with
+`Invalid $project :: caused by ::` (or `$addFields`, `$set`) in the stage and no prefix in
+`$expr`. The walk descends into every operand, an untaken `$cond` branch included, carrying the
+variables in scope, and raises: an unknown operator (168; in a `$project` field position 31325),
+a variable that is not defined here (17276; `$$DESCEND`, `$$PRUNE` and `$$KEEP` exist only in
+`$redact`, as on the server), a bad field path or variable name (16872, 15998, 40353, 16410,
+16412, and code 9), an operator object with several keys (15983, `$addFields` 40181) and, for
+`$cond`, `$ifNull`, `$switch`, `$let`, `$map`, `$filter` and `$reduce`, the operator's own
+argument errors. An update pipeline is parsed the same way before any document is matched.
+
+Known gaps in the parse:
+
+- Every other operator (arithmetic, string, rest of array, date, type conversion, object,
+  trigonometry, accumulators) is only descended into for variables, field paths and unknown
+  operators; its own argument checks are still raised per document (MAN-89 and the pieces after
+  it of MAN-47).
+- A stage other than those three, a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
+  `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
+- When one expression has two errors, the walk raises an operator's argument error before one
+  inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the
+  server, 16020 here).
+- `$filter`'s `limit` is accepted, as on the server, but not applied.
+- `$$CLUSTER_TIME` is refused when evaluated, not when parsed.
+
+Follow-up work: parse-time argument checks for the other expression operators (MAN-47), the `find`/optimize
 prefixes and slot-based engine codes (MAN-48), and PCRE/timelib/planner wording
 (MAN-49).
 

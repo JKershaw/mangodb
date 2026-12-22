@@ -24,6 +24,7 @@ import type { BSONRegExp } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
 import { getOwn, getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
+import { prepareExpression } from './aggregation/parse.ts';
 import {
   evaluateGeoWithin,
   evaluateGeoIntersects,
@@ -1306,7 +1307,7 @@ function walkFilter(filter: unknown, context: FilterContext, topLevel: boolean):
         for (const branch of value) walkFilter(branch, context, false);
         break;
       case '$expr':
-        // MAN-88 wires this to the expression walk; until then the argument passes unchecked.
+        prepareExpression(value);
         break;
       case '$comment':
         break;

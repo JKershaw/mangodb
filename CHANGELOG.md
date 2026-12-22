@@ -158,6 +158,17 @@ named when it is cut.
   entry that is not an object are now refused as on the server; `{$regex, $options}` inside
   `$elemMatch` is one test (it used to be two, and its `$options` alone was refused). See
   [Filters are parsed at the command](docs/COMPATIBILITY.md#filters-are-parsed-at-the-command).
+- **Expressions are parsed at the command: `$expr`, `$project`, `$addFields`, `$set`** (MAN-88,
+  part of MAN-47). An unknown operator, an undefined variable (`$$f` inside a `$map` that binds
+  only `e`), a bad field path or variable name, an operator object with several keys, and the
+  argument errors of `$cond`, `$ifNull`, `$switch`, `$let`, `$map`, `$filter` and `$reduce` are
+  raised with the server's code, message and prefix on an absent, empty or non-matching
+  collection and in an untaken branch, not only when a document reaches them. Visible
+  differences: `$$DESCEND`, `$$PRUNE` and `$$KEEP` are undefined outside `$redact`, as on the
+  server; `$map`, `$filter` and `$reduce` now refuse missing or unknown parameters and a bad `as`
+  (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
+  before any document is matched. Other operators keep their per-document checks. See
+  [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Inserts no longer rewrite the collection** (MAN-83, MAN-84, MAN-44). `insertOne`, `insertMany`,
   upserts and `$merge` inserts append one batch to the end of the file, fsync it and write a
   commit line; bytes written per insert no longer grow with the collection (100 against 5,000
