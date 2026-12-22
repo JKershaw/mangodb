@@ -674,10 +674,11 @@ Known gaps in the parse:
   inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the
   server, 16020 here).
 - `$filter`'s `limit` is accepted, as on the server, but not applied.
-- The rule is held in place by a test-only tripwire (MAN-97): with `MANGODB_PARSE_TRIPWIRE=1`, which
-  `npm test` sets, `matchesFilter` and `evaluateExpression` refuse a filter or expression that no command
-  walk visited. It is not on in production.
 - `$$CLUSTER_TIME` is refused when evaluated, not when parsed.
+
+The rule is held in place by a test-only tripwire (MAN-97): with `MANGODB_PARSE_TRIPWIRE=1`, which
+`npm test` sets, `matchesFilter` and `evaluateExpression` refuse a filter or expression that no command
+walk visited. It is not on in production.
 
 Follow-up work: the `find`/optimize prefixes and slot-based engine codes (MAN-48), PCRE/timelib/planner
 wording (MAN-49), and a stored expression that is not parsed when it is stored: the server parses a
