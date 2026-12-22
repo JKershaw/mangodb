@@ -1,5 +1,9 @@
 /**
- * Type conversion expression operators.
+ * Type conversion expression operators. Each has a parse function (the contract is at the top
+ * of `operators/index.ts`): the argument count (50723 for `$toInt` and its siblings, 16020 for
+ * `$type` and `$isNumber`) and the shape of `$convert`'s named parameters. What stays in the
+ * handler needs a value: whether it converts, and `$convert`'s `to` (a constant `to` that names
+ * no type is the optimizer's, MAN-48, and a field's is read per document).
  */
 import { ObjectId } from 'bson';
 import {
@@ -20,6 +24,27 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { parseDateString } from '../date-string.ts';
+import { argumentList, namedArguments, operand, type Operand } from '../operand.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { parseUnary, type UnaryParsed } from './arithmetic.ts';
+
+/** `{$toInt: x}` or `{$toInt: [x]}`: exactly one argument (50723 otherwise). */
+export function parseConversion(op: string, args: unknown): UnaryParsed {
+  const list = argumentList(args);
+  if (list.length !== 1) {
+    throw expressionParseError(`${op} requires a single argument, got ${list.length}`, 50723);
+  }
+  return { value: operand(list[0]) };
+}
+export const parseToInt = (args: unknown): UnaryParsed => parseConversion('$toInt', args);
+export const parseToDouble = (args: unknown): UnaryParsed => parseConversion('$toDouble', args);
+export const parseToBool = (args: unknown): UnaryParsed => parseConversion('$toBool', args);
+export const parseToDate = (args: unknown): UnaryParsed => parseConversion('$toDate', args);
+export const parseToLong = (args: unknown): UnaryParsed => parseConversion('$toLong', args);
+export const parseToDecimal = (args: unknown): UnaryParsed => parseConversion('$toDecimal', args);
+export const parseToObjectId = (args: unknown): UnaryParsed => parseConversion('$toObjectId', args);
+export const parseType = (args: unknown): UnaryParsed => parseUnary('$type', args);
+export const parseIsNumber = (args: unknown): UnaryParsed => parseUnary('$isNumber', args);
 
 const NO_ON_ERROR = ' in $convert with no onError value';
 
@@ -288,15 +313,15 @@ function toServerJson(value: unknown): string {
   return `{${fields.join(',')}}`;
 }
 
-/** Run a single-argument conversion operator ($toInt etc.). */
+/** Run a single-argument conversion operator ($toInt etc.) on its parsed operand. */
 function convertOrNull<T>(
-  args: unknown,
+  parsed: UnaryParsed,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn,
   convert: (value: unknown) => T
 ): T | null {
-  const value = evaluate(args, doc, vars);
+  const value = evaluate(parsed.value.expr, doc, vars);
   if (value === null || value === undefined) {
     return null;
   }
@@ -309,7 +334,7 @@ export function evalToInt(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  return convertOrNull(args, doc, vars, evaluate, convertToInt);
+  return convertOrNull(parseToInt(args), doc, vars, evaluate, convertToInt);
 }
 
 export function evalToDouble(
@@ -318,7 +343,9 @@ export function evalToDouble(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  return convertOrNull(args, doc, vars, evaluate, (v) => convertToDouble(v, 'double'));
+  return convertOrNull(parseToDouble(args), doc, vars, evaluate, (v) =>
+    convertToDouble(v, 'double')
+  );
 }
 
 export function evalToBool(
@@ -327,7 +354,7 @@ export function evalToBool(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean | null {
-  return convertOrNull(args, doc, vars, evaluate, convertToBool);
+  return convertOrNull(parseToBool(args), doc, vars, evaluate, convertToBool);
 }
 
 export function evalToDate(
@@ -336,7 +363,7 @@ export function evalToDate(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Date | null {
-  return convertOrNull(args, doc, vars, evaluate, convertToDate);
+  return convertOrNull(parseToDate(args), doc, vars, evaluate, convertToDate);
 }
 
 export function evalType(
@@ -347,7 +374,7 @@ export function evalType(
 ): string {
   // A missing field evaluates to undefined (an empty array is a value, `[]`), so the one
   // evaluation tells "missing" from "array" and there is no second lookup (MAN-76).
-  const value = evaluate(args, doc, vars);
+  const value = evaluate(parseType(args).value.expr, doc, vars);
 
   if (value === undefined) {
     return 'missing';
@@ -395,7 +422,7 @@ export function evalIsNumber(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const value = evaluate(args, doc, vars);
+  const value = evaluate(parseIsNumber(args).value.expr, doc, vars);
   return typeof value === 'number' && !isNaN(value);
 }
 
@@ -409,7 +436,7 @@ export function evalToLong(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  return convertOrNull(args, doc, vars, evaluate, convertToLong);
+  return convertOrNull(parseToLong(args), doc, vars, evaluate, convertToLong);
 }
 
 /**
@@ -421,7 +448,9 @@ export function evalToDecimal(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  return convertOrNull(args, doc, vars, evaluate, (v) => convertToDouble(v, 'decimal'));
+  return convertOrNull(parseToDecimal(args), doc, vars, evaluate, (v) =>
+    convertToDouble(v, 'decimal')
+  );
 }
 
 /**
@@ -433,7 +462,7 @@ export function evalToObjectId(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): ObjectId | null {
-  return convertOrNull(args, doc, vars, evaluate, convertToObjectId);
+  return convertOrNull(parseToObjectId(args), doc, vars, evaluate, convertToObjectId);
 }
 
 /** BSON type names by numeric type code, as $convert's 'to' accepts them. */
@@ -508,6 +537,46 @@ function resolveTargetType(to: unknown): string {
   );
 }
 
+/** The operands of `$convert`, in the order the arguments were written. */
+export interface ConvertParsed {
+  input: Operand;
+  to: Operand;
+  onError?: Operand;
+  onNull?: Operand;
+  format?: Operand;
+  byteOrder?: Operand;
+  base?: Operand;
+}
+
+/**
+ * `{$convert: {input, to, onError?, onNull?, format?, byteOrder?, base?}}`. The server reads
+ * the names in the order written, so an unknown one is refused where it stands; a missing
+ * `input` and then a missing `to` come after.
+ */
+export function parseConvert(args: unknown): ConvertParsed {
+  const spec = namedArguments(args);
+  if (spec === undefined) {
+    throw expressionParseError(
+      `$convert expects an object of named arguments but found: ${getBSONTypeName(args)}`,
+      9
+    );
+  }
+  const parsed: Record<string, Operand> = {};
+  for (const [key, value] of Object.entries(spec)) {
+    if (!CONVERT_ARGS.has(key)) {
+      throw expressionParseError(`$convert found an unknown argument: ${key}`, 9);
+    }
+    if (value !== undefined) parsed[key] = operand(value);
+  }
+  if (parsed.input === undefined) {
+    throw expressionParseError("Missing 'input' parameter to $convert", 9);
+  }
+  if (parsed.to === undefined) {
+    throw expressionParseError("Missing 'to' parameter to $convert", 9);
+  }
+  return parsed as unknown as ConvertParsed;
+}
+
 /**
  * $convert - Generic type conversion operator.
  * Supports: string, bool, int, long, double, decimal, date, objectId
@@ -518,38 +587,17 @@ export function evalConvert(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): unknown {
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
-    throw new MongoServerError(
-      `$convert expects an object of named arguments but found: ${getBSONTypeName(args)}`,
-      9
-    );
-  }
+  const spec = parseConvert(args);
 
-  const spec = args as { input: unknown; to: unknown; onError?: unknown; onNull?: unknown };
-
-  for (const key of Object.keys(spec)) {
-    if (!CONVERT_ARGS.has(key)) {
-      throw new MongoServerError(`$convert found an unknown argument: ${key}`, 9);
-    }
-  }
-
-  if (spec.input === undefined) {
-    throw new MongoServerError("Missing 'input' parameter to $convert", 9);
-  }
-
-  if (spec.to === undefined) {
-    throw new MongoServerError("Missing 'to' parameter to $convert", 9);
-  }
-
-  const toValue = evaluate(spec.to, doc, vars);
+  const toValue = evaluate(spec.to.expr, doc, vars);
   if (toValue === null || toValue === undefined) {
     return null;
   }
   const targetType = resolveTargetType(toValue);
 
-  const inputValue = evaluate(spec.input, doc, vars);
+  const inputValue = evaluate(spec.input.expr, doc, vars);
   if (inputValue === null || inputValue === undefined) {
-    return spec.onNull !== undefined ? evaluate(spec.onNull, doc, vars) : null;
+    return spec.onNull !== undefined ? evaluate(spec.onNull.expr, doc, vars) : null;
   }
 
   try {
@@ -563,7 +611,7 @@ export function evalConvert(
     throw unsupported(inputValue, targetType);
   } catch (error) {
     if (spec.onError !== undefined && error instanceof MongoServerError && error.code === 241) {
-      return evaluate(spec.onError, doc, vars);
+      return evaluate(spec.onError.expr, doc, vars);
     }
     throw error;
   }

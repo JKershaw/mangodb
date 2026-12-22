@@ -626,13 +626,18 @@ the array, set and object-array operators (MAN-91: argument counts 16020, 28667 
 the date operators (MAN-92: the extractors `$year` to `$isoDayOfWeek` 40535, 40536, 40539;
 `$dateAdd`, `$dateSubtract` 5166400-5166402; `$dateDiff` 5166301-5166305; `$dateFromParts`
 40489, 40516, 40518, 40519, 40525; `$dateToParts` 40520, 40522, 40524; `$dateFromString`
-40540-40542; `$dateToString` 18534, 18628, 18629), the operator's own argument errors. An update pipeline is parsed the same way before any document is matched.
+40540-40542; `$dateToString` 18534, 18628, 18629) and the type conversion, object and
+trigonometry operators (MAN-93: argument counts 16020 for the trigonometric operators, `$type`
+and `$isNumber` and 50723 for `$toInt`, `$toDouble`, `$toBool`, `$toDate`, `$toDecimal`, `$toLong`,
+`$toObjectId`; `$convert`'s named parameters, code 9; `$getField` 3041701-3041703; `$setField`
+4161100-4161103, 4161106-4161109), the operator's own argument errors. An update pipeline is
+parsed the same way before any document is matched.
 
 Known gaps in the parse:
 
-- Every other operator (type conversion, object, trigonometry, accumulators) is only
-  descended into for variables, field paths and unknown operators; its own argument checks are
-  still raised per document (the pieces after MAN-92 of MAN-47).
+- Every other operator (the accumulators `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop`,
+  `$stdDevSamp`) is only descended into for variables, field paths and unknown operators; its own
+  argument checks are still raised per document (the pieces after MAN-93 of MAN-47).
 - A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
   refused by the server when it optimizes the pipeline ("Failed to optimize pipeline"), which
   MangoDB does not do (MAN-48); use a field and the error is raised per document, as on the server.
@@ -641,7 +646,16 @@ Known gaps in the parse:
   Likewise a constant array operand of the wrong type (`{$size: 1}`, `{$setUnion: {a: 1}}`,
   `{$arrayToObject: 1}`). In the date operators that is a `unit`, `startOfWeek` or `timezone` that
   names nothing (9, 5439016, 40485), an `amount`, `year` or other part of the wrong type and a
-  constant format string; they are raised per document.
+  constant format string; they are raised per document. The same holds in the type conversion,
+  object and trigonometry operators for a constant that does not convert or is out of range
+  (`{$toInt: 'abc'}`, `{$asin: 5}`, `{$mergeObjects: 1}`, `{$toObjectId: 'xyz'}`; code 241,
+  50989, 40400 and others), and for `$convert`'s `to`, which names no type (`'bogus'`, `99`): the
+  server reads it when it evaluates, or, with a constant `input` too, when it optimizes.
+- `$setField`'s `field` must be a constant string (a plain one or `{$literal: s}`). A variable
+  that only a binder defines (`{$let: {vars: {f: 'a'}, in: {$setField: {field: '$$f', ...}}}}`) is
+  a field path and is refused as one by the server at the command; here it is refused when a
+  document reaches the operator, since the walk cannot tell it from a constant before the binder
+  is read.
 - MangoDB has no time zones. The `timezone` of a date operator is parsed (its expression is
   walked, as on the server) and then ignored by `$dateAdd`, `$dateSubtract`, `$dateDiff`,
   `$dateFromParts`, `$dateToParts`, `$dateFromString` and `$dateToString`, whose result is

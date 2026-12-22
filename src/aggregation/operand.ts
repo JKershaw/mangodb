@@ -18,16 +18,35 @@ import { expressionParseError } from './stage-errors.ts';
 export class Operand {
   readonly expr: unknown;
   readonly binds: readonly string[];
+  /**
+   * A rule on this operand that the server applies once the whole operator is parsed: the
+   * walk runs it after every operand of the operator has been walked, so an error inside
+   * another operand (an unknown operator, an undefined variable) is raised first, as on the
+   * server. Only `$setField`'s `field` has one; see `constantOperand`.
+   */
+  readonly check?: (expr: unknown) => void;
 
-  constructor(expr: unknown, binds: readonly string[] = []) {
+  constructor(expr: unknown, binds: readonly string[] = [], check?: (expr: unknown) => void) {
     this.expr = expr;
     this.binds = binds;
+    this.check = check;
   }
 }
 
 /** Wrap a child expression; `binds` names the variables the operator binds inside it. */
 export function operand(expr: unknown, binds: readonly string[] = []): Operand {
   return new Operand(expr, binds);
+}
+
+/**
+ * Wrap a child expression that must be a constant (`$setField`'s `field`). `check` is the
+ * one definition of the rule: the walk calls it after the operator's operands are parsed
+ * (the expression is then known to be well formed and in scope), and the handler calls it
+ * before it uses the value, so a variable that is only known to be defined at run time is
+ * refused there.
+ */
+export function constantOperand(expr: unknown, check: (expr: unknown) => void): Operand {
+  return new Operand(expr, [], check);
 }
 
 /** The variables in scope inside `inner`: `vars` plus one value for each name it binds. */

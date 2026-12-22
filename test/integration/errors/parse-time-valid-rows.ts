@@ -668,6 +668,87 @@ valid('family-4d-variables', [
   },
 ]);
 
+// Family 4e (MAN-93): the argument forms the parse accepts, and the ones the handlers used to
+// get wrong (a list of one is the argument, `$getField`'s long form needs its `input`).
+// A number in every state: `a` holds strings in the non-matching collections.
+const NUM = { $convert: { input: '$a', to: 'double', onError: 1 } };
+valid('family-4e-argument-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      atan2: { $atan2: [NUM, '$b'] },
+      atanBare: { $atan: NUM },
+      atanList: { $atan: [NUM] },
+      degrees: { $radiansToDegrees: [{ $degreesToRadians: [NUM] }] },
+      radiansBare: { $degreesToRadians: 180 },
+      nullIn: { $sin: '$missing' },
+      nullAtan2: { $atan2: ['$missing', NUM] },
+      toIntList: { $toInt: [NUM] },
+      toDouble: { $toDouble: '$missing' },
+      toBool: { $toBool: ['$a'] },
+      toBoolMissing: { $toBool: '$missing' },
+      toStringList: { $toString: ['$a'] },
+      typeString: { $type: '$s' },
+      typeList: { $type: ['$arr'] },
+      typeObject: { $type: '$o' },
+      typeMissing: { $type: '$missing' },
+      isNumberList: { $isNumber: ['$s'] },
+      isNumberString: { $isNumber: '$s' },
+      toDate: { $toDate: { $dateFromParts: { year: 2020 } } },
+      shortGetField: { $getField: 's' },
+      shortGetFieldList: { $getField: { $literal: 's' } },
+      longGetField: { $getField: { field: 'p', input: '$o' } },
+      getFieldInputNull: { $getField: { field: 'p', input: null } },
+      getFieldComputed: { $getField: { field: { $concat: ['', 's'] }, input: '$$CURRENT' } },
+      setField: { $setField: { field: 'q', input: '$o', value: '$a' } },
+      setFieldLiteral: { $setField: { field: { $literal: '$q' }, input: '$o', value: 1 } },
+      setFieldRemove: { $setField: { field: 'p', input: '$o', value: '$$REMOVE' } },
+      setFieldNullInput: { $setField: { field: 'q', input: null, value: 1 } },
+      mergeBare: { $mergeObjects: '$o' },
+      mergeList: { $mergeObjects: ['$o', { q: '$a' }] },
+      mergeNulls: { $mergeObjects: ['$o', null, '$missing'] },
+      mergeEmpty: { $mergeObjects: [] },
+      convert: { $convert: { input: '$a', to: 'string' } },
+      convertOnError: { $convert: { input: '$s', to: 'int', onError: -1 } },
+      convertOnNull: { $convert: { input: '$missing', to: 'int', onNull: '$a' } },
+      convertOrder: { $convert: { to: 'string', onNull: 'none', input: '$missing' } },
+    },
+  },
+]);
+// Variables bound by `$map` reach the operands of every operator in the family.
+valid('family-4e-variables', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      mapped: {
+        $map: {
+          input: '$arr',
+          as: 'e',
+          in: {
+            atan2: { $atan2: ['$$e', '$$e'] },
+            toInt: { $toInt: ['$$e'] },
+            type: { $type: [{ $toString: '$$e' }] },
+            converted: { $convert: { input: '$$e', to: 'string', onError: '$$e' } },
+            got: {
+              $getField: {
+                field: { $toString: '$$e' },
+                input: { $literal: { 1: 'one', 2: 'two' } },
+              },
+            },
+            set: { $setField: { field: 'k', input: { $literal: {} }, value: '$$e' } },
+            merged: { $mergeObjects: [{ k: '$$e' }, { $literal: { j: 1 } }] },
+          },
+        },
+      },
+      sorted: {
+        $let: { vars: { n: 0 }, in: { $isNumber: ['$$n'] } },
+      },
+    },
+  },
+]);
+
 // Every binder, nested in every nested-pipeline stage and at the top.
 for (const [binderName, binder] of Object.entries(BINDERS)) {
   const inner = [{ $project: { _id: 1, r: binder } }];
@@ -914,6 +995,40 @@ lazy('lazy/dateToString-format-number-field', [
 ]);
 lazy('lazy/dateToString-format-bad-specifier-field', [
   { $project: { x: { $dateToString: { date: '$d', format: { $concat: ['%', '$s'] } } } } },
+]);
+// Family 4e: the type or range of a value is only known per document, and `$convert`'s `to` and
+// `$getField`'s `field` are read per document too.
+lazy('lazy/sin-of-string-field', [{ $project: { x: { $sin: '$s' } } }]);
+lazy('lazy/asin-out-of-range-field', [{ $project: { x: { $asin: { $add: ['$a', 5] } } } }]);
+lazy('lazy/acosh-below-one-field', [{ $project: { x: { $acosh: { $subtract: ['$a', 5] } } } }]);
+lazy('lazy/atan2-string-field', [{ $project: { x: { $atan2: ['$a', '$s'] } } }]);
+lazy('lazy/toInt-of-string-field', [{ $project: { x: { $toInt: '$s' } } }]);
+lazy('lazy/toDouble-of-string-field', [{ $project: { x: { $toDouble: '$s' } } }]);
+lazy('lazy/toObjectId-of-string-field', [{ $project: { x: { $toObjectId: '$s' } } }]);
+lazy('lazy/toDate-of-string-field', [{ $project: { x: { $toDate: '$s' } } }]);
+lazy('lazy/toLong-of-object-field', [{ $project: { x: { $toLong: '$o' } } }]);
+lazy('lazy/convert-to-field', [{ $project: { x: { $convert: { input: '$a', to: '$s' } } } }]);
+lazy('lazy/convert-to-unknown-name-field-input', [
+  { $project: { x: { $convert: { input: '$a', to: 'bogus' } } } },
+]);
+lazy('lazy/convert-to-number-out-of-range', [
+  { $project: { x: { $convert: { input: '$a', to: 99 } } } },
+]);
+lazy('lazy/convert-to-object-field-input', [
+  { $project: { x: { $convert: { input: '$a', to: { type: 'int' } } } } },
+]);
+lazy('lazy/getField-field-number-field', [
+  { $project: { x: { $getField: { field: '$a', input: '$$ROOT' } } } },
+]);
+lazy('lazy/getField-field-number-constant', [
+  { $project: { x: { $getField: { field: 1, input: '$$ROOT' } } } },
+]);
+lazy('lazy/setField-input-number-field', [
+  { $project: { x: { $setField: { field: 'a', input: '$a', value: 1 } } } },
+]);
+lazy('lazy/mergeObjects-number-field', [{ $project: { x: { $mergeObjects: '$a' } } }]);
+lazy('lazy/mergeObjects-string-field-in-list', [
+  { $project: { x: { $mergeObjects: ['$o', '$s'] } } },
 ]);
 lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);

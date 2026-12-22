@@ -23,6 +23,9 @@
  *    are data. Operands are set in the order the server parses them, which is the order the
  *    walk descends in. `binds` lists the variables the operator binds INSIDE that operand,
  *    in order, and nothing else is in scope there beyond what the enclosing expression has.
+ *    An operand may carry a `check` (`constantOperand`): a rule the server applies once the
+ *    whole operator is parsed, which the walk runs after it has walked every operand, and
+ *    which the handler runs itself (`$setField`'s `field`, which must be a constant string).
  * 3. The handler `evalX(args, doc, vars, evaluate)` calls `parseX(args)` first, then
  *    evaluates only the operands it was given, and gets the variables it binds from
  *    `bound(vars, operand, values)`, one value per name in `operand.binds`. So the evaluator
@@ -323,6 +326,35 @@ export const parsers: Readonly<Record<string, ((args: unknown) => unknown) | und
   $dateToParts: date.parseDateToParts,
   $dateFromString: date.parseDateFromString,
   $dateToString: date.parseDateToString,
+  // Type conversion, object and trigonometry (MAN-93)
+  $toInt: typeConversion.parseToInt,
+  $toDouble: typeConversion.parseToDouble,
+  $toBool: typeConversion.parseToBool,
+  $toDate: typeConversion.parseToDate,
+  $toLong: typeConversion.parseToLong,
+  $toDecimal: typeConversion.parseToDecimal,
+  $toObjectId: typeConversion.parseToObjectId,
+  $type: typeConversion.parseType,
+  $isNumber: typeConversion.parseIsNumber,
+  $convert: typeConversion.parseConvert,
+  $getField: object.parseGetField,
+  $setField: object.parseSetField,
+  $mergeObjects: object.parseMergeObjects,
+  $sin: trigonometry.parseSin,
+  $cos: trigonometry.parseCos,
+  $tan: trigonometry.parseTan,
+  $asin: trigonometry.parseAsin,
+  $acos: trigonometry.parseAcos,
+  $atan: trigonometry.parseAtan,
+  $atan2: trigonometry.parseAtan2,
+  $sinh: trigonometry.parseSinh,
+  $cosh: trigonometry.parseCosh,
+  $tanh: trigonometry.parseTanh,
+  $asinh: trigonometry.parseAsinh,
+  $acosh: trigonometry.parseAcosh,
+  $atanh: trigonometry.parseAtanh,
+  $degreesToRadians: trigonometry.parseDegreesToRadians,
+  $radiansToDegrees: trigonometry.parseRadiansToDegrees,
   // Conditional and array exemplars (MAN-88)
   $cond: conditional.parseCond,
   $ifNull: conditional.parseIfNull,
