@@ -61,6 +61,25 @@ export function parseSortSpec(spec: unknown): void {
   }
 }
 
+/**
+ * The elements of a `partitionByFields` array (`$densify`, `$fill`): each a string, and a
+ * field name without a `$`. The array itself is checked by the stage, which names its own type.
+ */
+export function checkPartitionByFields(
+  stage: '$densify' | '$fill',
+  fields: unknown[] | undefined
+): void {
+  fields?.forEach((field, i) => {
+    if (typeof field !== 'string') {
+      throw stageError(
+        `BSON field '${stage}.partitionByFields.${i}' is the wrong type '${typeName(field)}', expected type 'string'`,
+        14
+      );
+    }
+    checkFieldName(field);
+  });
+}
+
 /** `$replaceRoot`: `{newRoot: <expression>}`. Returns the expression. */
 export function parseReplaceRootSpec(spec: unknown): unknown {
   if (!isPlainObject(spec)) {

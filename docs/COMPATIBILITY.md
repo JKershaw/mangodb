@@ -642,11 +642,7 @@ is matched.
 
 Known gaps in the parse:
 
-- The accumulators of a `$bucket` or `$bucketAuto` `output` are parsed when the stage runs, after
-  the stage's own checks, and a `$group` or window function inside a `$lookup` pipeline is parsed
-  only when a document reaches it (an empty outer input never runs it); a `$group` inside
-  `$facet` or `$unionWith` is parsed when that stage runs, which is always. `$top`, `$bottom`,
-  `$topN`, `$bottomN`, `$firstN`, `$lastN`, `$maxN`, `$minN`, `$median` and `$percentile` are not
+- `$top`, `$bottom`, `$topN`, `$bottomN`, `$firstN`, `$lastN`, `$maxN`, `$minN`, `$median` and `$percentile` are not
   implemented as accumulators at all (15952), and the other window functions' arguments
   (`$derivative`, `$shift`, `$expMovingAvg`, ...) are walked, though the rank functions' "take no other arguments" check (5371601) is not made.
 - A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
