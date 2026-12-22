@@ -169,6 +169,25 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Array, set and object-array operators are parsed at the command** (MAN-91, part of MAN-47).
+  The wrong number of arguments to `$size`, `$first`, `$last`, `$isArray`, `$reverseArray`,
+  `$arrayToObject`, `$objectToArray`, `$allElementsTrue`, `$anyElementTrue` (16020, exactly 1),
+  `$arrayElemAt`, `$in`, `$setDifference`, `$setIsSubset` (16020, exactly 2), `$slice`, `$range`
+  (28667, 2 to 3), `$indexOfArray` (28667, 2 to 4) and `$setEquals` (17045, at least 2), and a
+  malformed argument to `$firstN`, `$lastN` (5787801), `$minN`, `$maxN` (5787900), both with
+  5787901, 5787906, 5787907; `$zip` (34460-34467) and `$sortArray` (2942500-2942507, including a
+  `sortBy` that is not 1, -1 or a document of 1/-1 fields), are raised with the server's code,
+  message and prefix on an absent, empty or non-matching collection, in an untaken branch and in
+  `$expr`; so is an error inside any operand of these and of `$concatArrays`, `$setUnion` and
+  `$setIntersection`. Value-dependent errors (the type of an input, `n`, a `$range` step, an index)
+  stay per document. Valid input that used to misbehave is now read as on the server: a
+  one-element list is the argument (`{$size: ['$arr']}` used to count the list, `{$first:
+  ['$arr']}` returned the array), a bare `$setUnion`/`$setIntersection` argument no longer fails,
+  `$isArray` with a two-element list is refused (16020) instead of answering true, and a variable
+  from an enclosing `$map`, `$let` or `$filter` reaches `$size`, `$first`, `$last`, `$isArray`,
+  `$reverseArray`, `$arrayToObject`, `$objectToArray` and the other operands of the family that
+  dropped it. The `$firstN` family prints a non-object specification as the server does
+  (`[ "$a" ]`).
 - **String and regex operators are parsed at the command** (MAN-90, part of MAN-47). The wrong
   number of arguments to `$toUpper`, `$toLower`, `$strLenCP`, `$strLenBytes` (16020, exactly 1),
   `$strcasecmp`, `$split` (16020, exactly 2), `$substrCP`, `$substrBytes` (16020, exactly 3),

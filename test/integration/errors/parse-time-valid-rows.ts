@@ -404,6 +404,152 @@ valid('family-4b-literal-operands', [
   },
 ]);
 
+// Family 4c (MAN-91): the argument forms the server accepts for array, set and object-array
+// operators. A bare argument is a one-element list for the fixed-arity ones (`$size: '$arr'` and
+// `$size: ['$arr']` both read `arr`); `$concatArrays` and the set operators take any number;
+// `$slice`, `$range` and `$indexOfArray` take two to four; `$zip`, `$sortArray` and the N
+// operators take named parameters in any order. `arr` is an array in every state with
+// documents, and `o` an object. The server returns a set in an order of its own, so the set
+// operators' results are sorted before they are compared.
+valid('family-4c-argument-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      sizeBare: { $size: '$arr' },
+      sizeList: { $size: ['$arr'] },
+      elemAt: { $arrayElemAt: ['$arr', 0] },
+      elemAtNegative: { $arrayElemAt: ['$arr', -1] },
+      slice2: { $slice: ['$arr', 2] },
+      slice3: { $slice: ['$arr', 1, 1] },
+      concatNone: { $concatArrays: [] },
+      concatBare: { $concatArrays: ['$arr'] },
+      concatList: { $concatArrays: ['$arr', '$tags', [9]] },
+      inList: { $in: ['$a', '$arr'] },
+      firstBare: { $first: '$arr' },
+      firstList: { $first: ['$arr'] },
+      lastBare: { $last: '$arr' },
+      lastList: { $last: ['$arr'] },
+      indexOf2: { $indexOfArray: ['$arr', 2] },
+      indexOf3: { $indexOfArray: ['$arr', 2, 0] },
+      indexOf4: { $indexOfArray: ['$arr', 2, 0, 3] },
+      isArrayBare: { $isArray: '$arr' },
+      isArrayList: { $isArray: ['$arr'] },
+      isArrayLiteral: { $isArray: [[1, 2]] },
+      range2: { $range: [0, 3] },
+      range3: { $range: [0, 10, 5] },
+      reverseBare: { $reverseArray: '$arr' },
+      reverseList: { $reverseArray: ['$arr'] },
+      arrayToObjectBare: { $arrayToObject: { $literal: [['k', 1]] } },
+      arrayToObjectList: { $arrayToObject: [{ $literal: [{ k: 'a', v: 1 }] }] },
+      objectToArrayBare: { $objectToArray: '$o' },
+      objectToArrayList: { $objectToArray: ['$o'] },
+      unionNone: { $setUnion: [] },
+      unionBare: { $sortArray: { input: { $setUnion: ['$arr'] }, sortBy: 1 } },
+      unionList: { $sortArray: { input: { $setUnion: ['$arr', '$tags', [1]] }, sortBy: 1 } },
+      intersectionNone: { $setIntersection: [] },
+      intersectionList: {
+        $sortArray: { input: { $setIntersection: ['$arr', [2, 3]] }, sortBy: 1 },
+      },
+      difference: { $sortArray: { input: { $setDifference: ['$arr', [2]] }, sortBy: 1 } },
+      equalsTwo: { $setEquals: ['$arr', '$arr'] },
+      equalsThree: { $setEquals: ['$arr', '$arr', '$arr'] },
+      subset: { $setIsSubset: ['$arr', '$arr'] },
+      allBare: { $allElementsTrue: '$arr' },
+      allList: { $allElementsTrue: ['$arr'] },
+      anyBare: { $anyElementTrue: '$arr' },
+      anyList: { $anyElementTrue: ['$arr'] },
+    },
+  },
+]);
+valid('family-4c-named-parameters', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      zip: { $zip: { inputs: ['$arr', '$tags'] } },
+      zipLongest: {
+        $zip: { inputs: ['$arr', '$tags'], useLongestLength: true, defaults: [0, 'z'] },
+      },
+      zipLongestNoDefaults: { $zip: { inputs: ['$arr'], useLongestLength: true } },
+      zipReversed: {
+        $zip: { defaults: [0, 'z'], useLongestLength: true, inputs: ['$arr', '$tags'] },
+      },
+      zipLongestFalse: { $zip: { inputs: ['$arr'], useLongestLength: false } },
+      sortWhole: { $sortArray: { input: '$arr', sortBy: 1 } },
+      sortWholeDescending: { $sortArray: { input: '$arr', sortBy: -1 } },
+      sortReversed: { $sortArray: { sortBy: -1, input: '$arr' } },
+      sortByField: {
+        $sortArray: {
+          input: [
+            { x: 2, y: 1 },
+            { x: 1, y: 2 },
+          ],
+          sortBy: { x: 1 },
+        },
+      },
+      sortByTwoFields: {
+        $sortArray: {
+          input: [
+            { x: 1, y: 1 },
+            { x: 1, y: 2 },
+          ],
+          sortBy: { x: 1, y: -1 },
+        },
+      },
+      sortByDottedField: {
+        $sortArray: { input: [{ x: { y: 2 } }, { x: { y: 1 } }], sortBy: { 'x.y': 1 } },
+      },
+      sortByDollarField: { $sortArray: { input: '$arr', sortBy: { $x: 1 } } },
+      firstN: { $firstN: { n: 2, input: '$arr' } },
+      firstNReversed: { $firstN: { input: '$arr', n: 1 } },
+      lastN: { $lastN: { n: 2, input: '$arr' } },
+      minN: { $minN: { n: 2, input: '$arr' } },
+      maxN: { $maxN: { n: 2, input: '$arr' } },
+    },
+  },
+]);
+// Variables bound by `$map`, `$filter` and `$let` reach every operand of the family.
+valid('family-4c-variables', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      mapped: {
+        $map: {
+          input: '$arr',
+          as: 'e',
+          in: {
+            $size: [
+              {
+                $setUnion: [
+                  { $slice: [['$$e', '$$e', 3], '$$e'] },
+                  { $range: [0, '$$e'] },
+                  { $firstN: { n: '$$e', input: [1, 2, 3, 4, 5] } },
+                  { $zip: { inputs: [['$$e'], ['$$e']] } },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      sorted: {
+        $let: {
+          vars: { d: '$arr' },
+          in: { $sortArray: { input: '$$d', sortBy: -1 } },
+        },
+      },
+      filtered: {
+        $filter: {
+          input: '$arr',
+          as: 'v',
+          cond: { $in: ['$$v', { $concatArrays: [[1, 4], ['$$v']] }] },
+        },
+      },
+    },
+  },
+]);
+
 // Every binder, nested in every nested-pipeline stage and at the top.
 for (const [binderName, binder] of Object.entries(BINDERS)) {
   const inner = [{ $project: { _id: 1, r: binder } }];
@@ -561,6 +707,53 @@ lazy('lazy/replaceOne-find-number-field', [
 lazy('lazy/replaceAll-replacement-number-field', [
   { $project: { x: { $replaceAll: { input: '$s', find: 'a', replacement: '$a' } } } },
 ]);
+// Family 4c: the type of a value is only known per document, so a field of the wrong type is
+// not a parse error; nor is a value-dependent range (`n`, a step, an index).
+lazy('lazy/size-of-number-field', [{ $project: { x: { $size: '$a' } } }]);
+lazy('lazy/arrayElemAt-of-number-field', [{ $project: { x: { $arrayElemAt: ['$a', 0] } } }]);
+lazy('lazy/arrayElemAt-index-string-field', [
+  { $project: { x: { $arrayElemAt: ['$arr', '$s'] } } },
+]);
+lazy('lazy/slice-of-number-field', [{ $project: { x: { $slice: ['$a', 1] } } }]);
+lazy('lazy/slice-count-zero-field', [{ $project: { x: { $slice: ['$arr', 0, '$a'] } } }]);
+lazy('lazy/concatArrays-number-field', [{ $project: { x: { $concatArrays: ['$arr', '$a'] } } }]);
+lazy('lazy/in-second-number-field', [{ $project: { x: { $in: ['$a', '$b'] } } }]);
+lazy('lazy/first-of-number-field', [{ $project: { x: { $first: '$a' } } }]);
+lazy('lazy/indexOfArray-start-negative-field', [
+  { $project: { x: { $indexOfArray: ['$arr', 1, '$a'] } } },
+]);
+lazy('lazy/range-step-zero-field', [
+  { $project: { x: { $range: [0, 5, { $subtract: ['$a', '$a'] }] } } },
+]);
+lazy('lazy/range-start-string-field', [{ $project: { x: { $range: ['$s', 5] } } }]);
+lazy('lazy/reverseArray-of-number-field', [{ $project: { x: { $reverseArray: '$a' } } }]);
+lazy('lazy/arrayToObject-of-number-field', [{ $project: { x: { $arrayToObject: '$a' } } }]);
+lazy('lazy/arrayToObject-pair-of-numbers-field', [
+  { $project: { x: { $arrayToObject: [[['$a', '$b']]] } } },
+]);
+lazy('lazy/objectToArray-of-number-field', [{ $project: { x: { $objectToArray: '$a' } } }]);
+lazy('lazy/setUnion-number-field', [{ $project: { x: { $setUnion: ['$arr', '$a'] } } }]);
+lazy('lazy/setIntersection-number-field', [
+  { $project: { x: { $setIntersection: ['$arr', '$a'] } } },
+]);
+lazy('lazy/setDifference-number-field', [{ $project: { x: { $setDifference: ['$arr', '$a'] } } }]);
+lazy('lazy/setEquals-number-field', [{ $project: { x: { $setEquals: ['$arr', '$a'] } } }]);
+lazy('lazy/setIsSubset-number-field', [{ $project: { x: { $setIsSubset: ['$arr', '$a'] } } }]);
+lazy('lazy/allElementsTrue-number-field', [{ $project: { x: { $allElementsTrue: '$a' } } }]);
+lazy('lazy/anyElementTrue-number-field', [{ $project: { x: { $anyElementTrue: '$a' } } }]);
+lazy('lazy/zip-input-number-field', [{ $project: { x: { $zip: { inputs: ['$arr', '$a'] } } } }]);
+lazy('lazy/sortArray-input-number-field', [
+  { $project: { x: { $sortArray: { input: '$a', sortBy: 1 } } } },
+]);
+lazy('lazy/firstN-n-zero-field', [
+  { $project: { x: { $firstN: { n: { $subtract: ['$a', '$a'] }, input: '$arr' } } } },
+]);
+lazy('lazy/firstN-input-number-field', [{ $project: { x: { $firstN: { n: 1, input: '$a' } } } }]);
+lazy('lazy/lastN-n-string-field', [{ $project: { x: { $lastN: { n: '$s', input: '$arr' } } } }]);
+lazy('lazy/minN-n-fraction-field', [
+  { $project: { x: { $minN: { n: { $divide: ['$a', 2] }, input: '$arr' } } } },
+]);
+lazy('lazy/maxN-input-number-field', [{ $project: { x: { $maxN: { n: 1, input: '$a' } } } }]);
 lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
 lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);
