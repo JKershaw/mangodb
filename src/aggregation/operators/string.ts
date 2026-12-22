@@ -1,5 +1,10 @@
 /**
- * String expression operators.
+ * String and regex expression operators. Each has a parse function (the contract is at the top
+ * of `operators/index.ts`) that holds the argument checks the server makes when it parses the
+ * command, and names the operands; the handler parses, then evaluates. What stays in the
+ * handler needs a value: the type of an operand, and a regex or option that is only known
+ * once it is evaluated. A CONSTANT regex that does not compile is the server's optimizer
+ * (MAN-48), not a parse error, so `compileRegex` still raises it per document.
  */
 import type { Document } from '../../types.ts';
 import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
@@ -7,7 +12,201 @@ import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { assertSafeRegex } from '../../regex-guard.ts';
 import { convertToString } from './type-conversion.ts';
-import { isBSONRegExpLike, isObjectIdLike } from '../../bson-types.ts';
+import { isBSONRegExpLike, isLeafValue, isObjectIdLike } from '../../bson-types.ts';
+import { expressionParseError } from '../stage-errors.ts';
+import { argumentList, exactOperands, operand, type Operand } from '../operand.ts';
+
+export interface ConcatParsed {
+  values: Operand[];
+}
+export interface UnaryParsed {
+  value: Operand;
+}
+export interface SubstrParsed {
+  str: Operand;
+  start: Operand;
+  count: Operand;
+}
+export interface BinaryParsed {
+  left: Operand;
+  right: Operand;
+}
+export interface IndexOfParsed {
+  str: Operand;
+  substr: Operand;
+  /** Absent when not given: 0. */
+  start?: Operand;
+  end?: Operand;
+}
+export interface TrimParsed {
+  input: Operand;
+  /** Absent when not given: the default whitespace set. */
+  chars?: Operand;
+}
+export interface RegexParsed {
+  input: Operand;
+  regex: Operand;
+  options?: Operand;
+}
+export interface ReplaceParsed {
+  input: Operand;
+  find: Operand;
+  replacement: Operand;
+}
+
+/** The argument of a named-parameter operator, when it is an object (not a BSON value). */
+function namedArguments(args: unknown): Record<string, unknown> | undefined {
+  return typeof args === 'object' && args !== null && !Array.isArray(args) && !isLeafValue(args)
+    ? (args as Record<string, unknown>)
+    : undefined;
+}
+
+/** `{$concat: [a, b, ...]}` or `{$concat: a}`: any number of arguments; a bare one is one. */
+export function parseConcat(args: unknown): ConcatParsed {
+  return { values: argumentList(args).map((arg) => operand(arg)) };
+}
+
+/** `{$op: x}` or `{$op: [x]}`: exactly one argument. */
+function parseUnary(op: string, args: unknown): UnaryParsed {
+  return { value: exactOperands(op, args, 1)[0] };
+}
+export const parseToUpper = (args: unknown): UnaryParsed => parseUnary('$toUpper', args);
+export const parseToLower = (args: unknown): UnaryParsed => parseUnary('$toLower', args);
+export const parseStrLenCP = (args: unknown): UnaryParsed => parseUnary('$strLenCP', args);
+export const parseStrLenBytes = (args: unknown): UnaryParsed => parseUnary('$strLenBytes', args);
+
+/** `{$toString: x}` or `{$toString: [x]}`; its own count error (50723). */
+export function parseToString(args: unknown): UnaryParsed {
+  const list = argumentList(args);
+  if (list.length !== 1) {
+    throw expressionParseError(`$toString requires a single argument, got ${list.length}`, 50723);
+  }
+  return { value: operand(list[0]) };
+}
+
+function parseSubstr(op: string, args: unknown): SubstrParsed {
+  const [str, start, count] = exactOperands(op, args, 3);
+  return { str, start, count };
+}
+export const parseSubstrCP = (args: unknown): SubstrParsed => parseSubstr('$substrCP', args);
+export const parseSubstrBytes = (args: unknown): SubstrParsed => parseSubstr('$substrBytes', args);
+
+function parseBinary(op: string, args: unknown): BinaryParsed {
+  const [left, right] = exactOperands(op, args, 2);
+  return { left, right };
+}
+export const parseStrcasecmp = (args: unknown): BinaryParsed => parseBinary('$strcasecmp', args);
+export const parseSplit = (args: unknown): BinaryParsed => parseBinary('$split', args);
+
+/** `{$indexOfCP: [str, substr, start?, end?]}`: two to four arguments (28667). */
+function parseIndexOf(op: string, args: unknown): IndexOfParsed {
+  const list = argumentList(args);
+  if (list.length < 2 || list.length > 4) {
+    throw expressionParseError(
+      `Expression ${op} takes at least 2 arguments, and at most 4, but ${list.length} were passed in.`,
+      28667
+    );
+  }
+  return {
+    str: operand(list[0]),
+    substr: operand(list[1]),
+    start: list.length > 2 ? operand(list[2]) : undefined,
+    end: list.length > 3 ? operand(list[3]) : undefined,
+  };
+}
+export const parseIndexOfCP = (args: unknown): IndexOfParsed => parseIndexOf('$indexOfCP', args);
+export const parseIndexOfBytes = (args: unknown): IndexOfParsed =>
+  parseIndexOf('$indexOfBytes', args);
+
+/**
+ * `{$trim: {input, chars?}}` and its siblings. The server reads the keys in order and refuses
+ * an unknown one as it meets it; a missing `input` comes after.
+ */
+function parseTrim(op: string, args: unknown): TrimParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError(
+      `${op} only supports an object as an argument, found ${getBSONTypeName(args)}`,
+      50696
+    );
+  }
+  for (const key of Object.keys(named)) {
+    if (key !== 'input' && key !== 'chars') {
+      throw expressionParseError(`${op} found an unknown argument: ${key}`, 50694);
+    }
+  }
+  if (!('input' in named)) {
+    throw expressionParseError(`${op} requires an 'input' field`, 50695);
+  }
+  return {
+    input: operand(named.input),
+    chars: named.chars === undefined ? undefined : operand(named.chars),
+  };
+}
+export const parseTrimOp = (args: unknown): TrimParsed => parseTrim('$trim', args);
+export const parseLTrim = (args: unknown): TrimParsed => parseTrim('$ltrim', args);
+export const parseRTrim = (args: unknown): TrimParsed => parseTrim('$rtrim', args);
+
+/** `{$regexMatch: {input, regex, options?}}` and its siblings (51103, 31022-31024). */
+function parseRegexOperator(op: string, args: unknown): RegexParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError(
+      `${op} expects an object of named arguments but found: ${getBSONTypeName(args)}`,
+      51103
+    );
+  }
+  for (const key of Object.keys(named)) {
+    if (key !== 'input' && key !== 'regex' && key !== 'options') {
+      throw expressionParseError(`${op} found an unknown argument: ${key}`, 31024);
+    }
+  }
+  if (!('input' in named)) throw expressionParseError(`${op} requires 'input' parameter`, 31022);
+  if (!('regex' in named)) throw expressionParseError(`${op} requires 'regex' parameter`, 31023);
+  return {
+    input: operand(named.input),
+    regex: operand(named.regex),
+    options: named.options === undefined ? undefined : operand(named.options),
+  };
+}
+export const parseRegexMatch = (args: unknown): RegexParsed =>
+  parseRegexOperator('$regexMatch', args);
+export const parseRegexFind = (args: unknown): RegexParsed =>
+  parseRegexOperator('$regexFind', args);
+export const parseRegexFindAll = (args: unknown): RegexParsed =>
+  parseRegexOperator('$regexFindAll', args);
+
+/** `{$replaceOne: {input, find, replacement}}` and `$replaceAll` (51747-51751). */
+function parseReplace(op: string, args: unknown): ReplaceParsed {
+  const named = namedArguments(args);
+  if (named === undefined) {
+    throw expressionParseError(
+      `${op} requires an object as an argument, found: ${getBSONTypeName(args)}`,
+      51751
+    );
+  }
+  for (const key of Object.keys(named)) {
+    if (key !== 'input' && key !== 'find' && key !== 'replacement') {
+      throw expressionParseError(`${op} found an unknown argument: ${key}`, 51750);
+    }
+  }
+  if (!('input' in named)) {
+    throw expressionParseError(`${op} requires 'input' to be specified`, 51749);
+  }
+  if (!('find' in named)) {
+    throw expressionParseError(`${op} requires 'find' to be specified`, 51748);
+  }
+  if (!('replacement' in named)) {
+    throw expressionParseError(`${op} requires 'replacement' to be specified`, 51747);
+  }
+  return {
+    input: operand(named.input),
+    find: operand(named.find),
+    replacement: operand(named.replacement),
+  };
+}
+export const parseReplaceOne = (args: unknown): ReplaceParsed => parseReplace('$replaceOne', args);
+export const parseReplaceAll = (args: unknown): ReplaceParsed => parseReplace('$replaceAll', args);
 
 /**
  * Render a value the way the server prints BSON in error messages
@@ -46,14 +245,14 @@ function coerceToString(value: unknown): string {
 }
 
 export function evalConcat(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
   const values: string[] = [];
-  for (const a of args) {
-    const v = evaluate(a, doc, vars);
+  for (const a of parseConcat(args).values) {
+    const v = evaluate(a.expr, doc, vars);
     if (v === null || v === undefined) {
       return null;
     }
@@ -69,31 +268,31 @@ export function evalConcat(
 export function evalToUpper(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string {
-  return coerceToString(evaluate(args, doc)).toUpperCase();
+  return coerceToString(evaluate(parseToUpper(args).value.expr, doc, vars)).toUpperCase();
 }
 
 export function evalToLower(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string {
-  return coerceToString(evaluate(args, doc)).toLowerCase();
+  return coerceToString(evaluate(parseToLower(args).value.expr, doc, vars)).toLowerCase();
 }
 
 export function evalSubstrCP(
-  args: unknown[],
+  args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string {
-  const [strExpr, startExpr, countExpr] = args;
-  const str = evaluate(strExpr, doc);
-  const start = evaluate(startExpr, doc) as number;
-  const count = evaluate(countExpr, doc) as number;
+  const parsed = parseSubstrCP(args);
+  const str = evaluate(parsed.str.expr, doc, vars);
+  const start = evaluate(parsed.start.expr, doc, vars) as number;
+  const count = evaluate(parsed.count.expr, doc, vars) as number;
 
   const s = coerceToString(str);
   return s.substring(start, start + count);
@@ -102,10 +301,10 @@ export function evalSubstrCP(
 export function evalStrLenCP(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number {
-  const value = evaluate(args, doc);
+  const value = evaluate(parseStrLenCP(args).value.expr, doc, vars);
 
   if (typeof value !== 'string') {
     throw new MongoServerError(
@@ -118,14 +317,14 @@ export function evalStrLenCP(
 }
 
 export function evalSplit(
-  args: unknown[],
+  args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string[] | null {
-  const [strExpr, delimExpr] = args;
-  const str = evaluate(strExpr, doc);
-  const delim = evaluate(delimExpr, doc);
+  const parsed = parseSplit(args);
+  const str = evaluate(parsed.left.expr, doc, vars);
+  const delim = evaluate(parsed.right.expr, doc, vars);
 
   if (str === null || str === undefined || delim === null || delim === undefined) {
     return null;
@@ -200,6 +399,7 @@ function checkTrimArgs(
   input: unknown,
   charsExpr: unknown,
   doc: Document,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null | undefined {
   if (input === null || input === undefined) {
@@ -214,7 +414,7 @@ function checkTrimArgs(
   if (charsExpr === undefined) {
     return undefined;
   }
-  const chars = evaluate(charsExpr, doc);
+  const chars = evaluate(charsExpr, doc, vars);
   if (chars === null || chars === undefined) {
     return null;
   }
@@ -230,12 +430,12 @@ function checkTrimArgs(
 export function evalTrim(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { input: unknown; chars?: unknown };
-  const input = evaluate(spec.input, doc);
-  const chars = checkTrimArgs('$trim', input, spec.chars, doc, evaluate);
+  const parsed = parseTrimOp(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
+  const chars = checkTrimArgs('$trim', input, parsed.chars?.expr, doc, vars, evaluate);
   if (chars === null) {
     return null;
   }
@@ -256,12 +456,12 @@ export function evalTrim(
 export function evalLTrim(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { input: unknown; chars?: unknown };
-  const input = evaluate(spec.input, doc);
-  const chars = checkTrimArgs('$ltrim', input, spec.chars, doc, evaluate);
+  const parsed = parseLTrim(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
+  const chars = checkTrimArgs('$ltrim', input, parsed.chars?.expr, doc, vars, evaluate);
   if (chars === null) {
     return null;
   }
@@ -280,12 +480,12 @@ export function evalLTrim(
 export function evalRTrim(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { input: unknown; chars?: unknown };
-  const input = evaluate(spec.input, doc);
-  const chars = checkTrimArgs('$rtrim', input, spec.chars, doc, evaluate);
+  const parsed = parseRTrim(args);
+  const input = evaluate(parsed.input.expr, doc, vars);
+  const chars = checkTrimArgs('$rtrim', input, parsed.chars?.expr, doc, vars, evaluate);
   if (chars === null) {
     return null;
   }
@@ -304,10 +504,10 @@ export function evalRTrim(
 export function evalToString(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const value = evaluate(args, doc);
+  const value = evaluate(parseToString(args).value.expr, doc, vars);
 
   if (value === null || value === undefined) {
     return null;
@@ -318,16 +518,17 @@ export function evalToString(
 }
 
 export function evalIndexOfCP(
-  args: unknown[],
+  args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const [strExpr, substrExpr, startExpr, endExpr] = args;
-  const str = evaluate(strExpr, doc);
-  const substr = evaluate(substrExpr, doc);
-  const start = startExpr !== undefined ? (evaluate(startExpr, doc) as number) : 0;
-  const end = endExpr !== undefined ? (evaluate(endExpr, doc) as number) : undefined;
+  const parsed = parseIndexOfCP(args);
+  const str = evaluate(parsed.str.expr, doc, vars);
+  const substr = evaluate(parsed.substr.expr, doc, vars);
+  const start = parsed.start !== undefined ? (evaluate(parsed.start.expr, doc, vars) as number) : 0;
+  const end =
+    parsed.end !== undefined ? (evaluate(parsed.end.expr, doc, vars) as number) : undefined;
 
   if (str === null || str === undefined) {
     return null;
@@ -414,10 +615,11 @@ export function evalRegexFind(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): { match: string; idx: number; captures: string[] } | null {
-  const spec = args as { input: unknown; regex: unknown; options?: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const regex = evaluate(spec.regex, doc, vars);
-  const options = spec.options !== undefined ? evaluate(spec.options, doc, vars) : undefined;
+  const operands = parseRegexFind(args);
+  const input = evaluate(operands.input.expr, doc, vars);
+  const regex = evaluate(operands.regex.expr, doc, vars);
+  const options =
+    operands.options !== undefined ? evaluate(operands.options.expr, doc, vars) : undefined;
 
   const parsed = checkRegexArgs('$regexFind', input, regex, options);
   if (parsed === null) {
@@ -448,10 +650,11 @@ export function evalRegexFindAll(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): Array<{ match: string; idx: number; captures: string[] }> {
-  const spec = args as { input: unknown; regex: unknown; options?: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const regex = evaluate(spec.regex, doc, vars);
-  const options = spec.options !== undefined ? evaluate(spec.options, doc, vars) : undefined;
+  const operands = parseRegexFindAll(args);
+  const input = evaluate(operands.input.expr, doc, vars);
+  const regex = evaluate(operands.regex.expr, doc, vars);
+  const options =
+    operands.options !== undefined ? evaluate(operands.options.expr, doc, vars) : undefined;
 
   const parsed = checkRegexArgs('$regexFindAll', input, regex, options);
   if (parsed === null) {
@@ -489,10 +692,11 @@ export function evalRegexMatch(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): boolean {
-  const spec = args as { input: unknown; regex: unknown; options?: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const regex = evaluate(spec.regex, doc, vars);
-  const options = spec.options !== undefined ? evaluate(spec.options, doc, vars) : undefined;
+  const operands = parseRegexMatch(args);
+  const input = evaluate(operands.input.expr, doc, vars);
+  const regex = evaluate(operands.regex.expr, doc, vars);
+  const options =
+    operands.options !== undefined ? evaluate(operands.options.expr, doc, vars) : undefined;
 
   const parsed = checkRegexArgs('$regexMatch', input, regex, options);
   if (parsed === null) {
@@ -528,10 +732,10 @@ export function evalReplaceOne(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { input: unknown; find: unknown; replacement: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const find = evaluate(spec.find, doc, vars);
-  const replacement = evaluate(spec.replacement, doc, vars);
+  const operands = parseReplaceOne(args);
+  const input = evaluate(operands.input.expr, doc, vars);
+  const find = evaluate(operands.find.expr, doc, vars);
+  const replacement = evaluate(operands.replacement.expr, doc, vars);
 
   checkReplaceArg('$replaceOne', 'input', input, 10503904);
   checkReplaceArg('$replaceOne', 'find', find, 10503903);
@@ -559,10 +763,10 @@ export function evalReplaceAll(
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string | null {
-  const spec = args as { input: unknown; find: unknown; replacement: unknown };
-  const input = evaluate(spec.input, doc, vars);
-  const find = evaluate(spec.find, doc, vars);
-  const replacement = evaluate(spec.replacement, doc, vars);
+  const operands = parseReplaceAll(args);
+  const input = evaluate(operands.input.expr, doc, vars);
+  const find = evaluate(operands.find.expr, doc, vars);
+  const replacement = evaluate(operands.replacement.expr, doc, vars);
 
   checkReplaceArg('$replaceAll', 'input', input, 10503904);
   checkReplaceArg('$replaceAll', 'find', find, 10503903);
@@ -580,14 +784,14 @@ export function evalReplaceAll(
  * Returns: -1 if str1 < str2, 0 if equal, 1 if str1 > str2
  */
 export function evalStrcasecmp(
-  args: unknown[],
+  args: unknown,
   doc: Document,
   vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number {
-  const [str1Expr, str2Expr] = args;
-  const str1 = evaluate(str1Expr, doc, vars);
-  const str2 = evaluate(str2Expr, doc, vars);
+  const parsed = parseStrcasecmp(args);
+  const str1 = evaluate(parsed.left.expr, doc, vars);
+  const str2 = evaluate(parsed.right.expr, doc, vars);
 
   const s1 = coerceToString(str1);
   const s2 = coerceToString(str2);
@@ -606,10 +810,10 @@ export function evalStrcasecmp(
 export function evalStrLenBytes(
   args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number {
-  const value = evaluate(args, doc);
+  const value = evaluate(parseStrLenBytes(args).value.expr, doc, vars);
 
   if (typeof value !== 'string') {
     throw new MongoServerError(
@@ -626,16 +830,17 @@ export function evalStrLenBytes(
  * $indexOfBytes - Returns the byte index of first occurrence.
  */
 export function evalIndexOfBytes(
-  args: unknown[],
+  args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): number | null {
-  const [strExpr, substrExpr, startExpr, endExpr] = args;
-  const str = evaluate(strExpr, doc);
-  const substr = evaluate(substrExpr, doc);
-  const start = startExpr !== undefined ? (evaluate(startExpr, doc) as number) : 0;
-  const end = endExpr !== undefined ? (evaluate(endExpr, doc) as number) : undefined;
+  const parsed = parseIndexOfBytes(args);
+  const str = evaluate(parsed.str.expr, doc, vars);
+  const substr = evaluate(parsed.substr.expr, doc, vars);
+  const start = parsed.start !== undefined ? (evaluate(parsed.start.expr, doc, vars) as number) : 0;
+  const end =
+    parsed.end !== undefined ? (evaluate(parsed.end.expr, doc, vars) as number) : undefined;
 
   if (str === null || str === undefined) {
     return null;
@@ -681,15 +886,15 @@ export function evalIndexOfBytes(
  * $substrBytes - Returns substring by byte positions.
  */
 export function evalSubstrBytes(
-  args: unknown[],
+  args: unknown,
   doc: Document,
-  _vars: VariableContext | undefined,
+  vars: VariableContext | undefined,
   evaluate: EvaluateExpressionFn
 ): string {
-  const [strExpr, startExpr, countExpr] = args;
-  const str = evaluate(strExpr, doc);
-  const start = evaluate(startExpr, doc) as number;
-  const count = evaluate(countExpr, doc) as number;
+  const parsed = parseSubstrBytes(args);
+  const str = evaluate(parsed.str.expr, doc, vars);
+  const start = evaluate(parsed.start.expr, doc, vars) as number;
+  const count = evaluate(parsed.count.expr, doc, vars) as number;
 
   const strBytes = new TextEncoder().encode(coerceToString(str));
   const subBytes = strBytes.slice(start, start + count);
