@@ -1,0 +1,801 @@
+{
+ "literals": [
+  {
+   "n": 5,
+   "nl": null,
+   "arr": [
+    1,
+    2
+   ]
+  },
+  {
+   "n": 5,
+   "nl": null,
+   "arr": [
+    1,
+    2
+   ]
+  }
+ ],
+ "literal-payloads": [
+  {
+   "var": "$$no",
+   "op": {
+    "$nope": 1
+   },
+   "bad": {
+    "$arrayElemAt": [
+     [
+      1
+     ]
+    ]
+   },
+   "field": "$a",
+   "path": "$a..b"
+  },
+  {
+   "var": "$$no",
+   "op": {
+    "$nope": 1
+   },
+   "bad": {
+    "$arrayElemAt": [
+     [
+      1
+     ]
+    ]
+   },
+   "field": "$a",
+   "path": "$a..b"
+  }
+ ],
+ "let-names": [
+  {
+   "r": {
+    "alpha": 1,
+    "beta": 3,
+    "x1": "$$ROOT"
+   }
+  },
+  {
+   "r": {
+    "alpha": 4,
+    "beta": 3,
+    "x1": "$$ROOT"
+   }
+  }
+ ],
+ "getfield-names": [
+  {
+   "plain": "abc",
+   "withInput": "abc"
+  },
+  {
+   "plain": "def",
+   "withInput": "def"
+  }
+ ],
+ "as-names": [
+  {
+   "mapped": [
+    2,
+    3,
+    4
+   ],
+   "kept": [
+    2,
+    3
+   ],
+   "defaultThis": [
+    2,
+    3
+   ]
+  },
+  {
+   "mapped": [
+    5,
+    6
+   ],
+   "kept": [
+    4,
+    5
+   ],
+   "defaultThis": [
+    4,
+    5
+   ]
+  }
+ ],
+ "builtin-variables": [
+  {
+   "conditionallyRemoved": "kept",
+   "root": 1,
+   "current": 2,
+   "currentPath": 1
+  },
+  {
+   "root": 4,
+   "current": 2,
+   "currentPath": 2
+  }
+ ],
+ "addfields-and-set-use-variables": [
+  {
+   "fromRoot": 1,
+   "viaLet": 6
+  },
+  {
+   "fromRoot": 4,
+   "viaLet": 6
+  }
+ ],
+ "expr-binders": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 2
+  }
+ ],
+ "group-expression-keys": [
+  {
+   "_id": 2,
+   "n": 2
+  }
+ ],
+ "binder/let/in-top": [
+  {
+   "_id": 1,
+   "r": {
+    "word": "$$no",
+    "n": 4
+   }
+  },
+  {
+   "_id": 2,
+   "r": {
+    "word": "$$no",
+    "n": 4
+   }
+  }
+ ],
+ "binder/let/in-lookup": [
+  {
+   "_id": 1,
+   "j": [
+    {
+     "_id": 1,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    },
+    {
+     "_id": 2,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "j": [
+    {
+     "_id": 1,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    },
+    {
+     "_id": 2,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    }
+   ]
+  }
+ ],
+ "binder/let/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    },
+    {
+     "_id": 2,
+     "r": {
+      "word": "$$no",
+      "n": 4
+     }
+    }
+   ]
+  }
+ ],
+ "binder/let/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "r": {
+    "word": "$$no",
+    "n": 4
+   }
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "r": {
+    "word": "$$no",
+    "n": 4
+   }
+  }
+ ],
+ "binder/let/in-merge": {
+  "result": [],
+  "other": [
+   {
+    "_id": 1,
+    "k": "k1",
+    "v": 10,
+    "r": {
+     "word": "$$no",
+     "n": 4
+    }
+   },
+   {
+    "_id": 2,
+    "k": "k2",
+    "v": 20,
+    "r": {
+     "word": "$$no",
+     "n": 4
+    }
+   }
+  ]
+ },
+ "binder/map/in-top": [
+  {
+   "_id": 1,
+   "r": [
+    2,
+    4,
+    6
+   ]
+  },
+  {
+   "_id": 2,
+   "r": [
+    2,
+    4,
+    6
+   ]
+  }
+ ],
+ "binder/map/in-lookup": [
+  {
+   "_id": 1,
+   "j": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "j": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/map/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      4,
+      6
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/map/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "r": [
+    2,
+    4,
+    6
+   ]
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "r": [
+    2,
+    4,
+    6
+   ]
+  }
+ ],
+ "binder/map/in-merge": {
+  "result": [],
+  "other": [
+   {
+    "_id": 1,
+    "k": "k1",
+    "v": 10,
+    "r": [
+     2,
+     4,
+     6
+    ]
+   },
+   {
+    "_id": 2,
+    "k": "k2",
+    "v": 20,
+    "r": [
+     2,
+     4,
+     6
+    ]
+   }
+  ]
+ },
+ "binder/filter/in-top": [
+  {
+   "_id": 1,
+   "r": [
+    2,
+    3
+   ]
+  },
+  {
+   "_id": 2,
+   "r": [
+    2,
+    3
+   ]
+  }
+ ],
+ "binder/filter/in-lookup": [
+  {
+   "_id": 1,
+   "j": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      3
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "j": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      3
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      3
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/filter/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "r": [
+      2,
+      3
+     ]
+    },
+    {
+     "_id": 2,
+     "r": [
+      2,
+      3
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/filter/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "r": [
+    2,
+    3
+   ]
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "r": [
+    2,
+    3
+   ]
+  }
+ ],
+ "binder/filter/in-merge": {
+  "result": [],
+  "other": [
+   {
+    "_id": 1,
+    "k": "k1",
+    "v": 10,
+    "r": [
+     2,
+     3
+    ]
+   },
+   {
+    "_id": 2,
+    "k": "k2",
+    "v": 20,
+    "r": [
+     2,
+     3
+    ]
+   }
+  ]
+ },
+ "binder/reduce/in-top": [
+  {
+   "_id": 1,
+   "r": 16
+  },
+  {
+   "_id": 2,
+   "r": 16
+  }
+ ],
+ "binder/reduce/in-lookup": [
+  {
+   "_id": 1,
+   "j": [
+    {
+     "_id": 1,
+     "r": 16
+    },
+    {
+     "_id": 2,
+     "r": 16
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "j": [
+    {
+     "_id": 1,
+     "r": 16
+    },
+    {
+     "_id": 2,
+     "r": 16
+    }
+   ]
+  }
+ ],
+ "binder/reduce/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "r": 16
+    },
+    {
+     "_id": 2,
+     "r": 16
+    }
+   ]
+  }
+ ],
+ "binder/reduce/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "r": 16
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "r": 16
+  }
+ ],
+ "binder/reduce/in-merge": {
+  "result": [],
+  "other": [
+   {
+    "_id": 1,
+    "k": "k1",
+    "v": 10,
+    "r": 16
+   },
+   {
+    "_id": 2,
+    "k": "k2",
+    "v": 20,
+    "r": 16
+   }
+  ]
+ },
+ "binder/deep/in-top": [
+  {
+   "_id": 1,
+   "r": 6
+  },
+  {
+   "_id": 2,
+   "r": 6
+  }
+ ],
+ "binder/deep/in-lookup": [
+  {
+   "_id": 1,
+   "j": [
+    {
+     "_id": 1,
+     "r": 6
+    },
+    {
+     "_id": 2,
+     "r": 6
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "j": [
+    {
+     "_id": 1,
+     "r": 6
+    },
+    {
+     "_id": 2,
+     "r": 6
+    }
+   ]
+  }
+ ],
+ "binder/deep/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "r": 6
+    },
+    {
+     "_id": 2,
+     "r": 6
+    }
+   ]
+  }
+ ],
+ "binder/deep/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "r": 6
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "r": 6
+  }
+ ],
+ "binder/deep/in-merge": {
+  "result": [],
+  "other": [
+   {
+    "_id": 1,
+    "k": "k1",
+    "v": 10,
+    "r": 6
+   },
+   {
+    "_id": 2,
+    "k": "k2",
+    "v": 20,
+    "r": 6
+   }
+  ]
+ },
+ "binder/lookup-let/in-top": [
+  {
+   "_id": 1,
+   "joined": [
+    {
+     "v": 10
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "joined": [
+    {
+     "v": 20
+    }
+   ]
+  }
+ ],
+ "binder/lookup-let/in-lookup": [
+  {
+   "_id": 1,
+   "k": "k1",
+   "j": [
+    {
+     "_id": 1,
+     "joined": [
+      {
+       "v": 10
+      }
+     ]
+    },
+    {
+     "_id": 2,
+     "joined": [
+      {
+       "v": 20
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "_id": 2,
+   "k": "k2",
+   "j": [
+    {
+     "_id": 1,
+     "joined": [
+      {
+       "v": 10
+      }
+     ]
+    },
+    {
+     "_id": 2,
+     "joined": [
+      {
+       "v": 20
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/lookup-let/in-facet": [
+  {
+   "f": [
+    {
+     "_id": 1,
+     "joined": [
+      {
+       "v": 10
+      }
+     ]
+    },
+    {
+     "_id": 2,
+     "joined": [
+      {
+       "v": 20
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "binder/lookup-let/in-unionWith": [
+  {
+   "_id": 1
+  },
+  {
+   "_id": 1,
+   "joined": [
+    {
+     "v": 10
+    }
+   ]
+  },
+  {
+   "_id": 2
+  },
+  {
+   "_id": 2,
+   "joined": [
+    {
+     "v": 20
+    }
+   ]
+  }
+ ]
+}
