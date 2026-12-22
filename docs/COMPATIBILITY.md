@@ -334,7 +334,7 @@ Every method accepts these and does nothing with them, because none can change w
 
 | Option | Note |
 |--------|------|
-| `writeConcern` | Every write is acknowledged once the file is renamed into place |
+| `writeConcern` | Every write is acknowledged once it is on disk: the file is renamed into place (update, replace, delete), or the commit line of an appended batch is fsynced (insert) |
 | `readConcern` | Only `level` `local`, `available`, `majority` or `linearizable` (or no level); `snapshot` and the rest throw |
 | `readPreference` | One copy of the data |
 | `maxTimeMS` | No time limit is applied |

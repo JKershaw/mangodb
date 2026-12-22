@@ -326,7 +326,7 @@ function replaceUpsertDocument<T extends Document>(filter: Filter<T>, replacemen
 /**
  * MangoCollection - A file-based MongoDB-compatible collection.
  *
- * This class provides MongoDB Collection API methods backed by JSON file storage.
+ * This class provides MongoDB Collection API methods backed by NDJSON file storage (`src/collection-file.ts`).
  * It supports standard CRUD operations, indexing, bulk writes, and advanced queries
  * with full compatibility with the official MongoDB driver API.
  *
