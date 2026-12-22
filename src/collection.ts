@@ -469,7 +469,7 @@ export class MangoCollection<T extends Document = Document> {
    * it is streamed rather than readFile+JSON.parse because building the whole
    * file as one string throws RangeError past V8's max string length (~512MB),
    * which used to leave a large collection permanently unreadable and
-   * therefore unshrinkable. See src/stream-json.ts.
+   * therefore unshrinkable. See src/collection-file.ts.
    */
   private async readDocuments(): Promise<T[]> {
     const documents: T[] = [];
