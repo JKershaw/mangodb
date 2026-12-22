@@ -20,6 +20,7 @@ import { isLeafValue } from '../bson-types.ts';
 import { operators, parsers } from './operators/index.ts';
 import { operandsOf, checkVariableName } from './operand.ts';
 import {
+  EMPTY_FIELD_PATH,
   expressionParseError,
   formatBson,
   unknownOperatorError,
@@ -71,6 +72,15 @@ function checkPathSegments(path: string): void {
       );
     }
   }
+}
+
+/**
+ * A field name in a position that takes a path without a `$` (a `$sort` key, a `$densify`
+ * partition field): not empty, not ending in `.`, no empty or `$`-prefixed segment.
+ */
+export function checkFieldName(path: string): void {
+  if (path === '') throw expressionParseError(EMPTY_FIELD_PATH, 40352);
+  checkPathSegments(path);
 }
 
 /** `'$a.b'`, without its `$`. */
@@ -158,9 +168,6 @@ function walkOperator(op: string, args: unknown, scope: Scope): void {
 export function prepareExpression(expr: unknown, scope: Scope = EXPRESSION_SCOPE): void {
   walk(expr, scope, true);
 }
-
-/** The stages whose field values are expressions that `prepareStageExpressions` walks. */
-export const EXPRESSION_STAGES: ReadonlySet<string> = new Set(['$project', '$addFields', '$set']);
 
 /**
  * Parse the expressions of a `$project`, `$addFields` or `$set` specification. A value that

@@ -1166,4 +1166,137 @@ valid('accumulators/group-in-lookup-with-let', [
   SORT_ID,
 ]);
 
+// Stage preparation (MAN-95): every stage the command now parses before it runs, in a valid
+// form, at the top and nested in each nested-pipeline stage. The walk reads branches nobody
+// evaluated before, so these are the likeliest input for it to refuse wrongly.
+const STAGE_FORMS: Record<string, unknown[]> = {
+  'match-expr': [{ $match: { $expr: { $gte: [{ $ifNull: ['$a', '$v'] }, 0] } } }],
+  'match-filter': [{ $match: { $or: [{ a: { $in: [1, 4] } }, { v: { $in: [10] } }] } }],
+  sort: [{ $sort: { a: -1, v: 1, _id: 1 } }],
+  'limit-skip': [SORT_ID, { $skip: 0 }, { $limit: 5 }],
+  count: [{ $count: 'n' }],
+  unwind: [
+    SORT_ID,
+    { $unwind: { path: '$arr', preserveNullAndEmptyArrays: true, includeArrayIndex: 'i' } },
+  ],
+  replaceRoot: [
+    SORT_ID,
+    { $replaceRoot: { newRoot: { id: '$_id', word: { $literal: '$$nope' } } } },
+  ],
+  replaceWith: [
+    SORT_ID,
+    { $replaceWith: { $mergeObjects: [{ _id: '$_id' }, { z: { $literal: 1 } }] } },
+  ],
+  unset: [{ $unset: ['a', 'arr'] }],
+  sortByCount: [{ $sortByCount: { $ifNull: ['$k', 'none'] } }, { $sort: { _id: 1 } }],
+  'redact-descend': [
+    SORT_ID,
+    { $redact: { $cond: [{ $gte: [{ $ifNull: ['$a', 0] }, 0] }, '$$DESCEND', '$$PRUNE'] } },
+  ],
+  'redact-keep': [SORT_ID, { $redact: { $cond: [{ $eq: ['$k', 'k1'] }, '$$KEEP', '$$PRUNE'] } }],
+  bucket: [
+    {
+      $bucket: {
+        groupBy: { $ifNull: ['$a', '$v'] },
+        boundaries: [0, 5, 100],
+        default: 'other',
+        output: { n: { $sum: 1 } },
+      },
+    },
+  ],
+  bucketAuto: [
+    {
+      $bucketAuto: { groupBy: { $ifNull: ['$a', '$v'] }, buckets: 1, output: { n: { $sum: 1 } } },
+    },
+  ],
+  densify: [{ $densify: { field: 'b', range: { step: 1, bounds: 'full' } } }, SORT_ID],
+  fill: [
+    SORT_ID,
+    {
+      $fill: {
+        sortBy: { _id: 1 },
+        output: { k: { method: 'locf' }, w: { value: { $add: [1, 2] } } },
+      },
+    },
+  ],
+  setWindowFields: [
+    {
+      $setWindowFields: {
+        partitionBy: { $ifNull: ['$k', 'x'] },
+        sortBy: { _id: 1 },
+        output: {
+          total: {
+            $sum: { $ifNull: ['$a', '$v'] },
+            window: { documents: ['unbounded', 'current'] },
+          },
+          prev: { $shift: { output: '$_id', by: -1, default: 0 } },
+        },
+      },
+    },
+    SORT_ID,
+  ],
+  graphLookup: [
+    SORT_ID,
+    {
+      $graphLookup: {
+        from: OTHER,
+        startWith: '$k',
+        connectFromField: 'k',
+        connectToField: 'k',
+        as: 'g',
+        maxDepth: 0,
+        restrictSearchWithMatch: { v: { $gte: 0 } },
+      },
+    },
+  ],
+};
+for (const [form, stages] of Object.entries(STAGE_FORMS)) {
+  for (const [where, wrap] of Object.entries(WRAPPERS)) {
+    valid(`stage/${form}/${where}`, wrap(stages));
+  }
+}
+
+// A `$lookup` `let` name stays in scope in every pipeline nested in the lookup's own, and
+// `$$DESCEND` exists in a nested `$redact` (the server accepts all of these).
+const LET_USE = { $set: { seen: '$$kv' } };
+const LET_LOOKUP = (inner: unknown[]): unknown[] => [
+  SORT_ID,
+  { $lookup: { from: OTHER, let: { kv: '$k' }, pipeline: [SORT_ID, ...inner], as: 'j' } },
+];
+valid(
+  'scope/lookup-let-in-nested-lookup',
+  LET_LOOKUP([{ $lookup: { from: OTHER, pipeline: [SORT_ID, LET_USE], as: 'k' } }])
+);
+valid('scope/lookup-let-in-nested-facet', LET_LOOKUP([{ $facet: { f: [SORT_ID, LET_USE] } }]));
+valid(
+  'scope/lookup-let-in-nested-unionWith',
+  LET_LOOKUP([
+    { $unionWith: { coll: OTHER, pipeline: [SORT_ID, LET_USE] } },
+    { $sort: { _id: 1, seen: 1 } },
+  ])
+);
+valid(
+  'scope/lookup-let-in-nested-lookup-let',
+  LET_LOOKUP([
+    {
+      $lookup: {
+        from: OTHER,
+        let: { inner: '$$kv' },
+        pipeline: [SORT_ID, { $set: { seen: '$$inner' } }],
+        as: 'k',
+      },
+    },
+  ])
+);
+valid(
+  'scope/lookup-let-in-match-expr-of-facet',
+  LET_LOOKUP([{ $facet: { f: [{ $match: { $expr: { $eq: ['$k', '$$kv'] } } }] } }])
+);
+valid('scope/lookup-redact-descend', LET_LOOKUP([{ $redact: '$$DESCEND' }]));
+valid('scope/lookup-documents', [
+  SORT_ID,
+  { $project: { _id: 1 } },
+  { $lookup: { pipeline: [{ $documents: [{ x: 1 }, { x: 2 }] }, { $set: { y: '$x' } }], as: 'j' } },
+]);
+
 export const VALID_ROWS: readonly ValidRow[] = rows;
