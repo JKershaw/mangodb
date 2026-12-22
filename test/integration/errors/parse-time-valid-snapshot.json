@@ -1155,6 +1155,189 @@
    "year": 2021
   }
  ],
+ "family-4e-argument-forms": [
+  {
+   "atan2": 0.4636476090008061,
+   "atanBare": 0.7853981633974483,
+   "atanList": 0.7853981633974483,
+   "degrees": 1,
+   "radiansBare": 3.141592653589793,
+   "nullIn": null,
+   "nullAtan2": null,
+   "toIntList": 1,
+   "toDouble": null,
+   "toBool": true,
+   "toBoolMissing": null,
+   "toStringList": "1",
+   "typeString": "string",
+   "typeList": "array",
+   "typeObject": "object",
+   "typeMissing": "missing",
+   "isNumberList": false,
+   "isNumberString": false,
+   "toDate": "2020-01-01T00:00:00.000Z",
+   "shortGetField": "abc",
+   "shortGetFieldList": "abc",
+   "longGetField": 1,
+   "getFieldInputNull": null,
+   "getFieldComputed": "abc",
+   "setField": {
+    "p": 1,
+    "q": 1
+   },
+   "setFieldLiteral": {
+    "p": 1,
+    "$q": 1
+   },
+   "setFieldRemove": {},
+   "setFieldNullInput": null,
+   "mergeBare": {
+    "p": 1
+   },
+   "mergeList": {
+    "p": 1,
+    "q": 1
+   },
+   "mergeNulls": {
+    "p": 1
+   },
+   "mergeEmpty": {},
+   "convert": "1",
+   "convertOnError": -1,
+   "convertOnNull": 1,
+   "convertOrder": "none"
+  },
+  {
+   "atan2": 1.1071487177940904,
+   "atanBare": 1.3258176636680326,
+   "atanList": 1.3258176636680326,
+   "degrees": 4,
+   "radiansBare": 3.141592653589793,
+   "nullIn": null,
+   "nullAtan2": null,
+   "toIntList": 4,
+   "toDouble": null,
+   "toBool": true,
+   "toBoolMissing": null,
+   "toStringList": "4",
+   "typeString": "string",
+   "typeList": "array",
+   "typeObject": "object",
+   "typeMissing": "missing",
+   "isNumberList": false,
+   "isNumberString": false,
+   "toDate": "2020-01-01T00:00:00.000Z",
+   "shortGetField": "def",
+   "shortGetFieldList": "def",
+   "longGetField": 2,
+   "getFieldInputNull": null,
+   "getFieldComputed": "def",
+   "setField": {
+    "p": 2,
+    "q": 4
+   },
+   "setFieldLiteral": {
+    "p": 2,
+    "$q": 1
+   },
+   "setFieldRemove": {},
+   "setFieldNullInput": null,
+   "mergeBare": {
+    "p": 2
+   },
+   "mergeList": {
+    "p": 2,
+    "q": 4
+   },
+   "mergeNulls": {
+    "p": 2
+   },
+   "mergeEmpty": {},
+   "convert": "4",
+   "convertOnError": -1,
+   "convertOnNull": 4,
+   "convertOrder": "none"
+  }
+ ],
+ "family-4e-variables": [
+  {
+   "mapped": [
+    {
+     "atan2": 0.7853981633974483,
+     "toInt": 1,
+     "type": "string",
+     "converted": "1",
+     "got": "one",
+     "set": {
+      "k": 1
+     },
+     "merged": {
+      "k": 1,
+      "j": 1
+     }
+    },
+    {
+     "atan2": 0.7853981633974483,
+     "toInt": 2,
+     "type": "string",
+     "converted": "2",
+     "got": "two",
+     "set": {
+      "k": 2
+     },
+     "merged": {
+      "k": 2,
+      "j": 1
+     }
+    },
+    {
+     "atan2": 0.7853981633974483,
+     "toInt": 3,
+     "type": "string",
+     "converted": "3",
+     "set": {
+      "k": 3
+     },
+     "merged": {
+      "k": 3,
+      "j": 1
+     }
+    }
+   ],
+   "sorted": true
+  },
+  {
+   "mapped": [
+    {
+     "atan2": 0.7853981633974483,
+     "toInt": 4,
+     "type": "string",
+     "converted": "4",
+     "set": {
+      "k": 4
+     },
+     "merged": {
+      "k": 4,
+      "j": 1
+     }
+    },
+    {
+     "atan2": 0.7853981633974483,
+     "toInt": 5,
+     "type": "string",
+     "converted": "5",
+     "set": {
+      "k": 5
+     },
+     "merged": {
+      "k": 5,
+      "j": 1
+     }
+    }
+   ],
+   "sorted": true
+  }
+ ],
  "binder/let/in-top": [
   {
    "_id": 1,

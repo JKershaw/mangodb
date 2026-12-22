@@ -26,6 +26,7 @@ const OUTER_STR = { $toString: '$$outerVar' };
 /** A date, and one that reads the outer variable, for the date family's samples. */
 const DATE = new Date(Date.UTC(2020, 5, 15, 12, 30, 45, 123));
 const OUTER_DATE = { $cond: [{ $eq: ['$$outerVar', 1] }, DATE, DATE] };
+const HEX = { $literal: '5f0000000000000000000000' };
 
 const SAMPLES: Record<string, unknown[]> = {
   // Family 4d, date (MAN-92): a bare expression, a list of one and the named form, which
@@ -77,6 +78,56 @@ const SAMPLES: Record<string, unknown[]> = {
     { date: OUTER_DATE, format: { $concat: ['%Y', '-%m'] }, onNull: '$$outerVar' },
     { date: '$missing', onNull: { $toString: '$$outerVar' } },
   ],
+  // Family 4e, type conversion, object and trigonometry (MAN-93): a bare expression and a list
+  // of one are the same argument; `a` is 1 in DOC, which every trigonometric function accepts.
+  ...Object.fromEntries(
+    [
+      '$sin',
+      '$cos',
+      '$tan',
+      '$asin',
+      '$acos',
+      '$atan',
+      '$sinh',
+      '$cosh',
+      '$tanh',
+      '$asinh',
+      '$acosh',
+      '$atanh',
+      '$degreesToRadians',
+      '$radiansToDegrees',
+      '$toInt',
+      '$toDouble',
+      '$toBool',
+      '$toLong',
+      '$toDecimal',
+      '$type',
+      '$isNumber',
+    ].map((op) => [op, ['$a', ['$a'], '$$outerVar']])
+  ),
+  $atan2: [
+    ['$a', 1],
+    ['$a', '$$outerVar'],
+  ],
+  $toDate: [DATE, [DATE], OUTER_DATE],
+  $toObjectId: [HEX, [HEX], { $cond: [{ $eq: ['$$outerVar', 1] }, HEX, HEX] }],
+  $convert: [
+    { input: '$a', to: 'string' },
+    { input: '$$outerVar', to: 'string', onError: '$$outerVar', onNull: '$a' },
+    { input: '$missing', to: 'int', onNull: '$$outerVar' },
+    { to: { $concat: ['str', 'ing'] }, input: '$a', format: '$$outerVar', byteOrder: 'big' },
+  ],
+  $getField: [
+    'a',
+    { field: 'a', input: '$$ROOT' },
+    { field: { $concat: ['a', ''] }, input: { x: '$$outerVar', a: 1 } },
+  ],
+  $setField: [
+    { field: 'z', input: { a: '$a' }, value: '$$outerVar' },
+    { field: { $literal: '$z' }, input: '$$ROOT', value: { $add: ['$a', 1] } },
+    { value: '$$REMOVE', input: { a: '$a' }, field: 'a' },
+  ],
+  $mergeObjects: [[], { a: '$$outerVar' }, [{ a: '$a' }, { b: '$$outerVar' }, null]],
   $cond: [['$a', 1, 2], { if: '$a', then: 'yes', else: 'no' }, [0, 1, 2]],
   $ifNull: [
     ['$missing', '$a'],
@@ -328,6 +379,48 @@ describe('Expression parse contract', () => {
       }
     });
   }
+
+  it('$setField: the field check runs after the operands are walked, and again in the handler', () => {
+    // A value that is an unknown operator is raised before the field is judged (the server's order).
+    assert.throws(
+      () =>
+        prepareExpression({
+          $setField: { field: { $concat: ['a', 'b'] }, input: '$a', value: { $nope: 1 } },
+        }),
+      { code: 168 }
+    );
+    assert.throws(
+      () =>
+        prepareExpression({ $setField: { field: { $concat: ['a', 'b'] }, input: '$a', value: 1 } }),
+      { code: 4161106 }
+    );
+    // An undefined variable is that error, not a field path.
+    assert.throws(
+      () => prepareExpression({ $setField: { field: '$$no', input: '$a', value: 1 } }),
+      { code: 17276 }
+    );
+    // A variable a binder defines is a field path: the walk lets it by (the scope is known there),
+    // the server refuses it, and the handler does so when a document reaches it.
+    const bound = {
+      $let: { vars: { f: 'a' }, in: { $setField: { field: '$$f', input: '$a', value: 1 } } },
+    };
+    assert.throws(() => prepareExpression(bound), {
+      code: 4161108,
+      message:
+        "'$f' is a field path reference which is not allowed in this context. Did you mean {$literal: '$f'}?",
+    });
+    assert.throws(() => evaluateExpression(bound, { a: {} }), { code: 4161108 });
+  });
+
+  it('$getField: the long form needs its input, an operator-keyed object is the short form', () => {
+    assert.throws(() => prepareExpression({ $getField: { field: 'a' } }), { code: 3041703 });
+    prepareExpression({ $getField: { $literal: 'a' } });
+    assert.deepStrictEqual(
+      evaluateExpression({ $getField: { field: 'a', input: '$o' } }, { o: { a: 3 } }),
+      3
+    );
+    assert.deepStrictEqual(evaluateExpression({ $atan: ['$a'] }, { a: 0 }), 0);
+  });
 
   it('$let: the variables see the enclosing scope, not each other; the body sees them', () => {
     assert.deepStrictEqual(
