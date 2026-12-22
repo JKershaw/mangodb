@@ -15,6 +15,7 @@ import {
   MangoCursor,
   AggregationCursor,
 } from '@jkershaw/mangodb';
+import type { MangoClientOptions } from '@jkershaw/mangodb';
 import type { ObjectId } from 'bson';
 import type { Readable } from 'node:stream';
 
@@ -2135,3 +2136,14 @@ function testTypeExports() {
   // PipelineStage union type accepts all stage types
   const pipeline: PipelineStage[] = [matchStage, projectStage, sortStage, limitStage];
 }
+
+// =============================================================================
+// Client options (MAN-45)
+// =============================================================================
+
+expectType<MangoClient>(new MangoClient('./data'));
+expectType<MangoClient>(new MangoClient('./data', { warnOnCollectionSize: false }));
+expectType<MangoClient>(new MangoClient('./data', {}));
+expectAssignable<MangoClientOptions>({ warnOnCollectionSize: true });
+expectError(new MangoClient('./data', { warnOnCollectionSize: 'no' }));
+expectError(new MangoClient('./data', { warnOnCollectionSise: false }));

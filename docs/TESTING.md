@@ -434,6 +434,8 @@ beforeEach(async () => {
 });
 ```
 
+A collection that reaches 10,000 documents also makes MangoDB print a one-time process warning. If a test needs a fixture that large on purpose, pass `new MangoClient(dataDir, { warnOnCollectionSize: false })`; what it covers is under [Deviations](./COMPATIBILITY.md#deviations).
+
 ## CI Configuration
 
 ### GitHub Actions
