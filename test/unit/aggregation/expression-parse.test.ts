@@ -22,7 +22,72 @@ const SUB = { $literal: 'b' };
 const OUTER_STR = { $toString: '$$outerVar' };
 
 /** Valid arguments of every migrated operator, with a document they can run on. */
+/** A date, and one that reads the outer variable, for the date family's samples. */
+const DATE = new Date(Date.UTC(2020, 5, 15, 12, 30, 45, 123));
+const OUTER_DATE = { $cond: [{ $eq: ['$$outerVar', 1] }, DATE, DATE] };
+const DATE_PARTS = [
+  '$year',
+  '$month',
+  '$dayOfMonth',
+  '$hour',
+  '$minute',
+  '$second',
+  '$millisecond',
+  '$dayOfWeek',
+  '$dayOfYear',
+  '$week',
+  '$isoWeek',
+  '$isoWeekYear',
+  '$isoDayOfWeek',
+];
+
 const SAMPLES: Record<string, unknown[]> = {
+  // Family 4d, date (MAN-92): a bare expression, a list of one and the named form, which
+  // may hold a `timezone` operand the handlers of the other operators do not read.
+  ...Object.fromEntries(
+    DATE_PARTS.map((op) => [op, [DATE, [DATE], { date: DATE }, OUTER_DATE, { date: OUTER_DATE }]])
+  ),
+  $dateAdd: [
+    { startDate: DATE, unit: 'day', amount: 1 },
+    {
+      startDate: OUTER_DATE,
+      unit: { $concat: ['da', 'y'] },
+      amount: { $add: ['$$outerVar', 1] },
+      timezone: 'UTC',
+    },
+  ],
+  $dateSubtract: [
+    { startDate: DATE, unit: 'month', amount: 1 },
+    { startDate: OUTER_DATE, unit: 'day', amount: '$$outerVar' },
+  ],
+  $dateDiff: [
+    { startDate: DATE, endDate: OUTER_DATE, unit: 'day' },
+    {
+      startDate: OUTER_DATE,
+      endDate: DATE,
+      unit: 'week',
+      startOfWeek: { $concat: ['mon', 'day'] },
+    },
+  ],
+  $dateFromParts: [
+    { year: 2020, month: { $add: ['$$outerVar', 1] }, day: '$a', hour: 3, timezone: 'UTC' },
+    { isoWeekYear: 2020, isoWeek: '$a', isoDayOfWeek: { $add: ['$$outerVar', 1] } },
+  ],
+  $dateToParts: [
+    { date: DATE },
+    { date: OUTER_DATE, iso8601: true },
+    { date: DATE, iso8601: { $eq: ['$$outerVar', 1] }, timezone: 'UTC' },
+  ],
+  $dateFromString: [
+    { dateString: '2020-06-15T12:30:45Z' },
+    { dateString: { $concat: ['2020-06-15', 'T12:30:45Z'] }, onError: OUTER_DATE },
+    { dateString: '$missing', onNull: OUTER_DATE },
+  ],
+  $dateToString: [
+    { date: DATE },
+    { date: OUTER_DATE, format: { $concat: ['%Y', '-%m'] }, onNull: '$$outerVar' },
+    { date: '$missing', onNull: { $toString: '$$outerVar' } },
+  ],
   $cond: [['$a', 1, 2], { if: '$a', then: 'yes', else: 'no' }, [0, 1, 2]],
   $ifNull: [
     ['$missing', '$a'],

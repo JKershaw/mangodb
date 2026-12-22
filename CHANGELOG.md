@@ -169,6 +169,22 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Date operators are parsed at the command** (MAN-92, part of MAN-47). The wrong argument to
+  `$year`, `$month`, `$dayOfMonth`, `$hour`, `$minute`, `$second`, `$millisecond`, `$dayOfWeek`,
+  `$dayOfYear`, `$week`, `$isoWeek`, `$isoWeekYear`, `$isoDayOfWeek` (40536 for a list that is not
+  one long, 40539 for a missing `date`, 40535 for an unknown name), `$dateAdd`, `$dateSubtract`
+  (5166400-5166402), `$dateDiff` (5166301-5166305), `$dateFromParts` (40516, 40489, 40525, 40518,
+  40519), `$dateToParts` (40520, 40522, 40524), `$dateFromString` (40540-40542) and
+  `$dateToString` (18534, 18628, 18629) is raised with the server's code, message and prefix on an
+  absent, empty or non-matching collection, in an untaken branch and in `$expr`; so is an error
+  inside any operand of these, `timezone` included. Value-dependent errors (the type of a date,
+  `amount`, `unit` or a part, a format character) stay per document. Valid input that used to
+  misbehave is now read as on the server: the extractors accept a list of one and `{date: ...}`
+  (they used to read the list or the object as a value and fail), and `$dateToParts` evaluates
+  `iso8601` (a field or expression; a non-boolean value is 40521, a null one answers null) where
+  it used to read the expression itself as true. A `timezone` is still not honoured: it is parsed
+  and ignored as before, and the extractors refuse it. See
+  [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Array, set and object-array operators are parsed at the command** (MAN-91, part of MAN-47).
   The wrong number of arguments to `$size`, `$first`, `$last`, `$isArray`, `$reverseArray`,
   `$arrayToObject`, `$objectToArray`, `$allElementsTrue`, `$anyElementTrue` (16020, exactly 1),

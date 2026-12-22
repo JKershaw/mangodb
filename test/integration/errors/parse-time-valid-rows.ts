@@ -550,6 +550,137 @@ valid('family-4c-variables', [
   },
 ]);
 
+// Family 4d (MAN-92): the argument forms the server accepts for the date operators. The
+// extractors take a bare expression, a list of one and `{date}` (a first key that starts with `$`
+// is an expression, not the named form); the others take named parameters in any order, and
+// `timezone: 'UTC'` is read as UTC on the server and ignored here, which is the same answer. The
+// dates are built with `$dateFromParts`, since the documents hold none.
+const DATE_AT = {
+  $dateFromParts: {
+    year: 2020,
+    month: 6,
+    day: 15,
+    hour: 12,
+    minute: 30,
+    second: 45,
+    millisecond: 123,
+  },
+};
+// `s` is a string in every state with documents, so its length is an integer on all of them.
+const LEN = { $strLenCP: '$s' };
+valid('family-4d-extractor-forms', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      ...Object.fromEntries(
+        [
+          '$year',
+          '$month',
+          '$dayOfMonth',
+          '$hour',
+          '$minute',
+          '$second',
+          '$millisecond',
+          '$dayOfWeek',
+          '$dayOfYear',
+          '$week',
+          '$isoWeek',
+          '$isoWeekYear',
+          '$isoDayOfWeek',
+        ].flatMap((op) => [
+          [`${op.slice(1)}Bare`, { [op]: DATE_AT }],
+          [`${op.slice(1)}List`, { [op]: [DATE_AT] }],
+          [`${op.slice(1)}Named`, { [op]: { date: DATE_AT } }],
+          [`${op.slice(1)}Null`, { [op]: null }],
+          [`${op.slice(1)}Missing`, { [op]: { date: '$missing' } }],
+        ])
+      ),
+    },
+  },
+]);
+valid('family-4d-named-parameters', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      add: { $dateAdd: { startDate: DATE_AT, unit: 'day', amount: LEN } },
+      addReordered: { $dateAdd: { amount: 2, unit: 'month', startDate: DATE_AT, timezone: 'UTC' } },
+      addMissing: { $dateAdd: { startDate: '$missing', unit: 'day', amount: 1 } },
+      subtract: { $dateSubtract: { startDate: DATE_AT, unit: 'hour', amount: LEN } },
+      subtractQuarter: { $dateSubtract: { unit: 'quarter', amount: 1, startDate: DATE_AT } },
+      diff: {
+        $dateDiff: {
+          startDate: DATE_AT,
+          endDate: { $dateAdd: { startDate: DATE_AT, unit: 'day', amount: LEN } },
+          unit: 'hour',
+        },
+      },
+      diffWeek: {
+        $dateDiff: {
+          unit: 'week',
+          startOfWeek: 'monday',
+          endDate: { $dateAdd: { startDate: DATE_AT, unit: 'day', amount: 10 } },
+          startDate: DATE_AT,
+          timezone: 'UTC',
+        },
+      },
+      fromParts: { $dateFromParts: { year: 2020, month: LEN, day: 2, hour: 3 } },
+      fromPartsReordered: { $dateFromParts: { day: 2, month: 3, year: 2021, timezone: 'UTC' } },
+      fromPartsIso: { $dateFromParts: { isoWeekYear: 2020, isoWeek: LEN, isoDayOfWeek: 2 } },
+      fromPartsIsoOnly: { $dateFromParts: { isoWeekYear: 2020 } },
+      toParts: { $dateToParts: { date: DATE_AT } },
+      toPartsIso: { $dateToParts: { date: DATE_AT, iso8601: true } },
+      toPartsIsoField: { $dateToParts: { iso8601: { $eq: ['$a', 1] }, date: DATE_AT } },
+      toPartsIsoFalse: { $dateToParts: { date: DATE_AT, iso8601: false, timezone: 'UTC' } },
+      toPartsMissing: { $dateToParts: { date: '$missing' } },
+      fromString: { $dateFromString: { dateString: '2020-06-15T12:30:45.123Z' } },
+      fromStringReordered: {
+        $dateFromString: {
+          onError: DATE_AT,
+          dateString: { $concat: ['2020-06-15', 'T12:30:45Z'] },
+        },
+      },
+      fromStringOnNull: { $dateFromString: { dateString: '$missing', onNull: DATE_AT } },
+      fromStringOnError: { $dateFromString: { dateString: '$s', onError: 'bad' } },
+      toString: { $dateToString: { date: DATE_AT } },
+      toStringFormat: { $dateToString: { format: '%Y-%m-%d', date: DATE_AT } },
+      toStringOnNull: { $dateToString: { date: '$missing', onNull: '$s' } },
+      toStringMissing: { $dateToString: { date: '$missing' } },
+    },
+  },
+]);
+// Variables bound by `$map`, `$filter` and `$let` reach every operand of the family.
+valid('family-4d-variables', [
+  SORT_ID,
+  {
+    $project: {
+      _id: 0,
+      mapped: {
+        $map: {
+          input: '$arr',
+          as: 'e',
+          in: {
+            $dateToString: {
+              format: '%d',
+              date: {
+                $dateAdd: {
+                  startDate: { $dateFromParts: { year: 2020, month: '$$e', day: '$$e' } },
+                  unit: 'day',
+                  amount: '$$e',
+                },
+              },
+            },
+          },
+        },
+      },
+      year: {
+        $let: { vars: { y: 2021 }, in: { $year: { date: { $dateFromParts: { year: '$$y' } } } } },
+      },
+    },
+  },
+]);
+
 // Every binder, nested in every nested-pipeline stage and at the top.
 for (const [binderName, binder] of Object.entries(BINDERS)) {
   const inner = [{ $project: { _id: 1, r: binder } }];
@@ -754,6 +885,49 @@ lazy('lazy/minN-n-fraction-field', [
   { $project: { x: { $minN: { n: { $divide: ['$a', 2] }, input: '$arr' } } } },
 ]);
 lazy('lazy/maxN-input-number-field', [{ $project: { x: { $maxN: { n: 1, input: '$a' } } } }]);
+// Family 4d: the type of a value (a date, `amount`, a part, a unit, a format) is only known per
+// document, so a field of the wrong type is not a parse error.
+lazy('lazy/year-of-string-field', [{ $project: { x: { $year: '$s' } } }]);
+lazy('lazy/year-named-of-string-field', [{ $project: { x: { $year: { date: '$s' } } } }]);
+lazy('lazy/isoWeek-of-number-field', [{ $project: { x: { $isoWeek: ['$a'] } } }]);
+lazy('lazy/dateAdd-start-date-string-field', [
+  { $project: { x: { $dateAdd: { startDate: '$s', unit: 'day', amount: 1 } } } },
+]);
+lazy('lazy/dateAdd-unit-field', [
+  { $project: { x: { $dateAdd: { startDate: '$d', unit: '$s', amount: 1 } } } },
+]);
+lazy('lazy/dateSubtract-amount-string-field', [
+  { $project: { x: { $dateSubtract: { startDate: '$d', unit: 'day', amount: '$s' } } } },
+]);
+lazy('lazy/dateDiff-end-date-number-field', [
+  { $project: { x: { $dateDiff: { startDate: '$d', endDate: '$a', unit: 'day' } } } },
+]);
+lazy('lazy/dateDiff-start-of-week-field', [
+  {
+    $project: {
+      x: { $dateDiff: { startDate: '$d', endDate: '$d', unit: 'week', startOfWeek: '$s' } },
+    },
+  },
+]);
+lazy('lazy/dateFromParts-year-string-field', [
+  { $project: { x: { $dateFromParts: { year: '$s' } } } },
+]);
+lazy('lazy/dateFromParts-month-out-of-range-field', [
+  { $project: { x: { $dateFromParts: { year: 2020, month: { $multiply: ['$a', 100000] } } } } },
+]);
+lazy('lazy/dateToParts-date-number-field', [{ $project: { x: { $dateToParts: { date: '$a' } } } }]);
+lazy('lazy/dateToParts-iso8601-number-field', [
+  { $project: { x: { $dateToParts: { date: '$d', iso8601: '$a' } } } },
+]);
+lazy('lazy/dateFromString-date-string-number-field', [
+  { $project: { x: { $dateFromString: { dateString: '$a' } } } },
+]);
+lazy('lazy/dateToString-format-number-field', [
+  { $project: { x: { $dateToString: { date: '$d', format: '$a' } } } },
+]);
+lazy('lazy/dateToString-format-bad-specifier-field', [
+  { $project: { x: { $dateToString: { date: '$d', format: { $concat: ['%', '$s'] } } } } },
+]);
 lazy('lazy/literal-hides-operator', [{ $project: { x: { $literal: { $arrayElemAt: [[1]] } } } }]);
 lazy('lazy/literal-hides-variable', [{ $project: { x: { $literal: '$$no' } } }]);
 lazy('lazy/literal-hides-filter', [{ $project: { x: { $literal: { a: { $in: 1 } } } } }]);

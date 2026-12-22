@@ -36,7 +36,7 @@ export const OWNERS = {
   'MAN-89': 'piece 4: family 4a, arithmetic / comparison / boolean operators',
   'MAN-90': 'piece 5: family 4b, string and regex operators',
   'MAN-91': 'piece 6: family 4c, array and set operators',
-  'piece-7': 'piece 7: family 4d, date operators',
+  'MAN-92': 'piece 7: family 4d, date operators',
   'piece-8': 'piece 8: family 4e, type conversion, object and trigonometry',
   'piece-9': 'piece 9: family 4f, accumulators: $group, windows, $project',
   'piece-10': 'piece 10: stage preparation, nested pipelines, scope',
@@ -2066,7 +2066,7 @@ for (const [label, arg] of [
 }
 
 /** The children of an operator are parsed: an unknown operator, and an undefined variable. */
-function childRows(op: string, wrap: (child: unknown) => unknown): void {
+function childRows(op: string, wrap: (child: unknown) => unknown, tag = ''): void {
   for (const [label, child, code, codeName, message] of [
     [
       'unknown-operator-child',
@@ -2077,7 +2077,7 @@ function childRows(op: string, wrap: (child: unknown) => unknown): void {
     ],
     ['undefined-variable-child', '$$no', 17276, loc(17276), NO],
   ] as const) {
-    const id = `${op.slice(1)}-${label}`;
+    const id = `${op.slice(1)}${tag === '' ? '' : `-${tag}`}-${label}`;
     stageRow(id, { [op]: wrap(child) }, [`operator:${op}`], code, codeName, message);
     exprRow(id, { [op]: wrap(child) }, [`operator:${op}`], code, codeName, message);
   }
@@ -2284,6 +2284,391 @@ for (const [label, expr, code, message] of [
     'cannot specify defaults unless useLongestLength is true',
   ],
   ['firstN', { $firstN: { input: '$a' } }, 5787906, "Missing value for 'n'"],
+] as const) {
+  stageRow(
+    `${label}-in-untaken-cond-branch`,
+    { $cond: [true, 1, expr] },
+    ['operator:$cond', `operator:$${label}`],
+    code,
+    loc(code),
+    message
+  );
+}
+
+// ---- Family 4d: date operators (MAN-92) -----------------------------------------------------
+//
+// Probed on a server (mongod 8.2.4 locally, mongo:8.3 in CI), on an empty collection, in a
+// `$project` field position and in `$expr`. What the server checks at parse is the shape of the
+// argument (an array of one, a bare expression or `{date, timezone}` for the extractors, 40535-40539
+// and 40536; an object with the right names for the others), which names are present, and the
+// children of every operator. What it leaves to the document, so it stays in the handlers: the
+// type of a value (`amount`, `year`, `format`, `iso8601`, a date). A CONSTANT argument that is
+// wrong (a `unit` that is not a time unit, a `timezone` that does not exist, `startOfWeek`, a
+// `year` that is not an integer) is refused when the pipeline is optimized, under "Failed to
+// optimize pipeline", which is MAN-48; the format string is only read per document. Every row
+// here uses a field path where it names a value. MangoDB has no time zones: `timezone` is
+// parsed (its operand is walked) and the handlers that never read it keep ignoring it.
+
+const DATE_PARTS = [
+  '$year',
+  '$month',
+  '$dayOfMonth',
+  '$hour',
+  '$minute',
+  '$second',
+  '$millisecond',
+  '$dayOfWeek',
+  '$dayOfYear',
+  '$week',
+  '$isoWeek',
+  '$isoWeekYear',
+  '$isoDayOfWeek',
+];
+for (const op of DATE_PARTS) {
+  for (const [label, arg, code, message] of [
+    [
+      'no-arguments',
+      [],
+      40536,
+      `${op} accepts exactly one argument if given an array, but was given 0`,
+    ],
+    [
+      'two-arguments',
+      ['$a', '$b'],
+      40536,
+      `${op} accepts exactly one argument if given an array, but was given 2`,
+    ],
+    ['empty-object', {}, 40539, `missing 'date' argument to ${op}, provided: ${op}: {}`],
+    [
+      'timezone-without-date',
+      { timezone: '$a' },
+      40539,
+      `missing 'date' argument to ${op}, provided: ${op}: { timezone: "$a" }`,
+    ],
+    ['unknown-argument', { date: '$a', x: 1 }, 40535, `unrecognized option to ${op}: "x"`],
+    [
+      'unknown-argument-before-date',
+      { x: 1, date: '$a' },
+      40535,
+      `unrecognized option to ${op}: "x"`,
+    ],
+    [
+      'dollar-key-beside-date',
+      { date: '$a', $add: 1 },
+      40535,
+      `unrecognized option to ${op}: "$add"`,
+    ],
+  ] as const) {
+    const id = `${op.slice(1)}-${label}`;
+    stageRow(id, { [op]: arg }, [`operator:${op}`], code, loc(code), message);
+    exprRow(id, { [op]: arg }, [`operator:${op}`], code, loc(code), message);
+  }
+}
+for (const op of ['$year', '$isoWeekYear']) {
+  childRows(op, (child) => child, 'bare');
+  childRows(op, (child) => [child], 'list');
+  childRows(op, (child) => ({ date: child }), 'date');
+  childRows(op, (child) => ({ date: '$a', timezone: child }), 'timezone');
+}
+
+const DATE_ARITHMETIC = ['$dateAdd', '$dateSubtract'];
+namedRows(DATE_ARITHMETIC, (op) => [
+  ['bare-argument', '$a', 5166400, `${op} expects an object as its argument`],
+  ['array-argument', ['$a'], 5166400, `${op} expects an object as its argument`],
+  ['number-argument', 1, 5166400, `${op} expects an object as its argument`],
+  ['null-argument', null, 5166400, `${op} expects an object as its argument`],
+  ['empty-object', {}, 5166402, `${op} requires startDate, unit, and amount to be present`],
+  [
+    'only-start-date',
+    { startDate: '$a' },
+    5166402,
+    `${op} requires startDate, unit, and amount to be present`,
+  ],
+  [
+    'no-amount',
+    { startDate: '$a', unit: '$b' },
+    5166402,
+    `${op} requires startDate, unit, and amount to be present`,
+  ],
+  [
+    'no-unit',
+    { startDate: '$a', amount: '$b' },
+    5166402,
+    `${op} requires startDate, unit, and amount to be present`,
+  ],
+  [
+    'no-start-date',
+    { unit: '$a', amount: '$b' },
+    5166402,
+    `${op} requires startDate, unit, and amount to be present`,
+  ],
+  [
+    'unknown-argument',
+    { startDate: '$a', unit: 'day', amount: '$b', x: 1 },
+    5166401,
+    `Unrecognized argument to ${op}: x. Expected arguments are startDate, unit, amount, and optionally timezone.`,
+  ],
+  [
+    'unknown-argument-only',
+    { x: 1 },
+    5166401,
+    `Unrecognized argument to ${op}: x. Expected arguments are startDate, unit, amount, and optionally timezone.`,
+  ],
+  [
+    'dollar-key',
+    { $add: ['$a', 1] },
+    5166401,
+    `Unrecognized argument to ${op}: $add. Expected arguments are startDate, unit, amount, and optionally timezone.`,
+  ],
+]);
+for (const op of DATE_ARITHMETIC) {
+  childRows(op, (child) => ({ startDate: child, unit: '$b', amount: '$c' }), 'startDate');
+  childRows(op, (child) => ({ startDate: '$a', unit: child, amount: '$c' }), 'unit');
+  childRows(op, (child) => ({ startDate: '$a', unit: '$b', amount: child }), 'amount');
+  childRows(
+    op,
+    (child) => ({ startDate: '$a', unit: '$b', amount: '$c', timezone: child }),
+    'timezone'
+  );
+}
+
+namedRows(['$dateDiff'], () => [
+  ['bare-argument', '$a', 5166301, '$dateDiff only supports an object as its argument'],
+  ['array-argument', ['$a'], 5166301, '$dateDiff only supports an object as its argument'],
+  ['null-argument', null, 5166301, '$dateDiff only supports an object as its argument'],
+  ['empty-object', {}, 5166303, "Missing 'startDate' parameter to $dateDiff"],
+  ['no-end-date', { startDate: '$a' }, 5166304, "Missing 'endDate' parameter to $dateDiff"],
+  ['no-unit', { startDate: '$a', endDate: '$b' }, 5166305, "Missing 'unit' parameter to $dateDiff"],
+  [
+    'no-end-date-with-unit',
+    { startDate: '$a', unit: '$b' },
+    5166304,
+    "Missing 'endDate' parameter to $dateDiff",
+  ],
+  [
+    'no-start-date-with-end-date',
+    { endDate: '$a', unit: '$b' },
+    5166303,
+    "Missing 'startDate' parameter to $dateDiff",
+  ],
+  [
+    'only-unit',
+    { unit: '$b', startOfWeek: '$c' },
+    5166303,
+    "Missing 'startDate' parameter to $dateDiff",
+  ],
+  [
+    'unknown-argument',
+    { startDate: '$a', endDate: '$b', unit: 'day', x: 1 },
+    5166302,
+    'Unrecognized argument to $dateDiff: x',
+  ],
+  ['unknown-argument-only', { x: 1 }, 5166302, 'Unrecognized argument to $dateDiff: x'],
+  ['dollar-key', { $add: 1 }, 5166302, 'Unrecognized argument to $dateDiff: $add'],
+]);
+childRows('$dateDiff', (child) => ({ startDate: child, endDate: '$b', unit: '$c' }), 'startDate');
+childRows('$dateDiff', (child) => ({ startDate: '$a', endDate: child, unit: '$c' }), 'endDate');
+childRows('$dateDiff', (child) => ({ startDate: '$a', endDate: '$b', unit: child }), 'unit');
+childRows(
+  '$dateDiff',
+  (child) => ({ startDate: '$a', endDate: '$b', unit: '$c', startOfWeek: child }),
+  'startOfWeek'
+);
+childRows(
+  '$dateDiff',
+  (child) => ({ startDate: '$a', endDate: '$b', unit: '$c', timezone: child }),
+  'timezone'
+);
+
+namedRows(['$dateFromParts'], () => [
+  ['bare-argument', '$a', 40519, '$dateFromParts only supports an object as its argument'],
+  ['array-argument', ['$a'], 40519, '$dateFromParts only supports an object as its argument'],
+  ['null-argument', null, 40519, '$dateFromParts only supports an object as its argument'],
+  [
+    'empty-object',
+    {},
+    40516,
+    "$dateFromParts requires either 'year' or 'isoWeekYear' to be present",
+  ],
+  [
+    'no-year',
+    { month: '$a' },
+    40516,
+    "$dateFromParts requires either 'year' or 'isoWeekYear' to be present",
+  ],
+  [
+    'iso-week-without-iso-week-year',
+    { isoWeek: '$a' },
+    40516,
+    "$dateFromParts requires either 'year' or 'isoWeekYear' to be present",
+  ],
+  [
+    'iso-week-with-month-without-a-year',
+    { month: '$a', isoWeek: '$b' },
+    40516,
+    "$dateFromParts requires either 'year' or 'isoWeekYear' to be present",
+  ],
+  ['unknown-argument', { year: '$a', x: 1 }, 40518, 'Unrecognized argument to $dateFromParts: x'],
+  ['unknown-argument-only', { x: 1 }, 40518, 'Unrecognized argument to $dateFromParts: x'],
+  [
+    'unknown-argument-before-the-mix',
+    { year: '$a', isoWeekYear: '$b', x: 1 },
+    40518,
+    'Unrecognized argument to $dateFromParts: x',
+  ],
+  [
+    'year-and-iso-week-year',
+    { year: '$a', isoWeekYear: '$b' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'iso-week-year-and-year',
+    { isoWeekYear: '$a', year: '$b' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'year-and-iso-week',
+    { year: '$a', isoWeek: '$b' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'year-and-iso-day-of-week',
+    { year: '$a', isoDayOfWeek: '$b' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'year-month-and-iso-week',
+    { year: '$a', month: '$b', isoWeek: '$c' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'iso-week-year-month-and-year',
+    { isoWeekYear: '$a', month: '$b', year: '$c' },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
+  [
+    'iso-week-year-and-month',
+    { isoWeekYear: '$a', month: '$b' },
+    40525,
+    '$dateFromParts does not allow mixing ISO dates with natural dates',
+  ],
+  [
+    'iso-week-year-and-day',
+    { isoWeekYear: '$a', day: '$b' },
+    40525,
+    '$dateFromParts does not allow mixing ISO dates with natural dates',
+  ],
+]);
+for (const part of [
+  'year',
+  'month',
+  'day',
+  'hour',
+  'minute',
+  'second',
+  'millisecond',
+  'timezone',
+] as const) {
+  childRows('$dateFromParts', (child) => ({ year: '$a', [part]: child }), part);
+}
+for (const part of ['isoWeekYear', 'isoWeek', 'isoDayOfWeek'] as const) {
+  childRows('$dateFromParts', (child) => ({ isoWeekYear: '$a', [part]: child }), part);
+}
+
+namedRows(['$dateToParts'], () => [
+  ['bare-argument', '$a', 40524, '$dateToParts only supports an object as its argument'],
+  ['array-argument', ['$a'], 40524, '$dateToParts only supports an object as its argument'],
+  ['null-argument', null, 40524, '$dateToParts only supports an object as its argument'],
+  ['empty-object', {}, 40522, "Missing 'date' parameter to $dateToParts"],
+  ['iso8601-without-date', { iso8601: true }, 40522, "Missing 'date' parameter to $dateToParts"],
+  ['timezone-without-date', { timezone: '$a' }, 40522, "Missing 'date' parameter to $dateToParts"],
+  ['unknown-argument', { date: '$a', x: 1 }, 40520, 'Unrecognized argument to $dateToParts: x'],
+  ['unknown-argument-only', { x: 1 }, 40520, 'Unrecognized argument to $dateToParts: x'],
+  ['dollar-key', { $add: ['$a', 1] }, 40520, 'Unrecognized argument to $dateToParts: $add'],
+]);
+for (const part of ['date', 'timezone', 'iso8601'] as const) {
+  childRows('$dateToParts', (child) => ({ date: '$a', [part]: child }), part);
+}
+
+namedRows(['$dateFromString'], () => [
+  [
+    'bare-argument',
+    '$a',
+    40540,
+    '$dateFromString only supports an object as an argument, found: string',
+  ],
+  [
+    'array-argument',
+    ['$a'],
+    40540,
+    '$dateFromString only supports an object as an argument, found: array',
+  ],
+  [
+    'null-argument',
+    null,
+    40540,
+    '$dateFromString only supports an object as an argument, found: null',
+  ],
+  ['empty-object', {}, 40542, "Missing 'dateString' parameter to $dateFromString"],
+  [
+    'format-without-date-string',
+    { format: '%Y' },
+    40542,
+    "Missing 'dateString' parameter to $dateFromString",
+  ],
+  [
+    'unknown-argument',
+    { dateString: '$a', x: 1 },
+    40541,
+    'Unrecognized argument to $dateFromString: x',
+  ],
+  ['unknown-argument-only', { x: 1 }, 40541, 'Unrecognized argument to $dateFromString: x'],
+  ['dollar-key', { $literal: 1 }, 40541, 'Unrecognized argument to $dateFromString: $literal'],
+]);
+for (const part of ['dateString', 'format', 'timezone', 'onError', 'onNull'] as const) {
+  childRows('$dateFromString', (child) => ({ dateString: '$a', [part]: child }), part);
+}
+
+namedRows(['$dateToString'], () => [
+  ['bare-argument', '$a', 18629, '$dateToString only supports an object as its argument'],
+  ['array-argument', ['$a'], 18629, '$dateToString only supports an object as its argument'],
+  ['null-argument', null, 18629, '$dateToString only supports an object as its argument'],
+  ['empty-object', {}, 18628, "Missing 'date' parameter to $dateToString"],
+  ['format-without-date', { format: '%Y' }, 18628, "Missing 'date' parameter to $dateToString"],
+  ['unknown-argument', { date: '$a', x: 1 }, 18534, 'Unrecognized argument to $dateToString: x'],
+  ['unknown-argument-only', { x: 1 }, 18534, 'Unrecognized argument to $dateToString: x'],
+  ['dollar-key', { $add: ['$a', 1] }, 18534, 'Unrecognized argument to $dateToString: $add'],
+]);
+for (const part of ['date', 'format', 'timezone', 'onNull'] as const) {
+  childRows('$dateToString', (child) => ({ date: '$a', [part]: child }), part);
+}
+
+// The untaken branch of a $cond is parsed, for an operator of this family.
+for (const [label, expr, code, message] of [
+  [
+    'year',
+    { $year: [] },
+    40536,
+    '$year accepts exactly one argument if given an array, but was given 0',
+  ],
+  [
+    'dateAdd',
+    { $dateAdd: { startDate: '$a' } },
+    5166402,
+    '$dateAdd requires startDate, unit, and amount to be present',
+  ],
+  [
+    'dateFromParts',
+    { $dateFromParts: { year: '$a', isoWeek: '$b' } },
+    40489,
+    '$dateFromParts does not allow mixing natural dates with ISO dates',
+  ],
 ] as const) {
   stageRow(
     `${label}-in-untaken-cond-branch`,
