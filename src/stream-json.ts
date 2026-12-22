@@ -206,14 +206,3 @@ export async function readJsonArray<T = unknown>(filePath: string): Promise<T[]>
   }
   return out;
 }
-
-/**
- * Count the elements of a JSON array file without parsing or retaining them.
- * Only the unit tests call it; counters use `countStoredDocuments`, which reads
- * both formats.
- */
-export async function countJsonArray(filePath: string): Promise<number> {
-  let n = 0;
-  for await (const _entry of streamJsonArrayEntries(filePath)) n++;
-  return n;
-}
