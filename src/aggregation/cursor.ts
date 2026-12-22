@@ -395,6 +395,16 @@ export class AggregationCursor<T extends Document = Document> {
     this.wholeDocumentInErrors = options?.wholeDocumentInErrors ?? false;
   }
 
+  /**
+   * Parse the stages of a command's pipeline as `aggregate` does before it runs anything,
+   * without reading a document or running a stage. A pipeline-style update calls it with the
+   * stages it allows (MAN-96): the same `prepareStages` walk, so there is no second grammar.
+   * The caller has checked the stage shapes (`checkStageShapes`) already.
+   */
+  static prepareCommand(pipeline: readonly unknown[], dbContext: AggregationDbContext): void {
+    new AggregationCursor(async () => [], pipeline as PipelineStage[], dbContext).prepare();
+  }
+
   /** The aggregate command's namespace, for run-time error messages. */
   private get namespace(): string | undefined {
     return this.dbContext?.namespace;
@@ -555,6 +565,7 @@ export class AggregationCursor<T extends Document = Document> {
       case '$addFields':
       case '$set':
         prepareStageExpressions(name, spec, scope);
+        if (name === '$project') this.parseProjectSpec(spec as Record<string, unknown>);
         break;
       case '$group':
         if (isPlainObject(spec)) parseGroupSpec(spec, walk);
@@ -795,6 +806,20 @@ export class AggregationCursor<T extends Document = Document> {
     projection: Record<string, 0 | 1 | string | ProjectExpression | unknown>,
     docs: Document[]
   ): Document[] {
+    const { spec, isExclusionMode } = this.parseProjectSpec(projection);
+    return docs.map((doc) => this.projectDocument(doc, spec, isExclusionMode));
+  }
+
+  /**
+   * The checks the server makes of a `$project` specification when it parses the command:
+   * not empty (51272), and one mode throughout (31252-31254, 31310). `execProject` calls it
+   * when the stage runs and `prepareStage` at the command (MAN-96: an update pipeline no
+   * longer runs its stages on an empty input to reach it), so it is one definition.
+   */
+  private parseProjectSpec(projection: Record<string, unknown>): {
+    spec: Record<string, unknown>;
+    isExclusionMode: boolean;
+  } {
     const invalid = (message: string, code: number) =>
       stageError(`Invalid $project :: caused by :: ${message}`, code);
 
@@ -855,8 +880,7 @@ export class AggregationCursor<T extends Document = Document> {
     }
 
     const isExclusionMode = mode === 'exclusion' || (mode === undefined && spec._id === 0);
-
-    return docs.map((doc) => this.projectDocument(doc, spec, isExclusionMode));
+    return { spec, isExclusionMode };
   }
 
   /** An operator named directly as a projection field must exist. */

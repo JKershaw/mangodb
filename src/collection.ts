@@ -465,14 +465,14 @@ export class MangoCollection<T extends Document = Document> {
    * document (or pipeline), its `$pull` conditions, then the filter. All of it precedes the
    * hint check and any read, and it is raised even when no document matches.
    */
-  private async prepareUpdate(
+  private prepareUpdate(
     filter: Filter<T>,
     update: UpdateDocument,
     options: Pick<UpdateCoreOptions, 'arrayFilters' | 'command'>
-  ): Promise<void> {
+  ): void {
     prepareArrayFilters(options.arrayFilters);
     if (isPipelineUpdate(update)) {
-      await validateUpdatePipeline(update, options);
+      validateUpdatePipeline(update, options);
     } else {
       validateUpdateDocument(update, options.arrayFilters);
       prepareUpdatePulls(update);
@@ -1854,7 +1854,7 @@ export class MangoCollection<T extends Document = Document> {
   ): Promise<UpdateResult> {
     validateOptions(limitOne ? 'updateOne' : 'updateMany', options);
     // Errors in the update document itself are raised even if nothing matches.
-    await this.prepareUpdate(filter, update, {
+    this.prepareUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
       command: 'update',
     });
@@ -2416,7 +2416,7 @@ export class MangoCollection<T extends Document = Document> {
     options: FindOneAndUpdateOptions = {}
   ): Promise<T | null> {
     validateOptions('findOneAndUpdate', options);
-    await this.prepareUpdate(filter, update, {
+    this.prepareUpdate(filter, update, {
       arrayFilters: options.arrayFilters,
       command: 'findAndModify',
     });

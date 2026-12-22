@@ -1979,7 +1979,7 @@ add({
     16020,
     'Invalid $set :: caused by :: Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.'
   ),
-  note: 'green since MAN-91: validating an update pipeline runs the cursor, whose expression walk reaches $arrayElemAt',
+  note: 'green since MAN-91, kept green by MAN-96: the update command prepares its stages with the walk aggregate makes, which reaches $arrayElemAt',
 });
 add({
   id: 'update-pipeline/$set/unknown-operator',
@@ -1987,8 +1987,100 @@ add({
   operand: [{ $set: { x: { $nope: 1 } } }],
   covers: ['stage:$set'],
   expected: write(168, "Invalid $set :: caused by :: Unrecognized expression '$nope'"),
-  note: 'green since MAN-88: validating an update pipeline runs the cursor, whose expression walk raises it',
+  note: 'green since MAN-88, kept green by MAN-96: the update command prepares its stages with the walk aggregate makes, which raises it',
 });
+
+// MAN-96 (piece 11): the same malformed update pipeline through every entry point that takes
+// one. The expression error is a write error (no `codeName` on `updateOne`, one on
+// `findOneAndUpdate`, one `writeErrors` entry on an ordered `bulkWrite`); a malformed stage
+// envelope fails the whole command; and an update pipeline is parsed before the filter.
+const UPDATE_EXPRESSION = [{ $set: { x: { $arrayElemAt: [[1]] } } }];
+const UPDATE_EXPRESSION_MESSAGE =
+  'Invalid $set :: caused by :: Expression $arrayElemAt takes exactly 2 arguments. 1 were passed in.';
+add({
+  id: 'update-pipeline/$set/arrayElemAt-one-argument/findOneAndUpdate',
+  entry: 'findOneAndUpdatePipeline',
+  operand: UPDATE_EXPRESSION,
+  covers: ['stage:$set', 'operator:$arrayElemAt'],
+  expected: cmd(16020, 'Location16020', UPDATE_EXPRESSION_MESSAGE),
+});
+add({
+  id: 'update-pipeline/$set/arrayElemAt-one-argument/bulkWrite',
+  entry: 'bulkWriteUpdatePipeline',
+  operand: UPDATE_EXPRESSION,
+  covers: ['stage:$set', 'operator:$arrayElemAt'],
+  expected: {
+    name: 'MongoBulkWriteError',
+    code: 16020,
+    message: UPDATE_EXPRESSION_MESSAGE,
+    writeErrors: [{ index: 0, code: 16020, errmsg: UPDATE_EXPRESSION_MESSAGE }],
+  },
+  note: 'ordered: the update is first, so no document exists for it on an absent or empty collection; the inserts after it did not run',
+});
+add({
+  id: 'update-pipeline/$set/arrayElemAt-one-argument/beats-filter',
+  entry: 'updatePipelineBeforeFilter',
+  operand: UPDATE_EXPRESSION,
+  covers: ['stage:$set', 'operator:$arrayElemAt'],
+  expected: write(16020, UPDATE_EXPRESSION_MESSAGE),
+  note: 'the filter { a: { $in: 1 } } is malformed too (finding-b25d2d7d)',
+});
+add({
+  id: 'update-pipeline/$project/empty-specification',
+  entry: 'updatePipeline',
+  operand: [{ $project: {} }],
+  covers: ['stage:$project'],
+  expected: write(
+    51272,
+    'Invalid $project :: caused by :: projection specification must have at least one field'
+  ),
+  note: 'a stage specification check, not an expression: the command parses it (MAN-96)',
+});
+add({
+  id: 'update-pipeline/$project/mixed-modes',
+  entry: 'updatePipeline',
+  operand: [{ $project: { a: 1, b: 0 } }],
+  covers: ['stage:$project'],
+  expected: write(
+    31254,
+    'Invalid $project :: caused by :: Cannot do exclusion on field b in inclusion projection'
+  ),
+});
+const TWO_FIELDS = [{ $set: { x: 1 }, $unset: 'y' }];
+const TWO_FIELDS_MESSAGE = 'A pipeline stage specification object must contain exactly one field.';
+const UNKNOWN_STAGE = [{ $set: { x: 1 } }, { $nope: 1 }];
+const UNKNOWN_STAGE_MESSAGE = "Unrecognized pipeline stage name: '$nope'";
+const NOT_OBJECT = [{ $set: { x: 1 } }, 5];
+const NOT_OBJECT_MESSAGE = "Each element of the 'pipeline' array must be an object";
+for (const [name, operand, code, codeName, message] of [
+  ['two-fields', TWO_FIELDS, 40323, 'Location40323', TWO_FIELDS_MESSAGE],
+  ['unknown-stage', UNKNOWN_STAGE, 40324, 'Location40324', UNKNOWN_STAGE_MESSAGE],
+  ['not-object', NOT_OBJECT, 14, 'TypeMismatch', NOT_OBJECT_MESSAGE],
+] as const) {
+  const covers = ['stage:$set'];
+  add({
+    id: `update-pipeline/envelope/${name}/updateOne`,
+    entry: 'updatePipeline',
+    operand,
+    covers,
+    expected: cmd(code, codeName, message),
+  });
+  add({
+    id: `update-pipeline/envelope/${name}/findOneAndUpdate`,
+    entry: 'findOneAndUpdatePipeline',
+    operand,
+    covers,
+    expected: cmd(code, codeName, message),
+  });
+  add({
+    id: `update-pipeline/envelope/${name}/bulkWrite`,
+    entry: 'bulkWriteUpdatePipeline',
+    operand,
+    covers,
+    expected: { name: 'MongoBulkWriteError', code, codeName, message, writeErrors: [] },
+    note: 'a command-level failure: the error keeps its codeName and has no write errors',
+  });
+}
 
 // ---- Family 4c: array, set and object-array operators (MAN-91) ------------------------------
 //

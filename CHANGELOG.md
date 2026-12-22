@@ -197,6 +197,18 @@ named when it is cut.
   ignored are refused (an unknown `$bucketAuto` option, a `$fill` output with an unknown key, a
   `$count` field with a null byte). See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Update pipelines are parsed at the command, not by a dry run** (MAN-96, part of MAN-47).
+  `updateOne`, `updateMany`, `findOneAndUpdate` and `bulkWrite` give an update pipeline the stage
+  preparation `aggregate` makes, instead of running its stages on an empty input. The errors are
+  the same ones the server gives, with the same shape: a malformed expression is a write error
+  (`updateOne` no `codeName`, `findOneAndUpdate` one, an ordered `bulkWrite` one `writeErrors`
+  entry), a malformed stage envelope stays a command error, and a pipeline error still beats a
+  filter error. Visible difference: a `$project` specification's own errors (`{$project: {}}` 51272,
+  mixing inclusion and exclusion 31253/31254) are now raised when `aggregate` parses the command,
+  in stage order with every other parse error, instead of when the stage first runs; in a
+  multi-stage `aggregate` an earlier stage's run-time error no longer comes before a later
+  `$project`'s specification error. See
+  [Pipeline-Style Updates](docs/COMPATIBILITY.md#pipeline-style-updates).
 - **Type conversion, object and trigonometry operators are parsed at the command** (MAN-93, part
   of MAN-47). The wrong number of arguments to `$sin`, `$cos`, `$tan`, `$asin`, `$acos`, `$atan`,
   `$atan2`, `$sinh`, `$cosh`, `$tanh`, `$asinh`, `$acosh`, `$atanh`, `$degreesToRadians`,
