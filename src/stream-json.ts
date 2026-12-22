@@ -1,33 +1,26 @@
 /**
  * Streaming reader for JSON-array files: the legacy collection format.
  *
- * Collections are now written as NDJSON (`src/collection-file.ts`, MAN-44), which
- * is also where the format is detected and where the one reader of collection
- * files lives; this scanner is what that reader uses for a legacy array file
- * (every file an older version wrote, or a `mongoimport --jsonArray` copy).
+ * A collection file is NDJSON now (MAN-44; the format and its one reader are in
+ * `src/collection-file.ts`). This scanner stays for the files that are not: a
+ * JSON array written by an earlier version, or a `mongoexport --jsonArray` file
+ * copied into place (docs/MIGRATION.md). `collection-file.ts` tells the formats
+ * apart by the first byte and feeds this scanner the chunks of a legacy file; a
+ * read never converts it, and the first write replaces it with an NDJSON file.
+ * No write path produces this format.
  *
- * The write path (`MangoCollection.writeDocuments`) already streams one
- * document at a time, so a large collection never has to exist as a single JS
- * string on the way out. The read path had no equivalent: `readFile(path,
- * 'utf-8')` builds the whole file as one string, and past V8's maximum string
- * length (`buffer.constants.MAX_STRING_LENGTH`, ~512MB) that throws
- * `RangeError: Invalid string length` before `JSON.parse` ever runs. A
- * collection that crossed the ceiling therefore became permanently unreadable
- * — and unshrinkable, because `deleteMany` has to read the current documents
- * before it can write fewer of them.
+ * It exists because `readFile(path, 'utf-8')` builds the whole file as one
+ * string, and past V8's maximum string length
+ * (`buffer.constants.MAX_STRING_LENGTH`, ~512MB) that throws
+ * `RangeError: Invalid string length` before `JSON.parse` ever runs, so a
+ * legacy array that crossed the ceiling was unreadable. The scanner walks the
+ * file in chunks, tracking string/escape state and nesting depth, and hands
+ * back one complete top-level value at a time, so only a single document is
+ * ever held as a string.
  *
- * This scanner walks the file in chunks, tracking string/escape state and
- * nesting depth, and hands back one complete top-level value at a time. Only a
- * single document is ever held as a string, so the fixed 512MB cliff becomes an
- * ordinary memory-proportional limit. `readDocuments()` drains this scanner via
- * `streamDocuments()`, and the cursor, `find`, count and distinct paths consume
- * it document by document. Paths that need the whole set (sorted, geo, `$text`
- * and index-served queries, or any read-modify-write) still hold every document
- * in memory.
- *
- * The scanner is a general JSON-array reader (objects, arrays, strings,
- * numbers, booleans, null) so files written by older versions — or by hand —
- * parse identically.
+ * It is a general JSON-array reader (objects, arrays, strings, numbers,
+ * booleans, null), so files written by older versions or by hand parse
+ * identically.
  */
 import { createReadStream } from 'node:fs';
 

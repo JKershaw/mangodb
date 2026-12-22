@@ -486,7 +486,7 @@ jobs:
 it('debug: inspect stored data', async () => {
   await collection.insertOne({ name: 'Debug' });
 
-  // Read the raw JSON file
+  // Read the raw file: NDJSON, a header line then one document per line (see docs/TROUBLESHOOTING.md#inspect-stored-data)
   const dataPath = path.join(dataDir, 'testdb', 'collection.json');
   const raw = fs.readFileSync(dataPath, 'utf-8');
   console.log('Stored data:', raw);
