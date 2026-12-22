@@ -92,7 +92,7 @@ import {
   takeKeyState,
   putKeyState,
   discardKeyState,
-  noteKeyStateBuild,
+  buildKeyState,
 } from './key-state.ts';
 import type { MergeDecision } from './aggregation/types.ts';
 import { analyzeQuery, type IndexScanPlan } from './query-analyzer.ts';
@@ -1150,10 +1150,10 @@ export class MangoCollection<T extends Document = Document> {
       state = takeKeyState(this.lockKey, stamp) ?? null;
       if (!state) {
         const read = await this.readDocumentsWithStamp();
-        documents = read.documents;
+        const stored = read.documents;
+        documents = stored;
         if (read.stamp !== null) {
-          noteKeyStateBuild();
-          state = { stamp: read.stamp, sets: await this.indexManager.buildKeySets(documents) };
+          state = await buildKeyState(read.stamp, () => this.indexManager.buildKeySets(stored));
         }
       }
     }

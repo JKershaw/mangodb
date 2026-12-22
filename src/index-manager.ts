@@ -1263,20 +1263,14 @@ export class IndexManager {
   /**
    * The key state of a collection's stored documents: for each unique index
    * (the _id index included), the keys they hold. `docs` is the collection as
-   * one read gave it, an array or a stream.
+   * one read gave it.
    */
-  async buildKeySets<T extends Document>(
-    docs: Iterable<T> | AsyncIterable<T>
-  ): Promise<Map<string, Set<string>>> {
+  async buildKeySets<T extends Document>(docs: Iterable<T>): Promise<Map<string, Set<string>>> {
     const indexes = await this.loadIndexes();
     const uniqueIndexes = indexes.filter((idx) => idx.unique || idx.name === '_id_');
     const sets = new Map<string, Set<string>>();
     for (const idx of uniqueIndexes) sets.set(idx.name, new Set());
-    if (Symbol.asyncIterator in docs) {
-      for await (const doc of docs) this.addStoredKeys(sets, uniqueIndexes, [doc]);
-    } else {
-      this.addStoredKeys(sets, uniqueIndexes, docs);
-    }
+    this.addStoredKeys(sets, uniqueIndexes, docs);
     return sets;
   }
 
