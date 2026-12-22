@@ -33,7 +33,7 @@ import { partitionDocuments } from './partition.ts';
 import { addDateStep, isValidTimeUnit, type TimeUnit } from './date-utils.ts';
 import { EMPTY_FIELD_PATH, executorError, stageError, typeName } from './stage-errors.ts';
 import { evaluateExpression } from './expression.ts';
-import { checkFieldName } from './parse.ts';
+import { checkPartitionByFields } from './stage-specs.ts';
 import { MongoServerError } from '../errors.ts';
 
 export interface DensifySpec {
@@ -134,15 +134,7 @@ export function parseDensify(spec: DensifySpec): {
       14
     );
   }
-  spec.partitionByFields?.forEach((field, i) => {
-    if (typeof field !== 'string') {
-      throw stageError(
-        `BSON field '$densify.partitionByFields.${i}' is the wrong type '${typeName(field)}', expected type 'string'`,
-        14
-      );
-    }
-    checkFieldName(field);
-  });
+  checkPartitionByFields('$densify', spec.partitionByFields);
 
   const bounds = spec.range.bounds;
   if (typeof bounds === 'string') {

@@ -30,6 +30,7 @@ import {
 } from './parse.ts';
 import { checkVariableName } from './operand.ts';
 import {
+  checkPartitionByFields,
   checkPipelineArray,
   parseReplaceRootSpec,
   parseSortByCountSpec,
@@ -1730,15 +1731,7 @@ export class AggregationCursor<T extends Document = Document> {
         6050204
       );
     }
-    spec.partitionByFields?.forEach((field, i) => {
-      if (typeof field !== 'string') {
-        throw stageError(
-          `BSON field '$fill.partitionByFields.${i}' is the wrong type '${typeName(field)}', expected type 'string'`,
-          14
-        );
-      }
-      checkFieldName(field);
-    });
+    checkPartitionByFields('$fill', spec.partitionByFields);
     for (const fillSpec of Object.values(spec.output)) {
       if (!isPlainObject(fillSpec)) {
         throw stageError(
@@ -2916,8 +2909,7 @@ export class AggregationCursor<T extends Document = Document> {
     const fields = Array.isArray(on) ? (on as string[]) : [on as string];
     const seen = new Set<string>();
     for (const field of fields) {
-      if (field === '')
-        throw stageError('FieldPath cannot be constructed with empty string', 40352);
+      if (field === '') throw stageError(EMPTY_FIELD_PATH, 40352);
       if (field.endsWith('.')) throw stageError("FieldPath must not end with a '.'.", 40353);
       if (seen.has(field)) throw stageError(`Found a duplicate field '${field}'`, 31465);
       seen.add(field);

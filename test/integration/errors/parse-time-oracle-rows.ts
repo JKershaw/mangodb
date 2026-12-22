@@ -1926,7 +1926,7 @@ add({
   expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$toUpper', 1, 0)}`),
 });
 
-// ---- Stage arguments and nested pipelines (piece 10) -------------------------------------
+// ---- Stage arguments and nested pipelines (MAN-95): the rows that were known-red -------------------------------------
 
 add({
   id: 'stage/$match/in-not-array',
@@ -3326,7 +3326,7 @@ add({
   operand: [{ $bucket: { groupBy: '$a', boundaries: [0, 1], output: { n: { $sum: 1 }, x: 1 } } }],
   covers: ['operator:$sum'],
   expected: cmd(40234, loc(40234), "The field 'x' must be an accumulator object"),
-  note: 'the $bucket stage itself is piece 10 (so it is not `covers`); its output is read by the one accumulator parse',
+  note: 'the $bucket stage itself has its own rows (stage/$bucket/*, so it is not `covers`); its output is read by the one accumulator parse',
 });
 add({
   id: 'accumulator/bucket/output-count-argument',
@@ -3381,12 +3381,12 @@ add({
   ],
   covers: ['stage:$lookup', 'operator:$sum'],
   expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
-  note: 'empty outer input: no document ever runs the inner pipeline; piece 10 prepares a $lookup pipeline, with `let` in scope',
+  note: 'empty outer input: no document ever runs the inner pipeline; the command prepares a $lookup pipeline, with `let` in scope',
 });
 
 // Window functions: the argument is one operand (an array is an array expression); `$count`
-// takes only `{}`. The window stage's own checks are piece 10's, so these rows name only the
-// operator.
+// takes only `{}`. The window stage's own checks have their own rows (stage/$setWindowFields/*), so these rows
+// name only the operator.
 const WINDOW_ACCUMULATORS = [
   '$sum',
   '$avg',
@@ -3408,7 +3408,7 @@ function windowRow(
   message: string
 ): void {
   // `$push`, `$addToSet` and `$count` are not in the inventory's vocabulary (`stage:$count` is
-  // the other stage), and the window stage's own entry is piece 10's: such a row is filed
+  // the other stage), and the window stage's own entry has its own rows (stage/$setWindowFields/*): such a row is filed
   // under `$sum`, with a valid window `$sum` field beside the one under test.
   const filed = covers.length > 0;
   add({

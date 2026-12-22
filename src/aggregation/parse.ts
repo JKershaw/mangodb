@@ -169,9 +169,6 @@ export function prepareExpression(expr: unknown, scope: Scope = EXPRESSION_SCOPE
   walk(expr, scope, true);
 }
 
-/** The stages whose field values are expressions that `prepareStageExpressions` walks. */
-export const EXPRESSION_STAGES: ReadonlySet<string> = new Set(['$project', '$addFields', '$set']);
-
 /**
  * Parse the expressions of a `$project`, `$addFields` or `$set` specification. A value that
  * is an object is a nested specification unless it names an operator, and the two stages
