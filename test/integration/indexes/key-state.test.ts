@@ -11,7 +11,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MangoClient, MangoCollection } from '../../../src/index.ts';
@@ -25,6 +25,7 @@ import {
   setKeyStateCap,
 } from '../../../src/key-state.ts';
 import { isMongoDBMode } from '../../test-harness.ts';
+import { readStoredFile } from '../../helpers/stored-file.ts';
 import { makeRandom } from './seeded-random.ts';
 
 type Doc = Record<string, unknown>;
@@ -313,7 +314,7 @@ describe('Key state (MangoDB only)', { skip: isMongoDBMode() }, () => {
       await c.insertOne({ _id: 2 }); // warm: hit
       assert.strictEqual(keyStateCounters().hits, 1);
 
-      const docs = JSON.parse(await readFile(dataFile(), 'utf-8')) as Doc[];
+      const docs = (await readStoredFile(dataFile())) as unknown as Doc[];
       docs.push({ _id: 99 });
       await writeFile(dataFile(), JSON.stringify(docs, null, 2));
 

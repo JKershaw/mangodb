@@ -13,6 +13,7 @@ import { join, relative } from 'node:path';
 import { MangoClient, MangoCollection, GridFSBucket } from '../../../src/index.ts';
 import { lockCount } from '../../../src/lock-registry.ts';
 import { isMongoDBMode } from '../../test-harness.ts';
+import { readStoredFile } from '../../helpers/stored-file.ts';
 
 /** A test that never finishes is a deadlock: fail it instead of hanging. */
 function within<T>(ms: number, work: Promise<T>, what: string): Promise<T> {
@@ -139,8 +140,8 @@ describe('Lock registry (MangoDB only)', { skip: isMongoDBMode() }, () => {
     );
     assert.ok(results.every((r) => r.status === 'fulfilled'));
 
-    const text = await readFile(join(dataDir, 'db', 'b.json'), 'utf8');
-    const ids = (JSON.parse(text) as { _id: string }[]).map((d) => d._id).sort();
+    const stored = await readStoredFile(join(dataDir, 'db', 'b.json'));
+    const ids = stored.map((d) => d._id as string).sort();
     // The insert ran before the rename (its document went with the old
     // target) or after it (it joins the renamed documents). Never a mix that
     // loses the five renamed ones.
