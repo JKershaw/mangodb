@@ -1,5 +1,6 @@
 import { MangoDb } from './db.ts';
 import { mkdir } from 'node:fs/promises';
+import { resolveWarnOnCollectionSize, type MangoClientOptions } from './size-warning.ts';
 
 /**
  * MangoClient is the entry point for using MangoDB.
@@ -18,17 +19,23 @@ export class MangoClient {
   private readonly dataDir: string;
   private connected = false;
   private databases = new Map<string, MangoDb>();
+  private readonly warnOnCollectionSize: boolean;
 
   /**
    * Create a new MangoClient.
    * @param dataDir - Directory where data will be stored
+   * @param options - `warnOnCollectionSize` (default true): emit one process
+   *   warning per collection when it reaches 10,000 documents; `false` silences it
+   * @throws MongoInvalidArgumentError for an unknown option or a non-boolean value
    *
    * @example
    * ```typescript
    * const client = new MangoClient('./data');
+   * const quiet = new MangoClient('./data', { warnOnCollectionSize: false });
    * ```
    */
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options?: MangoClientOptions) {
+    this.warnOnCollectionSize = resolveWarnOnCollectionSize(options);
     this.dataDir = dataDir;
   }
 
@@ -79,7 +86,12 @@ export class MangoClient {
    */
   db(name: string): MangoDb {
     if (!this.databases.has(name)) {
-      this.databases.set(name, new MangoDb(this.dataDir, name));
+      this.databases.set(
+        name,
+        new MangoDb(this.dataDir, name, {
+          warnOnCollectionSize: this.warnOnCollectionSize,
+        })
+      );
     }
     return this.databases.get(name)!;
   }

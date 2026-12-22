@@ -1,4 +1,5 @@
 export { MangoClient } from './client.ts';
+export type { MangoClientOptions } from './size-warning.ts';
 export { MangoDb } from './db.ts';
 export { MangoCollection } from './collection.ts';
 export type { IndexKeySpec, CreateIndexOptions, IndexInfo } from './collection.ts';

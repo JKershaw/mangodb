@@ -240,6 +240,16 @@ await collection.find({
 
 3. **Split data**: Use separate collections or databases for different data types.
 
+### Warning: `Collection app.items holds 10,000 documents. MangoDB is meant for fewer than 10,000 documents per collection`
+
+**Cause**: a collection reached 10,000 documents. This is a process warning (`MangoDBWarning`, code `MANGODB_COLLECTION_SIZE`), emitted once per collection per process, not an error: nothing failed. Past this size reads and writes slow down and memory grows with the collection.
+
+**Solution**:
+
+1. **Importing many documents?** Use `insertMany` (one append) instead of calling `insertOne` in a loop.
+2. **Keep the collection small**: delete what you do not need, split data across collections, or use MongoDB for data this size.
+3. **Expected, and you want it quiet** (a test that builds a big fixture): `new MangoClient(dir, { warnOnCollectionSize: false })`. `node --no-warnings` and a `process.on('warning')` filter on the code also work. See [Deviations](./COMPATIBILITY.md#deviations) for what it does and does not cover.
+
 ### The first write after opening a large collection is slow
 
 **Cause**: an insert checks `_id` and unique keys against key state held in memory, and a process that has not written to the collection yet has none. Its first insert streams the whole file once to build the state (about 2.5 s for 500,000 small documents, an 81 MB file, with only the `_id` index, on one development machine; it grows with the file). Every later insert in that process is constant cost, not growing with the collection, until something changes the files from outside (the state is checked against the file's stamp and rebuilt on a mismatch).

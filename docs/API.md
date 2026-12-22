@@ -17,6 +17,7 @@ The client and database have a small API. Everything else on the driver's `Mongo
 
 ```typescript
 new MangoClient(dataDir)                // dataDir: string, the data directory (the driver takes a URI)
+new MangoClient(dataDir, { warnOnCollectionSize: false }) // optional 2nd argument; default true, see COMPATIBILITY.md#deviations
 await client.connect();                 // creates dataDir if needed; resolves to the client
 const db = client.db('name');           // name is required; the same object for the same name
 await client.close();
