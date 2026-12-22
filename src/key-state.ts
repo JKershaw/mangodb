@@ -76,9 +76,18 @@ export function discardKeyState(lockKey: string): void {
   states.delete(lockKey);
 }
 
-/** Record that a state was built from disk (for the test counters). */
-export function noteKeyStateBuild(): void {
+/**
+ * Build a state from disk: `sets` is what one read of the files gave, `stamp`
+ * the version of the files it came from. Every build goes through here, so the
+ * test counter cannot miss one.
+ */
+export async function buildKeyState(
+  stamp: string,
+  sets: () => Promise<Map<string, Set<string>>>
+): Promise<KeyState> {
+  const built = await sets();
   builds++;
+  return { stamp, sets: built };
 }
 
 /** @internal Test hook: collections with resident key state. */
