@@ -14,7 +14,7 @@ import { assertSafeRegex } from '../../regex-guard.ts';
 import { convertToString } from './type-conversion.ts';
 import { isBSONRegExpLike, isLeafValue, isObjectIdLike } from '../../bson-types.ts';
 import { expressionParseError } from '../stage-errors.ts';
-import { argumentList, exactOperands, operand, type Operand } from '../operand.ts';
+import { argumentList, boundedOperands, exactOperands, operand, type Operand } from '../operand.ts';
 import { parseUnary, parseBinary, type UnaryParsed, type BinaryParsed } from './arithmetic.ts';
 
 export interface ConcatParsed {
@@ -86,19 +86,8 @@ export const parseSplit = (args: unknown): BinaryParsed => parseBinary('$split',
 
 /** `{$indexOfCP: [str, substr, start?, end?]}`: two to four arguments (28667). */
 function parseIndexOf(op: string, args: unknown): IndexOfParsed {
-  const list = argumentList(args);
-  if (list.length < 2 || list.length > 4) {
-    throw expressionParseError(
-      `Expression ${op} takes at least 2 arguments, and at most 4, but ${list.length} were passed in.`,
-      28667
-    );
-  }
-  return {
-    str: operand(list[0]),
-    substr: operand(list[1]),
-    start: list.length > 2 ? operand(list[2]) : undefined,
-    end: list.length > 3 ? operand(list[3]) : undefined,
-  };
+  const [str, substr, start, end] = boundedOperands(op, args, 2, 4);
+  return { str, substr, start, end };
 }
 export const parseIndexOfCP = (args: unknown): IndexOfParsed => parseIndexOf('$indexOfCP', args);
 export const parseIndexOfBytes = (args: unknown): IndexOfParsed =>

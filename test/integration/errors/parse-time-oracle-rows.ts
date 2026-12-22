@@ -1355,6 +1355,22 @@ function arityRows(
     }
   }
 }
+/** Operators that take between `min` and `max` arguments (28667). */
+function rangeRows(
+  ops: readonly string[],
+  min: number,
+  max: number,
+  wrong: readonly (readonly [string, unknown])[]
+): void {
+  for (const op of ops) {
+    for (const [label, arg] of wrong) {
+      const message = `Expression ${op} takes at least ${min} arguments, and at most ${max}, but ${argCount(arg)} were passed in.`;
+      const id = `${op.slice(1)}-${label}`;
+      stageRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
+      exprRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
+    }
+  }
+}
 arityRows(['$abs', '$ceil', '$floor', '$exp', '$ln', '$log10', '$sqrt', '$not'], 1, [
   ['no-arguments', []],
   ['two-arguments', ['$a', '$b']],
@@ -1392,30 +1408,10 @@ for (const op of ['$subtract', '$divide', '$eq', '$cmp']) {
     arityMessage(op, 2, 0)
   );
 }
-for (const op of ['$round', '$trunc']) {
-  for (const [label, arg, count] of [
-    ['no-arguments', [], 0],
-    ['three-arguments', ['$a', '$b', '$c'], 3],
-  ] as const) {
-    const message = `Expression ${op} takes at least 1 arguments, and at most 2, but ${count} were passed in.`;
-    stageRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-    exprRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-  }
-}
+rangeRows(['$round', '$trunc'], 1, 2, [
+  ['no-arguments', []],
+  ['three-arguments', ['$a', '$b', '$c']],
+]);
 for (const [label, arg, code, message] of [
   ['not-an-object', 1, 10065, 'invalid parameter: expected an object ($rand)'],
   ['field-path', '$a', 10065, 'invalid parameter: expected an object ($rand)'],
@@ -1659,31 +1655,11 @@ arityRows(['$strcasecmp', '$split'], 2, [
   ['bare-argument', '$a'],
   ['three-arguments', ['$a', '$b', '$c']],
 ]);
-for (const op of ['$indexOfCP', '$indexOfBytes']) {
-  for (const [label, arg] of [
-    ['one-argument', ['$a']],
-    ['bare-argument', '$a'],
-    ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
-  ] as const) {
-    const message = `Expression ${op} takes at least 2 arguments, and at most 4, but ${argCount(arg)} were passed in.`;
-    stageRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-    exprRow(
-      `${op.slice(1)}-${label}`,
-      { [op]: arg },
-      [`operator:${op}`],
-      28667,
-      loc(28667),
-      message
-    );
-  }
-}
+rangeRows(['$indexOfCP', '$indexOfBytes'], 2, 4, [
+  ['one-argument', ['$a']],
+  ['bare-argument', '$a'],
+  ['five-arguments', ['$a', '$b', '$c', '$d', '$e']],
+]);
 for (const [label, arg] of [
   ['no-arguments', []],
   ['two-arguments', ['$a', '$b']],
@@ -2055,22 +2031,6 @@ arityRows(['$arrayElemAt', '$in', '$setDifference', '$setIsSubset'], 2, [
   ['three-arguments', ['$a', '$b', '$c']],
 ]);
 
-/** Operators that take between `min` and `max` arguments (28667). */
-function rangeRows(
-  ops: readonly string[],
-  min: number,
-  max: number,
-  wrong: readonly (readonly [string, unknown])[]
-): void {
-  for (const op of ops) {
-    for (const [label, arg] of wrong) {
-      const message = `Expression ${op} takes at least ${min} arguments, and at most ${max}, but ${argCount(arg)} were passed in.`;
-      const id = `${op.slice(1)}-${label}`;
-      stageRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
-      exprRow(id, { [op]: arg }, [`operator:${op}`], 28667, loc(28667), message);
-    }
-  }
-}
 rangeRows(['$slice', '$range'], 2, 3, [
   ['one-argument', ['$a']],
   ['bare-argument', '$a'],

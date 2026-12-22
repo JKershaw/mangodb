@@ -282,10 +282,6 @@ function parseAs(args: Record<string, unknown>): string {
   return name;
 }
 
-function isObjectArgument(args: unknown): args is Record<string, unknown> {
-  return typeof args === 'object' && args !== null && !Array.isArray(args);
-}
-
 export interface FilterParsed {
   input: Operand;
   /** Binds `as` (`this` by default). */
@@ -296,7 +292,7 @@ export interface FilterParsed {
 
 /** `{$filter: {input, as, cond, limit}}`. */
 export function parseFilter(args: unknown): FilterParsed {
-  if (!isObjectArgument(args)) {
+  if (!isPlainDocument(args)) {
     throw expressionParseError('$filter only supports an object as its argument', 28646);
   }
   for (const key of Object.keys(args)) {
@@ -351,7 +347,7 @@ export interface MapParsed {
 
 /** `{$map: {input, as, in}}`. */
 export function parseMap(args: unknown): MapParsed {
-  if (!isObjectArgument(args)) {
+  if (!isPlainDocument(args)) {
     throw expressionParseError('$map only supports an object as its argument', 16878);
   }
   for (const key of Object.keys(args)) {
@@ -399,7 +395,7 @@ export interface ReduceParsed {
 
 /** `{$reduce: {input, initialValue, in}}`; operands in the order written. */
 export function parseReduce(args: unknown): ReduceParsed {
-  if (!isObjectArgument(args)) {
+  if (!isPlainDocument(args)) {
     throw expressionParseError(
       `$reduce requires an object as an argument, found: ${getBSONTypeName(args)}`,
       40075
@@ -889,7 +885,7 @@ export interface ZipParsed {
  * it was given (probed: a string, a number and null all read `found object`).
  */
 export function parseZip(args: unknown): ZipParsed {
-  if (!isObjectArgument(args)) {
+  if (!isPlainDocument(args)) {
     throw expressionParseError(
       `$zip only supports an object as an argument, found ${getBSONTypeName(args)}`,
       34460
@@ -1051,7 +1047,7 @@ export interface SortArrayParsed {
  * missing `input` (2942502), then a missing `sortBy` (2942503).
  */
 export function parseSortArray(args: unknown): SortArrayParsed {
-  if (!isObjectArgument(args)) {
+  if (!isPlainDocument(args)) {
     throw expressionParseError(
       `$sortArray requires an object as an argument, found: ${getBSONTypeName(args)}`,
       2942500
