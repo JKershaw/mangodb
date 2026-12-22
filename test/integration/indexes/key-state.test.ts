@@ -25,20 +25,9 @@ import {
   setKeyStateCap,
 } from '../../../src/key-state.ts';
 import { isMongoDBMode } from '../../test-harness.ts';
+import { makeRandom } from './seeded-random.ts';
 
 type Doc = Record<string, unknown>;
-
-/** Small deterministic generator (mulberry32), so a failure replays from its seed. */
-function rng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 describe('Key state (MangoDB only)', { skip: isMongoDBMode() }, () => {
   let dataDir: string;
@@ -161,7 +150,7 @@ describe('Key state (MangoDB only)', { skip: isMongoDBMode() }, () => {
         );
         let withErrors = 0;
         for (let seed = 1; seed <= 150; seed++) {
-          const r = rng(seed);
+          const r = makeRandom(seed);
           // Stored documents may themselves clash or hold parallel arrays
           // (an older data file): the validator must treat them as it did.
           const stored: Doc[] = Array.from({ length: Math.floor(r() * 6) }, () => scenario.make(r));
