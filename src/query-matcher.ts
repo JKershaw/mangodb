@@ -36,6 +36,7 @@ import {
 import { validateDocument, checkJsonSchema } from './schema/index.ts';
 import type { MongoJSONSchema } from './schema/types.ts';
 import { MongoServerError } from './errors.ts';
+import { assertPrepared, markPrepared } from './parse-tripwire.ts';
 import { assertSafeRegex } from './regex-guard.ts';
 import { formatServerElement, formatServerNumber, serverTypeName } from './utils.ts';
 import { formatBsonDocument } from './bson-format.ts';
@@ -1319,6 +1320,7 @@ export function preparePullCondition(condition: unknown): void {
 /** Parse the keys of a filter document: `topLevel` is the command's own filter. */
 function walkFilter(filter: unknown, context: FilterContext, topLevel: boolean): void {
   if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) return;
+  markPrepared(filter);
   for (const [key, value] of Object.entries(filter)) {
     switch (key) {
       case '$and':
@@ -1482,6 +1484,7 @@ function walkOperator(
 
 /** Parse the body of an `$elemMatch`, which `matchesElemMatchCondition` evaluates. */
 function walkElemMatchBody(body: Record<string, unknown>, context: FilterContext): void {
+  markPrepared(body);
   for (const [key, value] of Object.entries(body)) {
     if (key === '$and' || key === '$or' || key === '$nor') {
       checkLogicalArgument(key, value);
@@ -1568,6 +1571,7 @@ function evaluateLogicalOperator<T extends Document>(
  * matchesFilter({ scores: [85, 90, 95] }, { scores: { $gt: 80 } }) // true
  */
 export function matchesFilter<T extends Document>(doc: T, filter: Filter<T>): boolean {
+  assertPrepared('filter', filter);
   for (const [key, filterValue] of Object.entries(filter)) {
     if (key === '$and' || key === '$or' || key === '$nor') {
       if (!evaluateLogicalOperator(doc, key, filterValue)) {

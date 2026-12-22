@@ -5,7 +5,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { partitionDocuments, sortPartition } from '../../../src/aggregation/partition.ts';
-import { evaluateExpression } from '../../../src/aggregation/expression.ts';
+import { evaluateExpression as evaluateUnprepared } from '../../../src/aggregation/expression.ts';
+import { markPreparedDeep } from '../../../src/parse-tripwire.ts';
+
+/** The command prepares an expression before it is evaluated; this test drives the evaluator directly. */
+const evaluateExpression: typeof evaluateUnprepared = (expr, doc, vars) => {
+  markPreparedDeep(expr);
+  return evaluateUnprepared(expr, doc, vars);
+};
 
 describe('Partition Utilities', () => {
   describe('partitionDocuments', () => {

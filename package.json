@@ -21,11 +21,11 @@
     "clean": "rm -rf dist",
     "precommit": "npm run typecheck",
     "typecheck": "tsc",
-    "test": "node --experimental-strip-types --test 'test/**/*.test.ts'",
-    "test:mongodb": "export $(cat .env.mongodb) && node --experimental-strip-types test/cleanup-atlas.js && node --experimental-strip-types --test --test-concurrency=8 'test/**/*.test.ts'",
-    "test:watch": "node --experimental-strip-types --test --watch 'test/**/*.test.ts'",
-    "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test 'test/**/*.test.ts'",
-    "test:coverage:ci": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=85 'test/**/*.test.ts'",
+    "test": "MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --test 'test/**/*.test.ts'",
+    "test:mongodb": "export $(cat .env.mongodb) && node --experimental-strip-types test/cleanup-atlas.js && MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --test --test-concurrency=8 'test/**/*.test.ts'",
+    "test:watch": "MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --test --watch 'test/**/*.test.ts'",
+    "test:coverage": "MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --experimental-test-coverage --test 'test/**/*.test.ts'",
+    "test:coverage:ci": "MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=85 'test/**/*.test.ts'",
     "prepublishOnly": "npm run clean && npm run build && npm test",
     "prepare": "husky && npm run build",
     "lint": "eslint src/ test/",
@@ -33,7 +33,7 @@
     "format": "prettier --write 'src/**/*.ts' 'test/**/*.ts'",
     "format:check": "prettier --check 'src/**/*.ts' 'test/**/*.ts'",
     "test:types": "tsd",
-    "test:fuzz": "[ -f .env.mongodb ] && export $(cat .env.mongodb); node --experimental-strip-types --test 'test/fuzz/**/*.fuzz.test.ts'"
+    "test:fuzz": "[ -f .env.mongodb ] && export $(cat .env.mongodb); MANGODB_PARSE_TRIPWIRE=1 node --experimental-strip-types --test 'test/fuzz/**/*.fuzz.test.ts'"
   },
   "tsd": {
     "directory": "test/types"

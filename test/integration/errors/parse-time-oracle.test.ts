@@ -2,10 +2,9 @@
  * MAN-47 parse-time oracle: runs the table (`parse-time-oracle-rows.ts`) and the valid-input
  * rows (`parse-time-valid-rows.ts`).
  *
- * Dual-target. With MONGODB_URI (CI's mongo:8.3) every error row must raise exactly its
- * `expected` on all four collection states: that is how the table is proved. Against
- * MangoDB, a row with an `owner` is known-red and must still be red; the day it turns green
- * this test fails and says whose `owner` line to delete. See the headers of the two row files.
+ * Dual-target. Every error row must raise exactly its `expected` on all four collection
+ * states, against MangoDB and, with MONGODB_URI (CI's mongo:8.3), against the server: that is
+ * how the table is proved. See the headers of the two row files.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -27,12 +26,7 @@ import {
   type ErrorShape,
   type Outcome,
 } from './parse-time-oracle-run.ts';
-import {
-  ORACLE_ROWS,
-  OWNERS,
-  type ExpectedError,
-  type OracleRow,
-} from './parse-time-oracle-rows.ts';
+import { ORACLE_ROWS, type ExpectedError, type OracleRow } from './parse-time-oracle-rows.ts';
 import { VALID_ROWS } from './parse-time-valid-rows.ts';
 
 const SNAPSHOT = new URL('./parse-time-valid-snapshot.json', import.meta.url);
@@ -92,23 +86,6 @@ describe(`Parse-time oracle (${getTestModeName()})`, () => {
 
   describe('error rows', () => {
     for (const row of ORACLE_ROWS) {
-      const owner = row.owner;
-      if (owner && !isMongoDBMode()) {
-        // Known-red on MangoDB: the owner's change turns it green and removes the owner.
-        it(`${row.id} [known-red: ${owner}]`, async () => {
-          const mismatches: string[] = [];
-          for (const state of ERROR_STATES) {
-            const outcome = await outcomeFor(state, row.entry, row.operand);
-            if (describeMismatch(outcome, row.expected) !== undefined) mismatches.push(state);
-          }
-          assert.ok(
-            mismatches.length > 0,
-            `${row.id} now raises the server's error on all of ${ERROR_STATES.join(', ')}. ` +
-              `Delete its owner (${owner}: ${OWNERS[owner]}) and its allow-list entries.`
-          );
-        });
-        continue;
-      }
       for (const state of ERROR_STATES) {
         it(`${row.id} [${state}]`, async () => {
           const outcome = await outcomeFor(state, row.entry, row.operand);

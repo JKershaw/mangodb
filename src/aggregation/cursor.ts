@@ -2,6 +2,7 @@
  * AggregationCursor and pipeline stage implementations.
  */
 import { matchesFilter, prepareFilter } from '../query-matcher.ts';
+import { carryPrepared, markPrepared, markPreparedDeep } from '../parse-tripwire.ts';
 import { getValueByPath, setValueByPath, compareValuesForSort } from '../utils.ts';
 import {
   cloneDocument,
@@ -1498,19 +1499,28 @@ export class AggregationCursor<T extends Document = Document> {
 
         if (varName in vars) {
           const value = vars[varName];
+          // A `let` value is data from the outer document, substituted as a constant: it is
+          // never parsed, so the tripwire must not take an array or object in it for an expression.
           // If there's a dotted path, resolve it
           if (dotIndex !== -1) {
             const remainingPath = fullPath.slice(dotIndex + 1);
-            return resolveFieldPath(value, remainingPath);
+            const resolved = resolveFieldPath(value, remainingPath);
+            markPreparedDeep(resolved);
+            return resolved;
           }
+          markPreparedDeep(value);
           return value;
         }
       }
       return obj;
     }
 
+    // The copy is as prepared as its source: the pipeline was walked once, with the `let`
+    // names in scope, and substituting a value for a name changes no operator or argument form.
     if (Array.isArray(obj)) {
-      return obj.map((item) => this.substituteLetVars(item, vars));
+      const copy = obj.map((item) => this.substituteLetVars(item, vars));
+      carryPrepared(obj, copy);
+      return copy;
     }
 
     if (typeof obj === 'object') {
@@ -1518,6 +1528,7 @@ export class AggregationCursor<T extends Document = Document> {
       for (const [key, value] of Object.entries(obj)) {
         setOwn(result, key, this.substituteLetVars(value, vars));
       }
+      carryPrepared(obj, result);
       return result;
     }
 
@@ -2725,6 +2736,8 @@ export class AggregationCursor<T extends Document = Document> {
       for (const field of matchFields) {
         setOwn(filter, field, getValueByPath(doc as Record<string, unknown>, field));
       }
+      // Equality on the `on` fields, built from the document's own values: nothing to parse.
+      markPrepared(filter);
 
       // Check and write under one hold of the target's lock, so a write from
       // elsewhere cannot land between the two (MAN-61). The callback runs
@@ -2760,6 +2773,11 @@ export class AggregationCursor<T extends Document = Document> {
               default: {
                 // Pipeline form of whenMatched - execute pipeline with $$new available
                 if (Array.isArray(whenMatched)) {
+                  // The server does not parse this pipeline when the command arrives either
+                  // (probed on mongod 8.2.4: an unknown operator or a `$match` in it is accepted
+                  // on an absent or empty source), so it is evaluated as written, and the
+                  // parse tripwire is told it is out of scope.
+                  markPreparedDeep(whenMatched);
                   // Substitute $$new references with the incoming document
                   const pipelineWithNew = this.substituteLetVars(whenMatched, {
                     new: doc,
