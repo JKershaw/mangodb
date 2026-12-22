@@ -28,6 +28,7 @@
  */
 import type { EntryPoint } from './parse-time-oracle-run.ts';
 import { OTHER } from './parse-time-oracle-run.ts';
+import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
 
 /** The pieces of the MAN-47 plan that fix rows (plan-f3dd1317, slices in landing order). */
 export const OWNERS = {
@@ -2309,22 +2310,7 @@ for (const [label, expr, code, message] of [
 // here uses a field path where it names a value. MangoDB has no time zones: `timezone` is
 // parsed (its operand is walked) and the handlers that never read it keep ignoring it.
 
-const DATE_PARTS = [
-  '$year',
-  '$month',
-  '$dayOfMonth',
-  '$hour',
-  '$minute',
-  '$second',
-  '$millisecond',
-  '$dayOfWeek',
-  '$dayOfYear',
-  '$week',
-  '$isoWeek',
-  '$isoWeekYear',
-  '$isoDayOfWeek',
-];
-for (const op of DATE_PARTS) {
+for (const op of DATE_PART_OPERATORS) {
   for (const [label, arg, code, message] of [
     [
       'no-arguments',
