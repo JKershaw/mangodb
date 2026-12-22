@@ -11,12 +11,13 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MangoClient, MangoCollection } from '../../../src/index.ts';
 import { IndexManager } from '../../../src/index-manager.ts';
 import { databaseDir, fileFor } from '../../../src/storage-paths.ts';
+import { setAppendFaultHook } from '../../../src/collection-file.ts';
 import {
   keyStateCount,
   keyStateCounters,
@@ -418,20 +419,19 @@ describe('Key state (MangoDB only)', { skip: isMongoDBMode() }, () => {
       await c.insertOne({ _id: 11, a: 3 });
     });
 
-    it('does not keep the keys of a write that failed', async (t) => {
-      if (process.platform === 'win32' || process.getuid?.() === 0) {
-        t.skip('needs a folder this process cannot write to');
-        return;
-      }
+    it('does not keep the keys of a write that failed', async () => {
       const c = coll();
       await c.insertOne({ _id: 1 });
       await c.insertOne({ _id: 2 }); // warm
-      // The read works, the rewrite cannot create its temp file: a failed write.
-      await chmod(databaseDir(dataDir, db), 0o500);
+      // The append cannot write (an insert no longer rewrites the file, so a folder it cannot
+      // create a temp file in is not a failure for it).
+      setAppendFaultHook((step) => {
+        if (step === 'begin') throw new Error('disk full');
+      });
       try {
-        await assert.rejects(c.insertOne({ _id: 3 }));
+        await assert.rejects(c.insertOne({ _id: 3 }), /disk full/);
       } finally {
-        await chmod(databaseDir(dataDir, db), 0o700);
+        setAppendFaultHook(undefined);
       }
       assert.strictEqual(keyStateCount(), 0, 'state taken by the failed write is not put back');
       await c.insertOne({ _id: 3 }); // not 11000: _id 3 was never stored

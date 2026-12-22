@@ -56,38 +56,64 @@ describe('NDJSON collection file (MangoDB)', { skip: isMongoDBMode() }, () => {
   ];
 
   describe('the file every mutation writes', () => {
-    /** Header, one compact object per document, one commit line; every line is JSON. */
-    async function assertWellFormed(expectedIds: unknown[]): Promise<void> {
+    /**
+     * The whole grammar: the header, a base of compact documents with its commit line, then
+     * `frames` frames (begin line with the payload's byte length, documents, commit line).
+     * Every line is JSON. The ids, in file order, must be `expectedIds`.
+     */
+    async function assertWellFormed(expectedIds: unknown[], frames = 0): Promise<void> {
       const lines = await readStoredLines(file);
       assert.strictEqual(lines[0], HEADER);
-      assert.strictEqual(lines[lines.length - 1], `["commit",${expectedIds.length}]`);
-      const middle = lines.slice(1, -1);
-      assert.strictEqual(middle.length, expectedIds.length);
-      for (const line of middle) {
-        assert.ok(line.startsWith('{') && line.endsWith('}'), line);
-        assert.ok(!line.includes('\n'));
+      const ids: unknown[] = [];
+      let i = 1;
+      const documents = (): string[] => {
+        const out: string[] = [];
+        while (i < lines.length && lines[i].startsWith('{')) {
+          assert.ok(lines[i].endsWith('}') && !lines[i].includes('\n'), lines[i]);
+          out.push(lines[i++]);
+        }
+        return out;
+      };
+      const base = documents();
+      assert.strictEqual(lines[i++], `["commit",${base.length}]`);
+      ids.push(...base.map((l) => (JSON.parse(l) as { _id: unknown })._id));
+      let seen = 0;
+      while (i < lines.length) {
+        const [word, bytes] = JSON.parse(lines[i++]) as [string, number];
+        assert.strictEqual(word, 'begin');
+        const docs = documents();
+        assert.strictEqual(
+          bytes,
+          docs.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0),
+          'the begin line carries the payload byte length'
+        );
+        assert.strictEqual(lines[i++], `["commit",${docs.length}]`);
+        ids.push(...docs.map((l) => (JSON.parse(l) as { _id: unknown })._id));
+        seen++;
       }
-      assert.deepStrictEqual(
-        middle.map((l) => (JSON.parse(l) as { _id: unknown })._id),
-        expectedIds
-      );
+      assert.strictEqual(seen, frames, 'frames in the file');
+      assert.deepStrictEqual(ids, expectedIds);
     }
 
     it('insertOne, insertMany, updateOne, replaceOne, deleteOne, upsert, findOneAndDelete', async () => {
+      // The first insert creates the file (a base image); later inserts append a frame;
+      // everything else rewrites the live set, which is the compaction (no frames left).
       await items.insertOne({ _id: 1, v: 'x' });
       await assertWellFormed([1]);
       await items.insertMany([{ _id: 2 }, { _id: 3 }, { _id: 4 }]);
-      await assertWellFormed([1, 2, 3, 4]);
+      await assertWellFormed([1, 2, 3, 4], 1);
+      await items.insertOne({ _id: 5 });
+      await assertWellFormed([1, 2, 3, 4, 5], 2);
       await items.updateOne({ _id: 2 }, { $set: { v: 'y' } });
-      await assertWellFormed([1, 2, 3, 4]);
+      await assertWellFormed([1, 2, 3, 4, 5]);
       await items.replaceOne({ _id: 3 }, { v: 'z' });
-      await assertWellFormed([1, 2, 3, 4]);
+      await assertWellFormed([1, 2, 3, 4, 5]);
       await items.deleteOne({ _id: 1 });
-      await assertWellFormed([2, 3, 4]);
+      await assertWellFormed([2, 3, 4, 5]);
       await items.updateOne({ _id: 9 }, { $set: { v: 1 } }, { upsert: true });
-      await assertWellFormed([2, 3, 4, 9]);
+      await assertWellFormed([2, 3, 4, 5, 9], 1);
       await items.findOneAndDelete({ _id: 4 });
-      await assertWellFormed([2, 3, 9]);
+      await assertWellFormed([2, 3, 5, 9]);
       await items.deleteMany({});
       await assertWellFormed([]);
     });

@@ -15,7 +15,9 @@
  *   throws, or is uncertain, never puts it back, so state holding a key that
  *   was not stored cannot survive.
  * - Anything that changes a data file without going through that path
- *   discards the state (`writeDocuments`, `drop`, `rename`, `dropDatabase`).
+ *   discards the state (`writeDocuments`, `appendOrRewrite` for an insert that
+ *   did not validate from state, such as an upsert, `drop`, `rename`,
+ *   `dropDatabase`).
  * - Memory is bounded: at most `MAX_RESIDENT_KEYS` keys across all
  *   collections, least recently used first out. An evicted collection is
  *   rebuilt from disk on its next write.
