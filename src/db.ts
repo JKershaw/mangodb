@@ -4,6 +4,7 @@ import { rm, readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
 import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
+import { discardKeyState } from './key-state.ts';
 import { matchesFilter } from './query-matcher.ts';
 import { countJsonArray } from './stream-json.ts';
 import type {
@@ -128,6 +129,7 @@ export class MangoDb {
     }
     await withLocks([...keys], async () => {
       await rm(this.dir, { recursive: true, force: true });
+      for (const key of keys) discardKeyState(key);
     });
     this.collections.clear();
   }
