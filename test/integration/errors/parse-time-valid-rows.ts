@@ -21,6 +21,7 @@
  */
 import type { CollectionState, EntryPoint } from './parse-time-oracle-run.ts';
 import { OTHER } from './parse-time-oracle-run.ts';
+import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
 
 export interface ValidRow {
   id: string;
@@ -574,21 +575,7 @@ valid('family-4d-extractor-forms', [
     $project: {
       _id: 0,
       ...Object.fromEntries(
-        [
-          '$year',
-          '$month',
-          '$dayOfMonth',
-          '$hour',
-          '$minute',
-          '$second',
-          '$millisecond',
-          '$dayOfWeek',
-          '$dayOfYear',
-          '$week',
-          '$isoWeek',
-          '$isoWeekYear',
-          '$isoDayOfWeek',
-        ].flatMap((op) => [
+        DATE_PART_OPERATORS.flatMap((op) => [
           [`${op.slice(1)}Bare`, { [op]: DATE_AT }],
           [`${op.slice(1)}List`, { [op]: [DATE_AT] }],
           [`${op.slice(1)}Named`, { [op]: { date: DATE_AT } }],

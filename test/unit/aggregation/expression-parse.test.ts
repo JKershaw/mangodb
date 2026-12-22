@@ -11,6 +11,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { operators, parsers } from '../../../src/aggregation/operators/index.ts';
+import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
 import { operandsOf } from '../../../src/aggregation/operand.ts';
 import { prepareExpression, prepareStageExpressions } from '../../../src/aggregation/parse.ts';
 import { evaluateExpression } from '../../../src/aggregation/expression.ts';
@@ -25,27 +26,15 @@ const OUTER_STR = { $toString: '$$outerVar' };
 /** A date, and one that reads the outer variable, for the date family's samples. */
 const DATE = new Date(Date.UTC(2020, 5, 15, 12, 30, 45, 123));
 const OUTER_DATE = { $cond: [{ $eq: ['$$outerVar', 1] }, DATE, DATE] };
-const DATE_PARTS = [
-  '$year',
-  '$month',
-  '$dayOfMonth',
-  '$hour',
-  '$minute',
-  '$second',
-  '$millisecond',
-  '$dayOfWeek',
-  '$dayOfYear',
-  '$week',
-  '$isoWeek',
-  '$isoWeekYear',
-  '$isoDayOfWeek',
-];
 
 const SAMPLES: Record<string, unknown[]> = {
   // Family 4d, date (MAN-92): a bare expression, a list of one and the named form, which
   // may hold a `timezone` operand the handlers of the other operators do not read.
   ...Object.fromEntries(
-    DATE_PARTS.map((op) => [op, [DATE, [DATE], { date: DATE }, OUTER_DATE, { date: OUTER_DATE }]])
+    DATE_PART_OPERATORS.map((op) => [
+      op,
+      [DATE, [DATE], { date: DATE }, OUTER_DATE, { date: OUTER_DATE }],
+    ])
   ),
   $dateAdd: [
     { startDate: DATE, unit: 'day', amount: 1 },

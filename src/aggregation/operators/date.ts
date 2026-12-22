@@ -17,7 +17,7 @@ import { MongoServerError } from '../../errors.ts';
 import { isObjectIdLike } from '../../bson-types.ts';
 import { formatBsonDocument } from '../../bson-format.ts';
 import { expressionParseError } from '../stage-errors.ts';
-import { operand, type Operand } from '../operand.ts';
+import { namedArguments, operand, type Operand } from '../operand.ts';
 import {
   addDateStep,
   dateDiff,
@@ -29,7 +29,7 @@ import {
   type TimeUnit,
 } from '../date-utils.ts';
 import { parseDateString } from '../date-string.ts';
-import { renderValue, namedArguments } from './string.ts';
+import { renderValue } from './string.ts';
 
 // ---- Parse functions ----------------------------------------------------------------------
 
@@ -280,6 +280,23 @@ export function parseDateToString(args: unknown): DateToStringParsed {
     onNull: parsed.onNull,
   };
 }
+
+/** The extractors: every operator that takes `<date>`, `[<date>]` or `{date, timezone?}`. */
+export const DATE_PART_OPERATORS = [
+  '$year',
+  '$month',
+  '$dayOfMonth',
+  '$hour',
+  '$minute',
+  '$second',
+  '$millisecond',
+  '$dayOfWeek',
+  '$dayOfYear',
+  '$week',
+  '$isoWeek',
+  '$isoWeekYear',
+  '$isoDayOfWeek',
+] as const;
 
 export const parseYear = (args: unknown): DatePartParsed => parseDatePart('$year', args);
 export const parseMonth = (args: unknown): DatePartParsed => parseDatePart('$month', args);
