@@ -465,6 +465,69 @@ describe('Append path (MangoDB)', { skip: isMongoDBMode() }, () => {
       });
     }
 
+    describe('a torn tail is cut before an upsert or a $merge insert appends', () => {
+      const upserts: Array<{ name: string; run: () => Promise<unknown> }> = [
+        {
+          name: 'updateOne upsert',
+          run: () =>
+            items.updateOne({ _id: 'after' } as never, { $set: { v: 1 } }, { upsert: true }),
+        },
+        {
+          name: '$merge insert',
+          run: async () => {
+            const source = client.db('app').collection('source');
+            await source.insertOne({ _id: 'after', v: 1 });
+            return source
+              .aggregate([
+                { $merge: { into: 'items', on: '_id', whenNotMatched: 'insert' } } as never,
+              ])
+              .toArray();
+          },
+        },
+      ];
+
+      for (const upsert of upserts) {
+        it(upsert.name, async () => {
+          await items.insertOne({ _id: 'base' });
+          const committedBytes = await readFile(file);
+          // A dead process: the append tears in the commit line and its own truncate fails too.
+          setAppendFaultHook((step, bytes) => {
+            if (step === 'truncate') throw new Error('process is dead (truncate)');
+            return step === 'commit' ? Math.floor(bytes / 2) : undefined;
+          });
+          await assert.rejects(() => items.insertMany(batch));
+          setAppendFaultHook(undefined);
+          assert.ok((await readFile(file)).length > committedBytes.length, 'a torn tail is left');
+
+          // a new process, with the collection otherwise warm
+          forgetEverything();
+          const scans = fileReadCounters().recoveryScans;
+          await upsert.run();
+          assert.strictEqual(
+            fileReadCounters().recoveryScans,
+            scans + 1,
+            'recovery ran before the upsert appended'
+          );
+          const text = await readFile(file, 'utf8');
+          assert.ok(
+            text.startsWith(committedBytes.toString('utf8')),
+            'the committed bytes are exactly as they were'
+          );
+          assert.ok(!text.includes('b1'), 'no byte of the torn batch is left');
+          for (const line of text.split('\n').filter((l) => l !== '')) JSON.parse(line);
+          assert.deepStrictEqual(
+            (await readStoredFile(file)).map((d) => d._id),
+            ['base', 'after']
+          );
+          assert.deepStrictEqual(
+            (await items.find({}).toArray()).map((d) => d._id),
+            ['base', 'after'],
+            'the reader accepts the file'
+          );
+        });
+      }
+    });
+
     it('a failed append is taken back: the file is byte for byte as it was, and no recovery is needed', async () => {
       await items.insertOne({ _id: 'base' });
       await items.insertOne({ _id: 'warm' });
