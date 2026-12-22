@@ -18,7 +18,7 @@
  */
 import type { Owner } from './parse-time-oracle-rows.ts';
 
-export const UNMIGRATED: Readonly<Record<Exclude<Owner, 'piece-11' | 'piece-12'>, string[]>> = {
+export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
   'MAN-87': [
     'matcher:$all',
     'matcher:$and',
@@ -222,5 +222,5 @@ export const UNMIGRATED: Readonly<Record<Exclude<Owner, 'piece-11' | 'piece-12'>
   ],
 };
 
-/** name -> what was probed on which server (empty at the time of MAN-86: nothing probed yet). */
+/** name -> what was probed on which server. */
 export const PROBED_NONE: Readonly<Record<string, string>> = {};
