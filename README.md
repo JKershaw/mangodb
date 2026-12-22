@@ -89,7 +89,7 @@ Without the cast, `client.db('x').collection('y')` does not compile (TS2349: the
 - Unit and integration testing
 - CI/CD pipelines (no database service needed)
 - Prototyping and learning
-- Small datasets (< 10,000 documents)
+- Small datasets (< 10,000 documents; MangoDB emits a one-time warning when a collection reaches that, [how to silence it](./docs/COMPATIBILITY.md#deviations))
 
 **Not recommended for:**
 - Production deployments

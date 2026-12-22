@@ -345,6 +345,10 @@ named when it is cut.
 
 ### Added
 
+- A one-time process warning when a collection reaches 10,000 documents (MAN-45): `MangoDBWarning`,
+  code `MANGODB_COLLECTION_SIZE`, once per collection file per process, pointing at `insertMany`.
+  `new MangoClient(dir, { warnOnCollectionSize: false })` silences it. Count only: a few thousand
+  very large documents do not trigger it. See "Deviations" in `docs/COMPATIBILITY.md`.
 - Pipeline-style updates: `updateOne`, `updateMany`, `findOneAndUpdate` and bulk
   `updateOne`/`updateMany` accept an array of aggregation stages (MAN-73).
 - `arrayFilters` and `hint` on `findOneAndUpdate` and bulk `updateOne`/`updateMany` (MAN-71).

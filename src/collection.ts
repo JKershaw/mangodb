@@ -98,6 +98,12 @@ import {
 import { IndexManager } from './index-manager.ts';
 import { withLocks, fileLockKey } from './lock-registry.ts';
 import {
+  noteCollectionSize,
+  resolveWarnOnCollectionSize,
+  COLLECTION_SIZE_WARNING_THRESHOLD,
+  type MangoClientOptions,
+} from './size-warning.ts';
+import {
   type KeyState,
   takeKeyState,
   putKeyState,
@@ -357,6 +363,8 @@ export class MangoCollection<T extends Document = Document> {
    * handle and client on this file shares it.
    */
   private readonly lockKey: string;
+  /** Whether this handle reports the collection size (`src/size-warning.ts`). */
+  private readonly warnOnCollectionSize: boolean;
 
   /**
    * Create a new MangoCollection instance.
@@ -364,13 +372,20 @@ export class MangoCollection<T extends Document = Document> {
    * @param dataDir - Base directory for data storage
    * @param dbName - Database name
    * @param collectionName - Collection name
+   * @param options - As on `MangoClient`: `warnOnCollectionSize` (default true)
    *
    * @example
    * ```typescript
    * const collection = new MangoCollection('./data', 'mydb', 'users');
    * ```
    */
-  constructor(dataDir: string, dbName: string, collectionName: string) {
+  constructor(
+    dataDir: string,
+    dbName: string,
+    collectionName: string,
+    options?: MangoClientOptions
+  ) {
+    this.warnOnCollectionSize = resolveWarnOnCollectionSize(options);
     // Both names are caller input that becomes a path (MAN-59): validated
     // here, and every path built through `src/storage-paths.ts`, so each way
     // to reach a file (CRUD, drop, indexes, rename, the aggregation stages)
@@ -395,6 +410,16 @@ export class MangoCollection<T extends Document = Document> {
   /** `<db>.<collection>`, as the server names it in messages. */
   private get namespace(): string {
     return `${this.dbName}.${this.name}`;
+  }
+
+  /** The options a handle built from this one inherits (`$lookup`, `$out`, `$merge`, `rename`). */
+  private sizeOptions(): MangoClientOptions {
+    return { warnOnCollectionSize: this.warnOnCollectionSize };
+  }
+
+  /** Report a live-document count seen at a read or write (`src/size-warning.ts`). */
+  private noteSize(count: number, exact: boolean): void {
+    noteCollectionSize(this.warnOnCollectionSize, this.lockKey, this.namespace, count, exact);
   }
 
   /** Whether the collection exists: a data file or an index file is there. */
@@ -534,7 +559,10 @@ export class MangoCollection<T extends Document = Document> {
     try {
       const parse = (text: string) =>
         deserializeDocument<T>(JSON.parse(text) as Record<string, unknown>);
+      let seen = 0;
       for await (const doc of streamStoredEntries(this.filePath, parse)) {
+        // One compare per document; a stream that stops early never gets here.
+        if (++seen === COLLECTION_SIZE_WARNING_THRESHOLD) this.noteSize(seen, false);
         yield doc;
       }
     } catch (error) {
@@ -608,6 +636,7 @@ export class MangoCollection<T extends Document = Document> {
     await writeCollectionFile(this.filePath, serializedLines(documents));
     // A rewrite is a whole base image: the file ends at a committed boundary.
     await markClean(this.lockKey, this.filePath);
+    this.noteSize(documents.length, true);
   }
 
   /**
@@ -621,13 +650,22 @@ export class MangoCollection<T extends Document = Document> {
    * An append that fails leaves the file as it was (or, if that cannot be
    * ensured, marks it for recovery before the next write: src/collection-file.ts),
    * and in both cases throws, so no caller publishes state for it.
+   *
+   * After a successful append the live count is reported for the size warning
+   * (a rewrite reports it itself, in `writeDocuments`). It is `liveCount` when
+   * the caller knows it (from staged key state), else the documents it read
+   * plus `inserted`; the append path must not gain a read to find out.
    */
-  private async appendOrRewrite(inserted: T[], documents?: T[]): Promise<void> {
+  private async appendOrRewrite(inserted: T[], documents?: T[], liveCount?: number): Promise<void> {
     // A key state not taken out by the caller describes the file as it was.
     discardKeyState(this.lockKey);
     await ensureRecovered(this.lockKey, this.filePath);
     const lines = Array.from(serializedLines(inserted));
-    if ((await appendFrame(this.lockKey, this.filePath, lines)) === 'appended') return;
+    if ((await appendFrame(this.lockKey, this.filePath, lines)) === 'appended') {
+      const live = liveCount ?? (documents ? documents.length + inserted.length : 0);
+      this.noteSize(live, true);
+      return;
+    }
     const all = documents ?? (await this.readDocuments());
     await this.writeDocuments([...all, ...inserted]);
   }
@@ -1210,7 +1248,10 @@ export class MangoCollection<T extends Document = Document> {
     checked: { state: KeyState | null; documents: T[] | undefined },
     inserted: T[]
   ): Promise<void> {
-    await this.appendOrRewrite(inserted, checked.documents);
+    // `_id_` is always unique, so its key set is the live count, accepted
+    // documents included. Read before the state is put back (and possibly evicted).
+    const stagedCount = checked.state?.sets.get('_id_')?.size;
+    await this.appendOrRewrite(inserted, checked.documents, stagedCount);
     if (checked.state) {
       checked.state.stamp = await this.storageStamp();
       putKeyState(this.lockKey, checked.state);
@@ -1567,7 +1608,7 @@ export class MangoCollection<T extends Document = Document> {
       // Prefixes runtime errors the way the server does (MAN-13).
       namespace: `${this.dbName}.${this.name}`,
       getCollection: (name: string, db?: string) => {
-        return new MangoCollection(this.dataDir, db ?? this.dbName, name);
+        return new MangoCollection(this.dataDir, db ?? this.dbName, name, this.sizeOptions());
       },
       getGeoIndexes: async () => {
         return this.indexManager.getGeoIndexes();
@@ -2647,7 +2688,9 @@ export class MangoCollection<T extends Document = Document> {
   /** How many documents the file holds, counted without keeping any of them. */
   private async countStored(): Promise<number> {
     try {
-      return await countStoredDocuments(this.filePath);
+      const count = await countStoredDocuments(this.filePath);
+      this.noteSize(count, true);
+      return count;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return 0;
@@ -2917,7 +2960,7 @@ export class MangoCollection<T extends Document = Document> {
       }
 
       // Return new collection instance
-      return new MangoCollection(this.dataDir, this.dbName, newName);
+      return new MangoCollection(this.dataDir, this.dbName, newName, this.sizeOptions());
     });
   }
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { databaseDir, nameFor, fileFor } from './storage-paths.ts';
 import { withLocks, fileLockKey, activeFileLockKeysUnder } from './lock-registry.ts';
 import { discardKeyState } from './key-state.ts';
+import { resolveWarnOnCollectionSize, type MangoClientOptions } from './size-warning.ts';
 import { matchesFilter, prepareFilter } from './query-matcher.ts';
 import { countStoredDocuments, forgetClean } from './collection-file.ts';
 import type {
@@ -36,6 +37,7 @@ export class MangoDb {
   private readonly dir: string;
   private readonly name: string;
   private collections = new Map<string, MangoCollection<Document>>();
+  private readonly warnOnCollectionSize: boolean;
 
   /**
    * Create a new MangoDb instance.
@@ -43,6 +45,7 @@ export class MangoDb {
    *
    * @param dataDir - Base directory for storing database files
    * @param name - Database name
+   * @param options - As on `MangoClient`: `warnOnCollectionSize` (default true)
    *
    * @example
    * ```typescript
@@ -50,7 +53,8 @@ export class MangoDb {
    * const db = client.db('myDatabase');
    * ```
    */
-  constructor(dataDir: string, name: string) {
+  constructor(dataDir: string, name: string, options?: MangoClientOptions) {
+    this.warnOnCollectionSize = resolveWarnOnCollectionSize(options);
     // Validates the name (the server's rules) and asserts the folder is
     // directly inside dataDir, so no later use of `this.dir` can leave it.
     this.dir = databaseDir(dataDir, name);
@@ -97,7 +101,12 @@ export class MangoDb {
    */
   collection<T extends Document = Document>(name: string): MangoCollection<T> {
     if (!this.collections.has(name)) {
-      this.collections.set(name, new MangoCollection<Document>(this.dataDir, this.name, name));
+      this.collections.set(
+        name,
+        new MangoCollection<Document>(this.dataDir, this.name, name, {
+          warnOnCollectionSize: this.warnOnCollectionSize,
+        })
+      );
     }
     return this.collections.get(name)! as MangoCollection<T>;
   }
@@ -305,7 +314,9 @@ export class MangoDb {
       // `<db>.$cmd.aggregate` in error prefixes (MAN-13).
       namespace: `${this.name}.$cmd.aggregate`,
       getCollection: (name: string, db?: string) => {
-        return new MangoCollection(this.dataDir, db ?? this.name, name);
+        return new MangoCollection(this.dataDir, db ?? this.name, name, {
+          warnOnCollectionSize: this.warnOnCollectionSize,
+        });
       },
     };
 
