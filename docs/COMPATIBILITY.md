@@ -630,14 +630,25 @@ the date operators (MAN-92: the extractors `$year` to `$isoDayOfWeek` 40535, 405
 trigonometry operators (MAN-93: argument counts 16020 for the trigonometric operators, `$type`
 and `$isNumber` and 50723 for `$toInt`, `$toDouble`, `$toBool`, `$toDate`, `$toDecimal`, `$toLong`,
 `$toObjectId`; `$convert`'s named parameters, code 9; `$getField` 3041701-3041703; `$setField`
-4161100-4161103, 4161106-4161109), the operator's own argument errors. An update pipeline is
-parsed the same way before any document is matched.
+4161100-4161103, 4161106-4161109), the operator's own argument errors. The accumulators
+(MAN-94) are parsed the same way: in a top-level `$group` (its `_id` and every accumulator, in
+key order: an accumulator given an array is 40237, an unknown one 15952, `$count` with anything
+but `{}` 14, then the argument's own errors) and in the window functions of a top-level
+`$setWindowFields` (`$count` with anything but `{}` is code 9), with no stage prefix as on the
+server; so are `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp` as expressions (their
+operands are walked; they have no arity error). `$bucket` and `$bucketAuto` read their `output` with
+the same parse when the stage runs. An update pipeline is parsed the same way before any document
+is matched.
 
 Known gaps in the parse:
 
-- Every other operator (the accumulators `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop`,
-  `$stdDevSamp`) is only descended into for variables, field paths and unknown operators; its own
-  argument checks are still raised per document (the pieces after MAN-93 of MAN-47).
+- The accumulators of a `$bucket` or `$bucketAuto` `output` are parsed when the stage runs, after
+  the stage's own checks, and a `$group` or window function inside a `$lookup` pipeline is parsed
+  only when a document reaches it (an empty outer input never runs it); a `$group` inside
+  `$facet` or `$unionWith` is parsed when that stage runs, which is always. `$top`, `$bottom`,
+  `$topN`, `$bottomN`, `$firstN`, `$lastN`, `$maxN`, `$minN`, `$median` and `$percentile` are not
+  implemented as accumulators at all (15952), and the other window functions' arguments
+  (`$derivative`, `$shift`, `$expMovingAvg`, ...) are not walked (MAN-95, MAN-47 piece 10).
 - A constant that is wrong in an arithmetic operator (`{$sqrt: -1}`, `{$ln: 0}`, `{$abs: [[1]]}`) is
   refused by the server when it optimizes the pipeline ("Failed to optimize pipeline"), which
   MangoDB does not do (MAN-48); use a field and the error is raised per document, as on the server.
@@ -656,7 +667,7 @@ Known gaps in the parse:
   `$dateFromParts`, `$dateToParts`, `$dateFromString` and `$dateToString`, whose result is
   therefore always UTC; `$year` and the other extractors refuse the `{date, timezone}` form that
   names one (code 72). `$dateFromString` also ignores `format`.
-- A stage other than those three, a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
+- A stage other than `$project`, `$addFields`, `$set`, `$group` and `$setWindowFields` (the last two only for their accumulators), a sub-pipeline (`$lookup`, `$facet`, `$unionWith`, `$merge`) and
   `$match`'s `$expr` inside `aggregate` are not parsed at the command yet (MAN-95, MAN-47 piece 10).
 - When one expression has two errors, the walk raises an operator's argument error before one
   inside its operands; the server interleaves them (`{$cond: ['$$no', 1]}` is 17276 on the

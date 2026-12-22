@@ -106,7 +106,6 @@ export function unknownProjectionExpressionError(op: string): MongoServerError {
  * phase itself. Do not add to this list; delete an operator's codes when it migrates (MAN-88).
  */
 const PARSE_CODES = new Set([
-  15952, // unknown group operator
   15983, // an expression specification must contain exactly one field
   16410, // FieldPath field names may not start with '$'
   16411, // FieldPath field names may not contain '.'

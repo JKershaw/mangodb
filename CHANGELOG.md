@@ -169,6 +169,22 @@ named when it is cut.
   (they used to evaluate `undefined`); an update pipeline's `$set: {x: {$nope: 1}}` is refused
   before any document is matched. Other operators keep their per-document checks. See
   [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
+- **Accumulators are parsed at the command** (MAN-94, part of MAN-47). In a top-level `$group`, an
+  accumulator given an array (`{$sum: [1, 2]}`) is refused with 40237 ("The $sum accumulator is a
+  unary operator"), an unknown one with 15952, `$count` with an argument other than `{}` with 14,
+  and an error inside an accumulator's argument or the `_id` expression (an unknown operator, an
+  undefined variable, a wrong argument count, a bad object-literal key) with the server's code and
+  message, on an absent, empty or non-matching collection, in an untaken branch, in a `$facet` or
+  `$unionWith` pipeline and before any earlier stage's documents are read. The fields are read in key
+  order and the missing `_id` (15955) is raised after them, as on the server. The window functions
+  of `$setWindowFields` (`$sum`, `$avg`, `$min`, `$max`, `$first`, `$last`, `$push`, `$addToSet`,
+  `$stdDevPop`, `$stdDevSamp`) have their operand walked, and `$count` takes only `{}` (code 9);
+  `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp` as expressions have their operands
+  walked. Visible differences: `$group: {x: {$sum: [1, 2]}}` and `$group: {x: {$count: 1}}` used to be
+  accepted; a `$bucket` or `$bucketAuto` `output` field that is not an accumulator object
+  (`{x: 1}`) or has two operators is now refused (40234, 40238) where it was ignored. A
+  `$group` inside a `$lookup` pipeline is still only checked when a document reaches it. See
+  [Expressions are parsed at the command](docs/COMPATIBILITY.md#expressions-are-parsed-at-the-command).
 - **Type conversion, object and trigonometry operators are parsed at the command** (MAN-93, part
   of MAN-47). The wrong number of arguments to `$sin`, `$cos`, `$tan`, `$asin`, `$acos`, `$atan`,
   `$atan2`, `$sinh`, `$cosh`, `$tanh`, `$asinh`, `$acosh`, `$atanh`, `$degreesToRadians`,
