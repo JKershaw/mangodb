@@ -18,31 +18,7 @@
  */
 import type { Owner } from './parse-time-oracle-rows.ts';
 
-export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {
-  'piece-10': [
-    'stage:$bucket',
-    'stage:$bucketAuto',
-    'stage:$count',
-    'stage:$densify',
-    'stage:$documents',
-    'stage:$fill',
-    'stage:$geoNear',
-    'stage:$graphLookup',
-    'stage:$limit',
-    'stage:$merge',
-    'stage:$out',
-    'stage:$redact',
-    'stage:$replaceRoot',
-    'stage:$replaceWith',
-    'stage:$sample',
-    'stage:$setWindowFields',
-    'stage:$skip',
-    'stage:$sort',
-    'stage:$sortByCount',
-    'stage:$unset',
-    'stage:$unwind',
-  ],
-};
+export const UNMIGRATED: Readonly<Partial<Record<Owner, string[]>>> = {};
 
 /** name -> what was probed on which server. */
 export const PROBED_NONE: Readonly<Record<string, string>> = {

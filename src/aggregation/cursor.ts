@@ -1,7 +1,7 @@
 /**
  * AggregationCursor and pipeline stage implementations.
  */
-import { matchesFilter } from '../query-matcher.ts';
+import { matchesFilter, prepareFilter } from '../query-matcher.ts';
 import { getValueByPath, setValueByPath, compareValuesForSort } from '../utils.ts';
 import {
   cloneDocument,
@@ -21,7 +21,21 @@ import type {
 import type { AggregationDbContext, MergeDecision } from './types.ts';
 import { evaluateExpression } from './expression.ts';
 import type { Operand } from './operand.ts';
-import { EXPRESSION_STAGES, prepareExpression, prepareStageExpressions } from './parse.ts';
+import {
+  checkFieldName,
+  prepareExpression,
+  prepareStageExpressions,
+  EXPRESSION_SCOPE,
+  type Scope,
+} from './parse.ts';
+import { checkVariableName } from './operand.ts';
+import {
+  checkPipelineArray,
+  parseReplaceRootSpec,
+  parseSortByCountSpec,
+  parseSortSpec,
+  parseWindowBounds,
+} from './stage-specs.ts';
 import { resolveFieldPath } from './field-path.ts';
 import {
   WINDOW_ACCUMULATORS,
@@ -36,7 +50,7 @@ import {
 import { createSystemVars, REDACT_DESCEND, REDACT_PRUNE, REDACT_KEEP } from './system-vars.ts';
 import { traverseDocument } from './traverse.ts';
 import { partitionDocuments, sortPartition } from './partition.ts';
-import { densify, type DensifySpec } from './densify.ts';
+import { densify, parseDensify, type DensifySpec } from './densify.ts';
 import { applyLocf, applyLinearFill } from './gap-fill.ts';
 import {
   distanceToGeometry,
@@ -147,6 +161,7 @@ interface MergeSpec {
   on?: string | string[];
   whenMatched?: 'replace' | 'keepExisting' | 'merge' | 'fail' | PipelineStage[];
   whenNotMatched?: 'insert' | 'discard' | 'fail';
+  let?: unknown;
 }
 
 const MERGE_WHEN_MATCHED = ['replace', 'keepExisting', 'merge', 'fail'];
@@ -170,6 +185,106 @@ interface GeoNearSpec {
   distanceMultiplier?: number;
   includeLocs?: string;
   key?: string;
+}
+
+/** The arguments of `$bucket`. */
+interface BucketSpec {
+  groupBy: unknown;
+  boundaries: unknown[];
+  default?: unknown;
+  output?: Record<string, unknown>;
+}
+
+/** The arguments of `$bucketAuto`. */
+interface BucketAutoSpec {
+  groupBy: unknown;
+  buckets: number;
+  output?: Record<string, unknown>;
+  granularity?: string;
+}
+
+/** The rounding series `$bucketAuto` `granularity` names. */
+const ROUNDING_GRANULARITIES = new Set([
+  'R5',
+  'R10',
+  'R20',
+  'R40',
+  'R80',
+  '1-2-5',
+  'E6',
+  'E12',
+  'E24',
+  'E48',
+  'E96',
+  'E192',
+  'POWERSOF2',
+]);
+
+/** The fields `$fill` takes. */
+const FILL_FIELDS = new Set(['partitionBy', 'partitionByFields', 'sortBy', 'output']);
+
+/**
+ * The expressions inside a window function that is not an accumulator: `$derivative` and
+ * `$integral` read `input`, `$expMovingAvg` its `input`, `$shift` its `output` and `default`,
+ * `$locf` and `$linearFill` the expression itself, and the covariances a pair of them. The
+ * rank functions have none.
+ */
+function windowFunctionExpressions(name: string, argument: unknown): unknown[] {
+  const field = (key: string): unknown[] =>
+    isPlainObject(argument) && key in argument ? [argument[key]] : [];
+  switch (name) {
+    case '$derivative':
+    case '$integral':
+    case '$expMovingAvg':
+      return field('input');
+    case '$shift':
+      return [...field('output'), ...field('default')];
+    case '$locf':
+    case '$linearFill':
+      return [argument];
+    case '$covariancePop':
+    case '$covarianceSamp':
+      return Array.isArray(argument) ? argument : [];
+    default:
+      return [];
+  }
+}
+
+/** The arguments of `$fill`. */
+interface FillSpec {
+  sortBy?: SortSpec;
+  partitionBy?: unknown;
+  partitionByFields?: string[];
+  output: Record<string, { value?: unknown; method?: string }>;
+}
+
+/** The arguments of `$setWindowFields`. */
+interface WindowStageSpec {
+  partitionBy?: unknown;
+  sortBy?: SortSpec;
+  output: Record<string, unknown>;
+}
+
+/** The arguments of `$lookup`. */
+interface LookupSpec {
+  from: string;
+  localField?: string;
+  foreignField?: string;
+  let?: Record<string, unknown>;
+  pipeline?: PipelineStage[];
+  as: string;
+}
+
+/** The arguments of `$graphLookup`. */
+interface GraphLookupSpec {
+  from: string;
+  startWith: unknown;
+  connectFromField: string;
+  connectToField: string;
+  as: string;
+  maxDepth?: number;
+  depthField?: string;
+  restrictSearchWithMatch?: Document;
 }
 
 /** The server's own text for a database name it refuses outright (NUL, too long). */
@@ -216,6 +331,44 @@ export function checkStageShapes(pipeline: readonly unknown[]): string[] {
     names.push(keys[0]);
   }
   return names;
+}
+
+/**
+ * The placement rules a pipeline and a pipeline nested in a stage both follow, in stage
+ * order: `$out` and `$merge` only last (40601; a nested pipeline refuses them outright, so
+ * its caller passes `outLast: false`), `$documents` only first (40602), and `$geoNear`
+ * leading once optimization has dropped empty `$match` stages (40603).
+ */
+function checkPlacement(
+  pipeline: readonly unknown[],
+  names: readonly string[],
+  outMustBeLast: boolean
+): void {
+  names.forEach((name, i) => {
+    if (outMustBeLast && (name === '$out' || name === '$merge') && i !== names.length - 1) {
+      throw stageError(`${name} can only be the final stage in the pipeline`, 40601);
+    }
+    if (name === '$documents' && i !== 0) {
+      throw stageError('$documents is only valid as the first stage in a pipeline', 40602);
+    }
+  });
+  const geoNearAt = names.indexOf('$geoNear');
+  const isEmptyMatch = (stage: unknown) =>
+    isPlainObject(stage) && isPlainObject(stage.$match) && Object.keys(stage.$match).length === 0;
+  if (geoNearAt > 0 && !pipeline.slice(0, geoNearAt).every(isEmptyMatch)) {
+    throw stageError(
+      '$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?',
+      40603
+    );
+  }
+}
+
+/** How many pipelines `prepareStages` has walked (the walk-once test reads it). */
+let pipelineWalks = 0;
+
+/** @internal The number of pipelines prepared so far, for the test that a sub-pipeline is walked once. */
+export function pipelineWalkCount(): number {
+  return pipelineWalks;
 }
 
 export class AggregationCursor<T extends Document = Document> {
@@ -316,7 +469,6 @@ export class AggregationCursor<T extends Document = Document> {
    * the whole pipeline before executing any stage.
    */
   private validatePipeline(): void {
-    const last = this.pipeline.length - 1;
     const names = checkStageShapes(this.pipeline);
 
     const namespace = this.namespace;
@@ -336,48 +488,34 @@ export class AggregationCursor<T extends Document = Document> {
       }
     }
 
-    names.forEach((name, i) => {
-      if ((name === '$out' || name === '$merge') && i !== last) {
-        throw stageError(`${name} can only be the final stage in the pipeline`, 40601);
-      }
-      if (name === '$documents' && i !== 0) {
-        throw stageError('$documents is only valid as the first stage in a pipeline', 40602);
-      }
-    });
-
-    // $geoNear must lead the pipeline once optimization has dropped empty $match stages
-    const geoNearAt = names.indexOf('$geoNear');
-    const isEmptyMatch = (stage: unknown) =>
-      isPlainObject(stage) && isPlainObject(stage.$match) && Object.keys(stage.$match).length === 0;
-    if (geoNearAt > 0 && !this.pipeline.slice(0, geoNearAt).every(isEmptyMatch)) {
-      throw stageError(
-        '$geoNear was not the first stage in the pipeline after optimization. Is optimization disabled or inhibited?',
-        40603
-      );
-    }
+    checkPlacement(this.pipeline, names, true);
   }
 
   /**
-   * Parse the expressions of `$project`, `$addFields`, `$set`, `$group` and `$setWindowFields`
-   * accumulators before any stage runs, as the server does: a malformed one is refused
-   * whether or not a document reaches it. Other stages are not prepared yet (MAN-47 piece 10;
-   * `$bucket` and `$bucketAuto` read their `output` when they run). A sub-pipeline is not
-   * either: its `$lookup` `let` values are substituted into it as data, so its scope is the
-   * parent's to prepare; its `$group` is parsed (not walked) when it runs.
+   * Parse every stage of the command, and every pipeline nested in one, before any stage runs,
+   * as the server does: a malformed argument, filter or expression is refused whether or not
+   * a document reaches it (MAN-47). A sub-pipeline is not prepared again by its own cursor
+   * (`subPipeline`): the outer walk prepared it once, and its `$lookup` `let` values are
+   * substituted into it as data when it runs, which the walk must not read as expressions.
    */
-  private prepareExpressions(): void {
+  private prepare(): void {
     if (this.subPipeline) return;
-    for (const stage of this.pipeline) {
+    this.prepareStages(this.pipeline, EXPRESSION_SCOPE);
+  }
+
+  /**
+   * Prepare the stages of one pipeline in order. `scope` is the variable names its expressions
+   * may read. A failure takes the prefix of the stage it was raised in, so an error in a
+   * nested stage carries that stage's, not the outer stage's (`wrapStageError` passes an
+   * error that already carries its final message).
+   */
+  private prepareStages(pipeline: readonly PipelineStage[], scope: Scope): void {
+    pipelineWalks++;
+    for (const stage of pipeline) {
       const name = Object.keys(stage)[0];
       const spec = (stage as unknown as Record<string, unknown>)[name];
       try {
-        if (EXPRESSION_STAGES.has(name)) {
-          prepareStageExpressions(name as '$project' | '$addFields' | '$set', spec);
-        } else if (name === '$group' && isPlainObject(spec)) {
-          parseGroupSpec(spec, (expr) => prepareExpression(expr));
-        } else if (name === '$setWindowFields') {
-          this.prepareWindowOutput(spec);
-        }
+        this.prepareStage(name, spec, scope);
       } catch (err) {
         throw wrapStageError(err, name, this.namespace, spec);
       }
@@ -385,15 +523,129 @@ export class AggregationCursor<T extends Document = Document> {
   }
 
   /**
-   * Parse and walk the window functions of `$setWindowFields` `output`, in key order. A field
-   * the stage itself refuses is refused by `validateWindowField`, as it is when the stage
-   * runs; the other window functions' arguments are the stage-preparation piece's.
+   * A pipeline nested in a stage (`$lookup`, `$facet`, `$unionWith`). The server reads the
+   * whole of it before any of its stages' arguments: it is an array of objects, every stage is
+   * a known one, and the placement rules hold; then each stage is prepared. `scope` is
+   * inherited: a `$lookup` `let` name is visible in a `$facet` or `$unionWith` inside it.
    */
-  private prepareWindowOutput(spec: unknown): void {
-    if (!isPlainObject(spec) || !isPlainObject(spec.output)) return;
-    for (const [field, opSpec] of Object.entries(spec.output)) {
-      const argument = this.validateWindowField(field, opSpec, spec.sortBy as SortSpec | undefined);
-      if (argument) prepareExpression(argument.expr);
+  private prepareNested(pipeline: unknown, scope: Scope): void {
+    checkPipelineArray(pipeline);
+    checkPlacement(pipeline, checkStageShapes(pipeline), false);
+    this.prepareStages(pipeline as PipelineStage[], scope);
+  }
+
+  /**
+   * Parse one stage's argument, without a document, with the same functions the stage calls
+   * when it runs (`parseX`); the walk adds only the expressions and filters inside it, and the
+   * nested pipelines. A stage not listed has no argument to parse (`$unset` of a path, ...).
+   */
+  private prepareStage(name: string, spec: unknown, scope: Scope): void {
+    const walk = (expr: unknown) => prepareExpression(expr, scope);
+    switch (name) {
+      case '$match':
+        try {
+          prepareFilter(spec, 'query', scope);
+        } catch (err) {
+          // A filter is parsed before it runs: its errors never get the executor's prefix.
+          throw err instanceof MongoServerError ? finalError(err) : err;
+        }
+        break;
+      case '$project':
+      case '$addFields':
+      case '$set':
+        prepareStageExpressions(name, spec, scope);
+        break;
+      case '$group':
+        if (isPlainObject(spec)) parseGroupSpec(spec, walk);
+        break;
+      case '$sort':
+        parseSortSpec(spec);
+        break;
+      case '$limit':
+        this.parseLimit(spec);
+        break;
+      case '$skip':
+        this.parseCountArgument('$skip', spec, 5107200);
+        break;
+      case '$count':
+        this.parseCountField(spec);
+        break;
+      case '$unwind':
+        this.parseUnwind(spec as string | UnwindOptions);
+        break;
+      case '$sample':
+        this.parseSample(spec);
+        break;
+      case '$unset':
+        this.parseUnset(spec);
+        break;
+      case '$replaceRoot':
+        walk(parseReplaceRootSpec(spec));
+        break;
+      case '$replaceWith':
+        walk(spec);
+        break;
+      case '$sortByCount':
+        walk(parseSortByCountSpec(spec));
+        break;
+      case '$redact':
+        // `$$DESCEND`, `$$PRUNE` and `$$KEEP` exist only in `$redact`.
+        prepareExpression(spec, new Set([...scope, 'DESCEND', 'PRUNE', 'KEEP']));
+        break;
+      case '$bucket':
+        this.parseBucket(spec as BucketSpec, walk);
+        break;
+      case '$bucketAuto':
+        this.parseBucketAuto(spec as BucketAutoSpec, walk);
+        break;
+      case '$densify':
+        parseDensify(spec as DensifySpec);
+        break;
+      case '$fill':
+        this.parseFill(spec as FillSpec, scope);
+        break;
+      case '$setWindowFields':
+        this.parseWindowStage(spec as WindowStageSpec, scope);
+        break;
+      case '$lookup': {
+        const inner = this.parseLookup(spec as LookupSpec, scope);
+        if (inner.pipeline !== undefined) this.prepareNested(inner.pipeline, inner.scope);
+        break;
+      }
+      case '$facet':
+        for (const pipeline of Object.values(this.parseFacet(spec))) {
+          this.prepareNested(pipeline, scope);
+        }
+        break;
+      case '$unionWith': {
+        const { pipeline } = this.parseUnionWith(spec);
+        if (pipeline !== undefined) this.prepareNested(pipeline, scope);
+        break;
+      }
+      case '$graphLookup':
+        this.parseGraphLookup(spec as GraphLookupSpec, scope);
+        break;
+      case '$geoNear':
+        this.parseGeoNear(spec as GeoNearSpec, scope);
+        break;
+      case '$merge':
+        this.parseMergeLet(spec as MergeSpec, scope);
+        break;
+      case '$out':
+        this.parseOut(spec);
+        break;
+      case '$documents':
+        try {
+          walk(spec);
+        } catch (err) {
+          if (!(err instanceof MongoServerError)) throw err;
+          throw stageError(
+            `Invalid $documents :: caused by :: ${err.message}`,
+            err.code,
+            err.codeName
+          );
+        }
+        break;
     }
   }
 
@@ -410,7 +662,7 @@ export class AggregationCursor<T extends Document = Document> {
     this.pipelineNow = new Date();
 
     this.validatePipeline();
-    this.prepareExpressions();
+    this.prepare();
 
     // $merge can only be the last stage. The server checks its target before any
     // stage runs, so an upstream failure comes after a missing unique index.
@@ -466,6 +718,7 @@ export class AggregationCursor<T extends Document = Document> {
           docs
         );
       case '$sort':
+        parseSortSpec(stageValue);
         return this.execSort(stageValue as SortSpec, docs);
       case '$limit':
         return this.execLimit(stageValue as number, docs);
@@ -478,26 +731,12 @@ export class AggregationCursor<T extends Document = Document> {
       case '$group':
         return this.execGroup(stageValue as { _id: unknown; [key: string]: unknown }, docs);
       case '$lookup':
-        return this.execLookup(
-          stageValue as {
-            from: string;
-            localField?: string;
-            foreignField?: string;
-            let?: Record<string, unknown>;
-            pipeline?: PipelineStage[];
-            as: string;
-          },
-          docs
-        );
+        return this.execLookup(stageValue as LookupSpec, docs);
       case '$addFields':
       case '$set':
         return this.execAddFields(stageValue as Record<string, unknown>, docs);
       case '$replaceRoot':
-        return this.execReplaceRoot(
-          (stageValue as { newRoot: unknown }).newRoot,
-          docs,
-          "'newRoot' expression"
-        );
+        return this.execReplaceRoot(parseReplaceRootSpec(stageValue), docs, "'newRoot' expression");
       case '$replaceWith':
         // $replaceWith is an alias for $replaceRoot with simpler syntax
         return this.execReplaceRoot(stageValue, docs, "'replacement document'");
@@ -506,19 +745,7 @@ export class AggregationCursor<T extends Document = Document> {
       case '$redact':
         return this.execRedact(stageValue, docs);
       case '$graphLookup':
-        return this.execGraphLookup(
-          stageValue as {
-            from: string;
-            startWith: unknown;
-            connectFromField: string;
-            connectToField: string;
-            as: string;
-            maxDepth?: number;
-            depthField?: string;
-            restrictSearchWithMatch?: Document;
-          },
-          docs
-        );
+        return this.execGraphLookup(stageValue as GraphLookupSpec, docs);
       case '$densify':
         return this.execDensify(
           stageValue as {
@@ -533,54 +760,23 @@ export class AggregationCursor<T extends Document = Document> {
           docs
         );
       case '$fill':
-        return this.execFill(
-          stageValue as {
-            sortBy?: SortSpec;
-            partitionBy?: unknown;
-            partitionByFields?: string[];
-            output: Record<string, { value?: unknown; method?: string }>;
-          },
-          docs
-        );
+        return this.execFill(stageValue as FillSpec, docs);
       case '$setWindowFields':
-        return this.execSetWindowFields(
-          stageValue as {
-            partitionBy?: unknown;
-            sortBy?: SortSpec;
-            output: Record<string, unknown>;
-          },
-          docs
-        );
+        return this.execSetWindowFields(stageValue as WindowStageSpec, docs);
       case '$out':
         return this.execOut(stageValue, docs);
       case '$merge':
         return this.execMerge(stageValue as MergeSpec, docs);
       case '$sortByCount':
-        return this.execSortByCount(stageValue, docs);
+        return this.execSortByCount(parseSortByCountSpec(stageValue), docs);
       case '$sample':
         return this.execSample(stageValue, docs);
       case '$facet':
         return this.execFacet(stageValue, docs);
       case '$bucket':
-        return this.execBucket(
-          stageValue as {
-            groupBy: unknown;
-            boundaries: unknown[];
-            default?: unknown;
-            output?: Record<string, unknown>;
-          },
-          docs
-        );
+        return this.execBucket(stageValue as BucketSpec, docs);
       case '$bucketAuto':
-        return this.execBucketAuto(
-          stageValue as {
-            groupBy: unknown;
-            buckets: number;
-            output?: Record<string, unknown>;
-            granularity?: string;
-          },
-          docs
-        );
+        return this.execBucketAuto(stageValue as BucketAutoSpec, docs);
       case '$unionWith':
         return this.execUnionWith(stageValue, docs);
       case '$geoNear':
@@ -742,8 +938,8 @@ export class AggregationCursor<T extends Document = Document> {
    * $unset - removes specified fields from documents.
    * Alias for $project with field exclusion.
    */
-  private execUnset(spec: unknown, docs: Document[]): Document[] {
-    // Normalize to array of field paths
+  /** The field paths `$unset` removes: a string or a non-empty array of strings. */
+  private parseUnset(spec: unknown): string[] {
     let fields: string[];
 
     if (typeof spec === 'string') {
@@ -766,9 +962,20 @@ export class AggregationCursor<T extends Document = Document> {
       throw stageError('$unset specification must be a string or an array', 31002);
     }
 
-    if (fields.includes('')) {
-      throw stageError(`Invalid $unset :: caused by :: ${EMPTY_FIELD_PATH}`, 40352);
+    // The server runs the paths through `$project`, so a bad one carries its prefix.
+    for (const field of fields) {
+      try {
+        checkFieldName(field);
+      } catch (err) {
+        if (!(err instanceof MongoServerError)) throw err;
+        throw stageError(`Invalid $unset :: caused by :: ${err.message}`, err.code, err.codeName);
+      }
     }
+    return fields;
+  }
+
+  private execUnset(spec: unknown, docs: Document[]): Document[] {
+    const fields = this.parseUnset(spec);
 
     // Convert to $project exclusion format
     const projection: Record<string, 0> = {};
@@ -872,19 +1079,24 @@ export class AggregationCursor<T extends Document = Document> {
     return value;
   }
 
-  private execLimit(limit: unknown, docs: Document[]): Document[] {
+  private parseLimit(limit: unknown): number {
     const n = this.parseCountArgument('$limit', limit, 5107201);
     if (n === 0) {
       throw stageError('the limit must be positive', 15958);
     }
-    return docs.slice(0, n);
+    return n;
+  }
+
+  private execLimit(limit: unknown, docs: Document[]): Document[] {
+    return docs.slice(0, this.parseLimit(limit));
   }
 
   private execSkip(skip: unknown, docs: Document[]): Document[] {
     return docs.slice(this.parseCountArgument('$skip', skip, 5107200));
   }
 
-  private execCount(fieldName: unknown, docs: Document[]): Document[] {
+  /** The name `$count` writes its total to. */
+  private parseCountField(fieldName: unknown): string {
     if (typeof fieldName !== 'string') {
       throw stageError('the count field must be a non-empty string', 40156);
     }
@@ -897,7 +1109,14 @@ export class AggregationCursor<T extends Document = Document> {
     if (fieldName.includes('.')) {
       throw stageError("the count field cannot contain '.'", 40160);
     }
+    if (fieldName.includes('\0')) {
+      throw stageError('the count field cannot contain a null byte', 40159);
+    }
+    return fieldName;
+  }
 
+  private execCount(spec: unknown, docs: Document[]): Document[] {
+    const fieldName = this.parseCountField(spec);
     if (docs.length === 0) {
       return [];
     }
@@ -905,7 +1124,12 @@ export class AggregationCursor<T extends Document = Document> {
     return [{ [fieldName]: docs.length }];
   }
 
-  private execUnwind(unwind: string | UnwindOptions, docs: Document[]): Document[] {
+  /** The path, and the two options, of an `$unwind` argument. */
+  private parseUnwind(unwind: string | UnwindOptions): {
+    fieldPath: string;
+    preserveNullAndEmpty: boolean;
+    includeArrayIndex: string | undefined;
+  } {
     let path: string | undefined;
     let preserveNullAndEmpty = false;
     let includeArrayIndex: string | undefined;
@@ -968,7 +1192,11 @@ export class AggregationCursor<T extends Document = Document> {
       throw stageError(EMPTY_FIELD_PATH, 40352);
     }
 
-    const fieldPath = path.slice(1);
+    return { fieldPath: path.slice(1), preserveNullAndEmpty, includeArrayIndex };
+  }
+
+  private execUnwind(unwind: string | UnwindOptions, docs: Document[]): Document[] {
+    const { fieldPath, preserveNullAndEmpty, includeArrayIndex } = this.parseUnwind(unwind);
     const result: Document[] = [];
 
     for (const doc of docs) {
@@ -1027,7 +1255,7 @@ export class AggregationCursor<T extends Document = Document> {
     groupSpec: { _id: unknown; [key: string]: unknown },
     docs: Document[]
   ): Document[] {
-    // The command parsed the spec already (`prepareExpressions`); this parse is the same
+    // The command parsed the spec already (`prepareStages`); this parse is the same
     // function, and is what a nested pipeline gets, so the shape and accumulator errors are
     // raised before any document is read. An accumulator is parsed once and built per group.
     const accumulatorFields = parseGroupSpec(groupSpec);
@@ -1059,17 +1287,12 @@ export class AggregationCursor<T extends Document = Document> {
     });
   }
 
-  private async execLookup(
-    lookupSpec: {
-      from: string;
-      localField?: string;
-      foreignField?: string;
-      let?: Record<string, unknown>;
-      pipeline?: PipelineStage[];
-      as: string;
-    },
-    docs: Document[]
-  ): Promise<Document[]> {
+  /**
+   * Parse a `$lookup` argument, without a document, in the server's order. Returns the nested
+   * pipeline and the scope it reads: `scope` (the stage's own) plus the `let` names. Given a
+   * `scope`, it also walks the `let` values in it, as the command's preparation does.
+   */
+  private parseLookup(lookupSpec: LookupSpec, scope?: Scope): { pipeline: unknown; scope: Scope } {
     if (!isPlainObject(lookupSpec)) {
       throw stageError(
         `the $lookup stage specification must be an object, but found ${typeName(lookupSpec)}`,
@@ -1089,6 +1312,13 @@ export class AggregationCursor<T extends Document = Document> {
         );
       }
     }
+    if (lookupSpec.let !== undefined && !isPlainObject(lookupSpec.let)) {
+      throw stageError(
+        `BSON field '$lookup.let' is the wrong type '${typeName(lookupSpec.let)}', expected type 'object'`,
+        14
+      );
+    }
+    if (lookupSpec.pipeline !== undefined) checkPipelineArray(lookupSpec.pipeline);
     if (lookupSpec.from === undefined) {
       if (lookupSpec.pipeline === undefined) {
         throw stageError("must specify 'pipeline' when 'from' is empty", 9);
@@ -1116,7 +1346,7 @@ export class AggregationCursor<T extends Document = Document> {
       throw stageError(EMPTY_FIELD_PATH, 40352);
     }
 
-    // Check if this is the pipeline form (has pipeline) or simple form (has localField/foreignField)
+    // The pipeline form has a pipeline; the simple form has localField and foreignField
     const isPipelineForm = lookupSpec.pipeline !== undefined;
     const hasLocalField = !!lookupSpec.localField;
     const hasForeignField = !!lookupSpec.foreignField;
@@ -1132,6 +1362,21 @@ export class AggregationCursor<T extends Document = Document> {
         throw stageError(`${name} is not allowed within a $lookup's sub-pipeline`, 51047);
       }
     }
+
+    // `let` binds names for the pipeline; its values are expressions of the outer stage.
+    let inner: Scope = scope ?? EXPRESSION_SCOPE;
+    if (lookupSpec.let !== undefined) {
+      const names = Object.keys(lookupSpec.let);
+      for (const name of names) checkVariableName(name, 'write');
+      if (scope) for (const value of Object.values(lookupSpec.let)) prepareExpression(value, scope);
+      inner = new Set([...inner, ...names]);
+    }
+    return { pipeline: lookupSpec.pipeline, scope: inner };
+  }
+
+  private async execLookup(lookupSpec: LookupSpec, docs: Document[]): Promise<Document[]> {
+    this.parseLookup(lookupSpec);
+    const isPipelineForm = lookupSpec.pipeline !== undefined;
 
     if (!this.dbContext) {
       throw new Error('$lookup requires database context');
@@ -1257,19 +1502,12 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $graphLookup - recursive lookup for graph traversal.
    */
-  private async execGraphLookup(
-    spec: {
-      from: string;
-      startWith: unknown;
-      connectFromField: string;
-      connectToField: string;
-      as: string;
-      maxDepth?: number;
-      depthField?: string;
-      restrictSearchWithMatch?: Document;
-    },
-    docs: Document[]
-  ): Promise<Document[]> {
+  /**
+   * Parse a `$graphLookup` argument, without a document, in key order as the server does.
+   * Given a `scope`, it also walks `startWith` and parses `restrictSearchWithMatch` where it
+   * finds them (an error in the filter carries the option's name).
+   */
+  private parseGraphLookup(spec: GraphLookupSpec, scope?: Scope): void {
     if (spec.from === '') {
       throw stageError(`invalid $graphLookup namespace: ${this.databaseName()}`, 73);
     }
@@ -1294,12 +1532,27 @@ export class AggregationCursor<T extends Document = Document> {
           );
         }
       }
-      if (key === 'restrictSearchWithMatch' && !isPlainObject(value)) {
+      if (key === 'restrictSearchWithMatch') {
+        if (!isPlainObject(value)) {
+          throw stageError(
+            `restrictSearchWithMatch must be an object, found ${typeName(value)}`,
+            40185
+          );
+        }
+        if (scope) this.prepareRestrictSearch(value, scope);
+      }
+      if (key === 'startWith' && scope) prepareExpression(value, scope);
+      if (
+        (key === 'connectFromField' || key === 'connectToField' || key === 'depthField') &&
+        typeof value !== 'string'
+      ) {
         throw stageError(
-          `restrictSearchWithMatch must be an object, found ${typeName(value)}`,
-          40185
+          `expected string as argument for ${key}, found: ${typeName(value)}`,
+          40103
         );
       }
+      if (key === 'as' && typeof value === 'string' && value !== '') checkFieldName(value);
+      if (key === 'depthField') checkFieldName(value as string);
     }
     if (spec.from === undefined) {
       throw stageError(
@@ -1318,6 +1571,24 @@ export class AggregationCursor<T extends Document = Document> {
         40105
       );
     }
+  }
+
+  /** `restrictSearchWithMatch` is a filter that may not scan: parsed as `listCollections` is. */
+  private prepareRestrictSearch(filter: Document, scope: Scope): void {
+    try {
+      prepareFilter(filter, 'listCollections', scope);
+    } catch (err) {
+      if (!(err instanceof MongoServerError)) throw err;
+      throw stageError(
+        `Failed to parse 'restrictSearchWithMatch' option to $graphLookup :: caused by :: ${err.message}`,
+        err.code,
+        err.codeName
+      );
+    }
+  }
+
+  private async execGraphLookup(spec: GraphLookupSpec, docs: Document[]): Promise<Document[]> {
+    this.parseGraphLookup(spec);
 
     if (!this.dbContext) {
       throw new Error('$graphLookup requires database context');
@@ -1412,15 +1683,24 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $fill - fills null/missing values with various strategies.
    */
-  private execFill(
-    spec: {
-      sortBy?: SortSpec;
-      partitionBy?: unknown;
-      partitionByFields?: string[];
-      output: Record<string, { value?: unknown; method?: string }>;
-    },
-    docs: Document[]
-  ): Document[] {
+  /**
+   * Parse a `$fill` argument, without a document, in the server's order: unknown fields, then
+   * the argument's types, then `partitionBy`, then each output's value, which the server
+   * reads as an `$addFields` (so its errors carry that stage's prefix). Given a `scope`, it also
+   * walks the expressions.
+   */
+  private parseFill(spec: FillSpec, scope?: Scope): void {
+    if (isPlainObject(spec)) {
+      for (const key of Object.keys(spec)) {
+        if (!FILL_FIELDS.has(key)) {
+          throw stageError(
+            `BSON field '$fill.${key}' is an unknown field.`,
+            40415,
+            'IDLUnknownField'
+          );
+        }
+      }
+    }
     if (spec.output === undefined) {
       throw stageError(
         "BSON field '$fill.output' is missing but a required field",
@@ -1450,7 +1730,31 @@ export class AggregationCursor<T extends Document = Document> {
         6050204
       );
     }
+    spec.partitionByFields?.forEach((field, i) => {
+      if (typeof field !== 'string') {
+        throw stageError(
+          `BSON field '$fill.partitionByFields.${i}' is the wrong type '${typeName(field)}', expected type 'string'`,
+          14
+        );
+      }
+      checkFieldName(field);
+    });
     for (const fillSpec of Object.values(spec.output)) {
+      if (!isPlainObject(fillSpec)) {
+        throw stageError(
+          'Each fill output specification must be an object with exactly one field',
+          6050200
+        );
+      }
+      for (const key of Object.keys(fillSpec)) {
+        if (key !== 'value' && key !== 'method') {
+          throw stageError(
+            `BSON field '$fill.${key}' is an unknown field.`,
+            40415,
+            'IDLUnknownField'
+          );
+        }
+      }
       if (fillSpec.value !== undefined && fillSpec.method !== undefined) {
         throw stageError(
           "Each fill output specification must have exactly one of 'method' or 'value' fields, not both",
@@ -1471,6 +1775,27 @@ export class AggregationCursor<T extends Document = Document> {
         );
       }
     }
+
+    if (scope) {
+      if (spec.partitionBy !== undefined) prepareExpression(spec.partitionBy, scope);
+      for (const [field, fillSpec] of Object.entries(spec.output)) {
+        if (fillSpec.value === undefined) continue;
+        try {
+          prepareStageExpressions('$addFields', { [field]: fillSpec.value }, scope);
+        } catch (err) {
+          if (!(err instanceof MongoServerError)) throw err;
+          throw stageError(
+            `Invalid $addFields :: caused by :: ${err.message}`,
+            err.code,
+            err.codeName
+          );
+        }
+      }
+    }
+  }
+
+  private execFill(spec: FillSpec, docs: Document[]): Document[] {
+    this.parseFill(spec);
 
     // Partition documents
     const partitions = partitionDocuments(
@@ -1545,14 +1870,23 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $setWindowFields - window functions for analytics.
    */
-  private execSetWindowFields(
-    spec: {
-      partitionBy?: unknown;
-      sortBy?: SortSpec;
-      output: Record<string, unknown>;
-    },
-    docs: Document[]
-  ): Document[] {
+  /**
+   * Parse a `$setWindowFields` argument, without a document: unknown fields, `output`'s type,
+   * `sortBy`, then `partitionBy` and each window function in turn. Given a `scope`, it also
+   * walks the expressions.
+   */
+  private parseWindowStage(spec: WindowStageSpec, scope?: Scope): void {
+    if (isPlainObject(spec)) {
+      for (const key of Object.keys(spec)) {
+        if (key !== 'partitionBy' && key !== 'sortBy' && key !== 'output') {
+          throw stageError(
+            `BSON field '$setWindowFields.${key}' is an unknown field.`,
+            40415,
+            'IDLUnknownField'
+          );
+        }
+      }
+    }
     if (spec.output === undefined) {
       throw stageError(
         "BSON field '$setWindowFields.output' is missing but a required field",
@@ -1566,9 +1900,32 @@ export class AggregationCursor<T extends Document = Document> {
         14
       );
     }
-    for (const [outputField, opSpec] of Object.entries(spec.output)) {
-      this.validateWindowField(outputField, opSpec, spec.sortBy);
+    if (spec.sortBy !== undefined) {
+      if (!isPlainObject(spec.sortBy)) {
+        throw stageError(
+          `BSON field '$setWindowFields.sortBy' is the wrong type '${typeName(spec.sortBy)}', expected type 'object'`,
+          14
+        );
+      }
+      // An empty `sortBy` is no sort: the server accepts it here, unlike `$sort`.
+      if (Object.keys(spec.sortBy).length > 0) parseSortSpec(spec.sortBy);
     }
+    if (scope && spec.partitionBy !== undefined) prepareExpression(spec.partitionBy, scope);
+    for (const [outputField, opSpec] of Object.entries(spec.output)) {
+      const argument = this.validateWindowField(outputField, opSpec, spec.sortBy);
+      if (!scope) continue;
+      if (argument) prepareExpression(argument.expr, scope);
+      else {
+        const fn = Object.keys(opSpec as Document).find((key) => key.startsWith('$'))!;
+        for (const expr of windowFunctionExpressions(fn, (opSpec as Document)[fn])) {
+          prepareExpression(expr, scope);
+        }
+      }
+    }
+  }
+
+  private execSetWindowFields(spec: WindowStageSpec, docs: Document[]): Document[] {
+    this.parseWindowStage(spec);
 
     // Partition documents; a partition key may not be an array
     const partitions = partitionDocuments(
@@ -1685,6 +2042,7 @@ export class AggregationCursor<T extends Document = Document> {
     if (!WINDOW_FUNCTIONS.has(fn)) {
       throw failed(`Unrecognized window function, ${fn}`);
     }
+    if ('window' in opSpec) parseWindowBounds(opSpec.window, sortBy);
     if (WINDOW_ACCUMULATORS.has(fn)) {
       // The same parse the engine builds from: `$count`'s argument, and the operand the walk reads.
       return parseAccumulator(fn, opSpec[fn], 'window').argument;
@@ -2264,12 +2622,24 @@ export class AggregationCursor<T extends Document = Document> {
     });
   }
 
-  private async execOut(spec: unknown, docs: Document[]): Promise<Document[]> {
+  /** The collection and database `$out` writes to. */
+  private parseOut(spec: unknown): { collectionName: string; targetDb: string | undefined } {
     if (typeof spec !== 'string' && !isPlainObject(spec)) {
       throw stageError(
         `$out only supports a string or object argument, but found ${typeName(spec)}`,
         16990
       );
+    }
+    if (isPlainObject(spec)) {
+      for (const key of Object.keys(spec)) {
+        if (key !== 'coll' && key !== 'db' && key !== 'timeseries') {
+          throw stageError(
+            `BSON field '$out.${key}' is an unknown field.`,
+            40415,
+            'IDLUnknownField'
+          );
+        }
+      }
     }
     if (isPlainObject(spec) && spec.coll === undefined) {
       throw stageError(
@@ -2298,6 +2668,14 @@ export class AggregationCursor<T extends Document = Document> {
     }
     const collectionName = typeof spec === 'string' ? spec : (spec.coll as string);
     const targetDb = typeof spec === 'string' ? undefined : (spec.db as string);
+    if (collectionName.startsWith('system.')) {
+      throw stageError(`Can't $out to special collection: ${collectionName}`, 17385);
+    }
+    return { collectionName, targetDb };
+  }
+
+  private async execOut(spec: unknown, docs: Document[]): Promise<Document[]> {
+    const { collectionName, targetDb } = this.parseOut(spec);
 
     if (!this.dbContext) {
       throw new Error('$out requires database context');
@@ -2417,6 +2795,12 @@ export class AggregationCursor<T extends Document = Document> {
     whenNotMatched: NonNullable<MergeSpec['whenNotMatched']>;
   }> {
     const { whenMatched: matchedMode = 'merge', whenNotMatched: notMatchedMode = 'insert' } = spec;
+    if (typeof matchedMode !== 'string' && !Array.isArray(matchedMode)) {
+      throw stageError(
+        `$merge 'whenMatched' field  must be either a string or an array, but found ${typeName(matchedMode)}`,
+        51191
+      );
+    }
     if (typeof matchedMode === 'string' && !MERGE_WHEN_MATCHED.includes(matchedMode)) {
       throw stageError(
         `Enumeration value '${matchedMode}' for field 'whenMatched' is not a valid value.`,
@@ -2483,6 +2867,26 @@ export class AggregationCursor<T extends Document = Document> {
       whenMatched: matchedMode,
       whenNotMatched: notMatchedMode,
     };
+  }
+
+  /**
+   * The `let` of a `$merge`: an object of names bound to expressions of the stage, which only
+   * a pipeline `whenMatched` may use (51199 otherwise). The expressions read the stage's own
+   * scope. The rest of the stage is parsed by `resolveMerge`, which needs the target.
+   */
+  private parseMergeLet(spec: MergeSpec, scope: Scope): void {
+    if (!isPlainObject(spec) || spec.let === undefined) return;
+    if (!isPlainObject(spec.let)) {
+      throw stageError(
+        `BSON field '$merge.let' is the wrong type '${typeName(spec.let)}', expected type 'object'`,
+        14
+      );
+    }
+    if (!Array.isArray(spec.whenMatched)) {
+      throw stageError("Cannot use 'let' variables with 'whenMatched: merge' mode", 51199);
+    }
+    for (const name of Object.keys(spec.let)) checkVariableName(name, 'write');
+    for (const value of Object.values(spec.let)) prepareExpression(value, scope);
   }
 
   /** The `on` fields of a $merge, validated as the server does (default `_id`). */
@@ -2578,7 +2982,7 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $sample - Randomly selects the specified number of documents.
    */
-  private execSample(sampleSpec: unknown, docs: Document[]): Document[] {
+  private parseSample(sampleSpec: unknown): number {
     if (!isPlainObject(sampleSpec)) {
       throw stageError('the $sample stage specification must be an object', 28745);
     }
@@ -2599,7 +3003,11 @@ export class AggregationCursor<T extends Document = Document> {
     if (size === undefined) {
       throw stageError('$sample stage must specify a size', 28749);
     }
-    const spec = { size };
+    return size;
+  }
+
+  private execSample(sampleSpec: unknown, docs: Document[]): Document[] {
+    const spec = { size: this.parseSample(sampleSpec) };
 
     if (docs.length === 0) {
       return [];
@@ -2634,7 +3042,8 @@ export class AggregationCursor<T extends Document = Document> {
    * $facet - Processes multiple aggregation pipelines within a single stage.
    * Returns a single document where each field contains the array of results from its pipeline.
    */
-  private async execFacet(facetSpec: unknown, docs: Document[]): Promise<Document[]> {
+  /** The facets of a `$facet` argument, checked before any runs. */
+  private parseFacet(facetSpec: unknown): Record<string, unknown> {
     if (!isPlainObject(facetSpec) || Object.keys(facetSpec).length === 0) {
       throw stageError(
         `the $facet specification must be a non-empty object, but found: $facet: ${formatBson(facetSpec)}`,
@@ -2656,7 +3065,11 @@ export class AggregationCursor<T extends Document = Document> {
         }
       }
     }
+    return facetSpec;
+  }
 
+  private async execFacet(spec: unknown, docs: Document[]): Promise<Document[]> {
+    const facetSpec = this.parseFacet(spec);
     const result: Document = {};
     for (const [field, pipeline] of Object.entries(facetSpec)) {
       const subCursor = this.subCursor(async () => [...docs], pipeline as PipelineStage[]);
@@ -2668,37 +3081,35 @@ export class AggregationCursor<T extends Document = Document> {
 
   /**
    * The accumulators of `$bucket`/`$bucketAuto` `output` (a count by default), parsed by the
-   * same functions as `$group`'s. A command that is not a nested pipeline walks their
-   * expressions here too; a nested pipeline's `$lookup` `let` values are substituted as data
-   * (see `prepareExpressions`), so it is only parsed.
+   * same functions as `$group`'s. With `visit`, also walks their expressions: the command's
+   * preparation does, a stage that runs does not.
    */
-  private accumulatorOutput(output: unknown): AccumulatorField[] {
+  private accumulatorOutput(output: unknown, visit?: (expr: unknown) => void): AccumulatorField[] {
     if (!output) return [{ field: 'count', accumulator: parseAccumulator('$sum', 1) }];
     if (!isPlainObject(output)) return [];
-    return parseAccumulatorFields(
-      output,
-      this.subPipeline ? undefined : (expr) => prepareExpression(expr)
-    );
+    return parseAccumulatorFields(output, visit);
   }
 
   /**
    * $bucket - Categorizes documents into groups (buckets) based on boundaries.
    */
-  private execBucket(
-    spec: {
-      groupBy: unknown;
-      boundaries: unknown[];
-      default?: unknown;
-      output?: Record<string, unknown>;
-    },
-    docs: Document[]
-  ): Document[] {
+  private parseBucket(
+    spec: BucketSpec,
+    visit?: (expr: unknown) => void
+  ): { outputFields: AccumulatorField[] } {
     for (const [key, value] of Object.entries(spec)) {
       if (key === 'boundaries') {
         if (!Array.isArray(value)) {
           throw stageError(
             `The $bucket 'boundaries' field must be an array, but found type: ${typeName(value)}.`,
             40200
+          );
+        }
+        const path = value.find((b) => typeof b === 'string' && b.startsWith('$'));
+        if (path !== undefined) {
+          throw stageError(
+            `The $bucket 'boundaries' field must be an array of constant values, but found value: ${formatBson(path)}.`,
+            40191
           );
         }
       } else if (key === 'groupBy') {
@@ -2741,7 +3152,34 @@ export class AggregationCursor<T extends Document = Document> {
       }
     }
 
-    const outputFields = this.accumulatorOutput(spec.output);
+    // After the boundaries are known good: `default` is parsed, then it must be a constant
+    // outside them (a path is not constant; the last boundary is exclusive, so it is outside).
+    if (spec.default !== undefined) {
+      visit?.(spec.default);
+      if (typeof spec.default === 'string' && spec.default.startsWith('$')) {
+        throw stageError(
+          `The $bucket 'default' field must be a constant expression, but found: ${formatBson(spec.default)}.`,
+          40195
+        );
+      }
+      const lowest = spec.boundaries[0];
+      const highest = spec.boundaries[spec.boundaries.length - 1];
+      if (
+        compareValuesForSort(spec.default, lowest, 1) >= 0 &&
+        compareValuesForSort(spec.default, highest, 1) < 0
+      ) {
+        throw stageError(
+          "The $bucket 'default' field must be less than the lowest boundary or greater than or equal to the highest boundary.",
+          40199
+        );
+      }
+    }
+    visit?.(spec.groupBy);
+    return { outputFields: this.accumulatorOutput(spec.output, visit) };
+  }
+
+  private execBucket(spec: BucketSpec, docs: Document[]): Document[] {
+    const { outputFields } = this.parseBucket(spec);
 
     const hasDefault = spec.default !== undefined;
     const buckets = new Map<
@@ -2843,15 +3281,15 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $bucketAuto - Automatically creates bucket boundaries.
    */
-  private execBucketAuto(
-    spec: {
-      groupBy: unknown;
-      buckets: number;
-      output?: Record<string, unknown>;
-      granularity?: string;
-    },
-    docs: Document[]
-  ): Document[] {
+  /**
+   * The server reads `$bucketAuto` in key order, and walks `groupBy` and `output` where it
+   * finds them: `{groupBy: <bad>, buckets: 'x'}` is the expression's error, not the type's.
+   */
+  private parseBucketAuto(
+    spec: BucketAutoSpec,
+    visit?: (expr: unknown) => void
+  ): { outputFields: AccumulatorField[] } {
+    let outputFields: AccumulatorField[] | undefined;
     for (const [key, value] of Object.entries(spec)) {
       if (key === 'groupBy') {
         if (!isPlainObject(value) && !(typeof value === 'string' && value.startsWith('$'))) {
@@ -2860,7 +3298,22 @@ export class AggregationCursor<T extends Document = Document> {
             40239
           );
         }
-      } else if (key === 'buckets') {
+        visit?.(value);
+      } else if (key === 'output') {
+        outputFields = this.accumulatorOutput(value, visit);
+      } else if (key === 'granularity') {
+        if (typeof value !== 'string') {
+          throw stageError(
+            `The $bucketAuto 'granularity' field must be a string, but found type: ${typeName(value)}`,
+            40261
+          );
+        }
+        if (!ROUNDING_GRANULARITIES.has(value)) {
+          throw stageError(`Unknown rounding granularity '${value}'`, 40257);
+        }
+      } else if (key !== 'buckets') {
+        throw stageError(`Unrecognized option to $bucketAuto: ${key}`, 40245);
+      } else {
         if (typeof value !== 'number') {
           throw stageError(
             `The $bucketAuto 'buckets' field must be a numeric value, but found type: ${typeName(value)}`,
@@ -2884,8 +3337,11 @@ export class AggregationCursor<T extends Document = Document> {
     if (spec.groupBy === undefined || spec.buckets === undefined) {
       throw stageError("$bucketAuto requires 'groupBy' and 'buckets' to be specified", 40246);
     }
+    return { outputFields: outputFields ?? this.accumulatorOutput(undefined) };
+  }
 
-    const outputFields = this.accumulatorOutput(spec.output);
+  private execBucketAuto(spec: BucketAutoSpec, docs: Document[]): Document[] {
+    const { outputFields } = this.parseBucketAuto(spec);
 
     if (docs.length === 0) {
       return [];
@@ -2976,7 +3432,8 @@ export class AggregationCursor<T extends Document = Document> {
   /**
    * $unionWith - Combines documents from two collections.
    */
-  private async execUnionWith(spec: unknown, docs: Document[]): Promise<Document[]> {
+  /** The collection and pipeline of a `$unionWith` argument, checked before it runs. */
+  private parseUnionWith(spec: unknown): { collName: string | undefined; pipeline: unknown } {
     let collName: string | undefined;
     let pipeline: PipelineStage[] | undefined;
     if (typeof spec === 'string') {
@@ -2990,6 +3447,7 @@ export class AggregationCursor<T extends Document = Document> {
         9
       );
     }
+    if (pipeline !== undefined) checkPipelineArray(pipeline);
     if (collName === undefined && stageName(pipeline?.[0]) !== '$documents') {
       throw stageError(
         '$unionWith stage without explicit collection must have a pipeline with $documents as first stage',
@@ -3002,6 +3460,14 @@ export class AggregationCursor<T extends Document = Document> {
         throw stageError(`${name} is not allowed within a $unionWith's sub-pipeline`, 31441);
       }
     }
+    return { collName, pipeline };
+  }
+
+  private async execUnionWith(spec: unknown, docs: Document[]): Promise<Document[]> {
+    const { collName, pipeline } = this.parseUnionWith(spec) as {
+      collName: string | undefined;
+      pipeline: PipelineStage[] | undefined;
+    };
 
     if (!this.dbContext) {
       throw new Error('$unionWith requires database context');
@@ -3034,13 +3500,68 @@ export class AggregationCursor<T extends Document = Document> {
    * Execute $geoNear stage.
    * Returns documents sorted by distance from the specified point.
    */
-  private async execGeoNear(spec: GeoNearSpec, docs: Document[]): Promise<Document[]> {
+  /**
+   * Parse a `$geoNear` argument, without a document and before the stage looks for an index
+   * (the server parses first). Given a `scope`, it also parses `query`, a filter whose errors
+   * are the filter's own.
+   */
+  private parseGeoNear(spec: GeoNearSpec, scope?: Scope): void {
     if (!isPlainObject(spec)) {
       throw stageError('invalid parameter: expected an object ($geoNear)', 10065);
+    }
+    for (const [key, value] of Object.entries(spec)) {
+      switch (key) {
+        case 'query':
+          if (!isPlainObject(value)) throw stageError('query must be an object', 14);
+          if (scope) {
+            try {
+              prepareFilter(value, 'query', scope);
+            } catch (err) {
+              throw err instanceof MongoServerError ? finalError(err) : err;
+            }
+          }
+          break;
+        case 'key':
+          if (typeof value !== 'string') {
+            throw stageError(
+              `$geoNear parameter 'key' must be of type string but found type: ${typeName(value)}`,
+              14
+            );
+          }
+          break;
+        case 'distanceMultiplier':
+          if (typeof value !== 'number')
+            throw stageError('distanceMultiplier must be a number', 14);
+          break;
+        case 'includeLocs':
+          if (typeof value !== 'string') {
+            throw stageError("$geoNear requires that 'includeLocs' option is a String", 16607);
+          }
+          break;
+        case 'num':
+        case 'limit':
+          throw stageError(
+            `$geoNear no longer supports the '${key}' parameter. Use a $limit stage instead.`,
+            key === 'num' ? 50857 : 50858
+          );
+        case 'near':
+        case 'distanceField':
+        case 'spherical':
+        case 'maxDistance':
+        case 'minDistance':
+        case 'uniqueDocs':
+          break;
+        default:
+          throw stageError(`Unknown argument to $geoNear: ${key}`, 2);
+      }
     }
     if (spec.near === undefined) {
       throw stageError("$geoNear requires a 'near' argument", 5860400);
     }
+  }
+
+  private async execGeoNear(spec: GeoNearSpec, docs: Document[]): Promise<Document[]> {
+    this.parseGeoNear(spec);
 
     // The server looks for a geo index before parsing 'near'
     const geoIndexes = this.dbContext?.getGeoIndexes ? await this.dbContext.getGeoIndexes() : [];

@@ -24,7 +24,7 @@ import type { BSONRegExp } from 'bson';
 import type { Document, Filter, QueryOperators } from './types.ts';
 import { getOwn, getValuesByPath, getValueByPath, valuesEqual } from './document-utils.ts';
 import { evaluateExpression } from './aggregation/index.ts';
-import { prepareExpression } from './aggregation/parse.ts';
+import { EXPRESSION_SCOPE, prepareExpression, type Scope } from './aggregation/parse.ts';
 import {
   evaluateGeoWithin,
   evaluateGeoIntersects,
@@ -1166,7 +1166,11 @@ function checkSampleRateArgument(value: unknown): void {
   }
 }
 
-/** Where a filter is parsed: `listCollections` refuses the operators that need a collection scan. */
+/**
+ * Where a filter is parsed: `listCollections` refuses the operators that need a collection
+ * scan (`$where`, `$text`, `$near`). `$graphLookup.restrictSearchWithMatch` is parsed in the same
+ * context, since the server refuses the same operators there (MAN-95).
+ */
 export type FilterContext = 'query' | 'listCollections';
 
 /** `$where` takes JavaScript: a string or code (it is not run here: see COMPATIBILITY). */
@@ -1239,13 +1243,30 @@ export function filterWalkCount(): number {
  * untouched; nothing is evaluated.
  *
  * Every non-aggregate entry point calls this once, at the command, before it plans, streams
- * or reads an index (see `MangoCollection`); aggregation `$match` is MAN-95's. The checks
- * are the evaluator's own (above): this adds only the descent.
+ * or reads an index (see `MangoCollection`); an aggregation prepares each `$match` once, with
+ * the pipeline (`prepareStages` in `aggregation/cursor.ts`, MAN-95). The checks are the
+ * evaluator's own (above): this adds only the descent.
+ *
+ * `scope` is the variables a `$expr` in the filter may read: the system variables, plus the
+ * names a `$lookup` `let` bound around a `$match` in its pipeline.
  */
-export function prepareFilter(filter: unknown, context: FilterContext = 'query'): void {
+export function prepareFilter(
+  filter: unknown,
+  context: FilterContext = 'query',
+  scope: Scope = EXPRESSION_SCOPE
+): void {
   filterWalks++;
-  walkFilter(filter, context, true);
+  const outer = exprScope;
+  exprScope = scope;
+  try {
+    walkFilter(filter, context, true);
+  } finally {
+    exprScope = outer;
+  }
 }
+
+/** The scope `walkFilter` hands a `$expr`; set by `prepareFilter` for the length of one walk. */
+let exprScope: Scope = EXPRESSION_SCOPE;
 
 /**
  * Prepare the body of an `$elemMatch` (the `$elemMatch` projection and `$pull` conditions
@@ -1307,7 +1328,7 @@ function walkFilter(filter: unknown, context: FilterContext, topLevel: boolean):
         for (const branch of value) walkFilter(branch, context, false);
         break;
       case '$expr':
-        prepareExpression(value);
+        prepareExpression(value, exprScope);
         break;
       case '$comment':
         break;
