@@ -240,6 +240,14 @@ await collection.find({
 
 3. **Split data**: Use separate collections or databases for different data types.
 
+### The first write after opening a large collection is slow
+
+**Cause**: an insert checks `_id` and unique keys against key state held in memory, and a process that has not written to the collection yet has none. Its first insert streams the whole file once to build the state (about 2.5 s for 500,000 small documents, an 81 MB file, with only the `_id` index, on one development machine; it grows with the file). Every later insert in that process is constant cost, not growing with the collection, until something changes the files from outside (the state is checked against the file's stamp and rebuilt on a mismatch).
+
+**The limit**: at most 1,000,000 keys (summed over every unique index of every collection, `_id` included) stay in memory, least recently used out, at roughly 90 bytes a key for ObjectId keys (about 90 MB at the cap; longer keys cost more). A collection that does not fit is rebuilt from the file on every insert: still correct, but each insert then costs a scan of the file, as the first one does above. Persisting key sets on disk was left out on purpose; it is worth doing if a measured cold-open scan time hurts a real workload.
+
+**Solution**: the state belongs to the process, not to a client, so a long-running process pays the scan once and a short script (a test run, a seed command) pays it every run. Past the cap, drop a unique index you do not need, split the data across collections, or use MongoDB for data this size.
+
 ### Test suite is slow
 
 **Solution**:
@@ -279,18 +287,35 @@ await client.close();
 
 ### Data looks corrupted in files
 
-**Cause**: Manual editing broke JSON format, or concurrent writes.
+**Symptom**: a read or write throws `Corrupt collection file <path>, line <n>: <what is wrong>`. MangoDB never skips a line it cannot account for, so it names the line.
+
+**Cause**: a hand edit that broke the format, or a second process writing the same folder. The file is NDJSON (a header line, one document per line, and `["commit",n]` lines that close each batch; see the file-format row under [Deviations](./COMPATIBILITY.md#deviations)), and the reader checks the counts in it:
+
+- a document added or removed without changing the `commit` count before it fails with `commit says 2 documents, the file holds 3`;
+- a document edited inside an appended batch (a `["begin",bytes]` line, its documents, a `["commit",n]` line) fails with `the frame says 61 bytes ... it holds 65 bytes`, because `begin` carries the byte length of the documents after it. The batch between the header and the first `commit` line has no byte length, so an edit there that keeps the line valid JSON and the count right is read as it is;
+- a write that was cut short (a crash mid-insert) is not corruption: the reader stops at the last `commit` line and ignores the rest, and the next write removes it.
 
 **Solution**:
 
-1. **Validate JSON**:
+1. **Validate every line**: each line of the file is valid JSON, so `jq` stops with a parse error at the first break (its line number can be later than the bad line, because `jq` reads across lines; MangoDB's own error above names the exact line):
    ```bash
-   cat ./data/mydb/collection.json | jq .
+   jq -c . ./data/mydb/collection.json
    ```
+   ```
+   {"mangodb":"ndjson","v":1}
+   {"name":"a","n":1,"_id":{"$oid":"6b29deae54b12e2650d629a4"}}
+   ["commit",1]
+   ["begin",61]
+   {"name":"d","n":4,"_id":{"$oid":"6b29deae54b12e2650d629a7"}}
+   ["commit",1]
+   ```
+   `jq -s .` gathers the same lines into one array, header and `commit` lines included. A JSON-array file (written by an older version) is checked with `jq . file`.
 
-2. **Restore from backup** or recreate data.
+2. **To change data, change it through MangoDB** (`updateOne`, `deleteOne`, ...). A hand edit has to keep the counts above right.
 
-3. **Avoid concurrent writes**: MangoDB isn't safe for multiple processes writing simultaneously.
+3. **Restore from backup** or recreate data.
+
+4. **Avoid concurrent writes**: MangoDB isn't safe for multiple processes writing simultaneously (see [Concurrency Limitations](./EDGE-CASES.md#concurrency-limitations)).
 
 ### ObjectIds look wrong in files
 
@@ -351,12 +376,19 @@ import path from 'node:path';
 
 function inspectCollection(dataDir: string, dbName: string, collName: string) {
   const filePath = path.join(dataDir, dbName, `${collName}.json`);
-  const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-  console.log(JSON.stringify(data, null, 2));
+  const text = fs.readFileSync(filePath, 'utf-8');
+  // A JSON array is a file an older version wrote; anything else is NDJSON:
+  // line 1 is the header, lines starting with "[" are begin/commit lines, the rest are documents.
+  const docs: unknown[] = text.trimStart().startsWith('[')
+    ? JSON.parse(text)
+    : text.split('\n').slice(1).filter((l) => l !== '' && !l.startsWith('[')).map((l) => JSON.parse(l));
+  console.log(JSON.stringify(docs, null, 2));
 }
 
 inspectCollection('./data', 'myapp', 'users');
 ```
+
+This reads the file as it is, including a batch a crash left uncommitted. To see what MangoDB would return, call `find().toArray()`.
 
 ### Log query results
 

@@ -67,12 +67,13 @@ Test environment variables:
 - `src/collection.ts`, `src/db.ts`, `src/client.ts`, `src/cursor.ts` - The driver-shaped API; `collection.ts` holds the CRUD operations
 - `src/query-matcher.ts`, `src/update-operators.ts`, `src/update-pipeline.ts` - Filter matching and updates; `src/aggregation/` is the pipeline, `src/geo/` the geospatial operators
 - `src/options.ts` - `HONOURED_OPTIONS`: the one list of the options each method acts on; `docs/COMPATIBILITY.md` mirrors it and a test checks both
+- `src/collection-file.ts` - The collection file format (NDJSON; reads a legacy JSON array too), its one reader and its writers (rewrite, in-place append); read its header and the storage notes before touching how a data file is written
 - `src/key-state.ts` - Resident unique-key state that lets inserts check `_id` and unique keys without reading the collection; read its header and the storage notes before touching a write path
 - `src/gridfs.ts` - GridFSBucket (file rows in `<bucket>.files`, bytes in `dataDir/dbName/<bucket>/`)
 - `src/bson-types.ts` - The one classifier for BSON values (`isObjectIdLike`, `isLeafValue`, ...), by `_bsontype` tag; nothing else may use `instanceof ObjectId`
 - `src/document-utils.ts` - Value serialization (every BSON type as extended JSON), clone, compare
 - `src/errors.ts`, `src/bson-format.ts` - Error classes and how values are printed in messages
-- Data stored as JSON: `dataDir/dbName/collection.json`; names are validated and encoded, see `src/storage-paths.ts`
+- Data stored as NDJSON (a legacy JSON array is still read): `dataDir/dbName/collection.json`; names are validated and encoded, see `src/storage-paths.ts`
 
 ## MongoDB Compatibility
 
