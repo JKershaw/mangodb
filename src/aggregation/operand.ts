@@ -63,6 +63,29 @@ export function operandsOf(parsed: unknown): Operand[] {
   return out;
 }
 
+/**
+ * The server's argument-count error (16020), spelled once. `passed` is how many arguments the
+ * operator was given: an array's length, or 1 for anything else.
+ */
+export function arityError(op: string, expected: number, passed: number) {
+  return expressionParseError(
+    `Expression ${op} takes exactly ${expected} arguments. ${passed} were passed in.`,
+    16020
+  );
+}
+
+/** An operator's argument list: `[a, b]` is two arguments, anything else (`a`) is one. */
+export function argumentList(args: unknown): unknown[] {
+  return Array.isArray(args) ? args : [args];
+}
+
+/** The operands of an operator that takes exactly `expected` arguments (16020 otherwise). */
+export function exactOperands(op: string, args: unknown, expected: number): Operand[] {
+  const list = argumentList(args);
+  if (list.length !== expected) throw arityError(op, expected, list.length);
+  return list.map((arg) => operand(arg));
+}
+
 const isAsciiLower = (code: number) => code >= 0x61 && code <= 0x7a;
 const isAsciiUpper = (code: number) => code >= 0x41 && code <= 0x5a;
 const isAsciiDigit = (code: number) => code >= 0x30 && code <= 0x39;

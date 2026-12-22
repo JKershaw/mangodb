@@ -1314,6 +1314,325 @@ exprRow(
   "$reduce requires 'in' to be specified"
 );
 
+// ---- Family 4a: arithmetic, comparison and boolean operators (MAN-89) ----------------------
+//
+// Probed on a server, on an empty collection, in a `$project` field position and in `$expr`
+// (the stage prefix and the bare message). What the server checks at parse is the argument
+// count (16020, or 28667 for `$round`/`$trunc`), `$rand`'s argument, and the children of every
+// operator (an unknown operator, an undefined variable, a bad path). What it leaves to the
+// document: the type of a value, a zero divisor or modulus, a non-positive `$log` argument,
+// the precision of `$round`/`$trunc`; those stay in the handlers. A CONSTANT argument that is
+// wrong (`{$sqrt: -1}`, `{$abs: [[1]]}`) is refused when the pipeline is optimized, which is
+// MAN-48; every row here uses a field path.
+
+const arityMessage = (op: string, expected: number, passed: number): string =>
+  `Expression ${op} takes exactly ${expected} arguments. ${passed} were passed in.`;
+const argCount = (arg: unknown): number => (Array.isArray(arg) ? arg.length : 1);
+
+/** One wrong-arity argument per operator, in a stage's field position and in `$expr`. */
+function arityRows(
+  ops: readonly string[],
+  expected: number,
+  wrong: readonly (readonly [string, unknown])[]
+): void {
+  for (const op of ops) {
+    for (const [label, arg] of wrong) {
+      const message = arityMessage(op, expected, argCount(arg));
+      stageRow(
+        `${op.slice(1)}-${label}`,
+        { [op]: arg },
+        [`operator:${op}`],
+        16020,
+        loc(16020),
+        message
+      );
+      exprRow(
+        `${op.slice(1)}-${label}`,
+        { [op]: arg },
+        [`operator:${op}`],
+        16020,
+        loc(16020),
+        message
+      );
+    }
+  }
+}
+arityRows(['$abs', '$ceil', '$floor', '$exp', '$ln', '$log10', '$sqrt', '$not'], 1, [
+  ['no-arguments', []],
+  ['two-arguments', ['$a', '$b']],
+]);
+arityRows(
+  [
+    '$subtract',
+    '$divide',
+    '$mod',
+    '$pow',
+    '$log',
+    '$eq',
+    '$ne',
+    '$gt',
+    '$gte',
+    '$lt',
+    '$lte',
+    '$cmp',
+  ],
+  2,
+  [
+    ['one-argument', ['$a']],
+    ['bare-argument', '$a'],
+    ['three-arguments', ['$a', '$b', '$c']],
+  ]
+);
+// An empty array is the other count the server names, for the operators that are not variadic.
+for (const op of ['$subtract', '$divide', '$eq', '$cmp']) {
+  stageRow(
+    `${op.slice(1)}-no-arguments`,
+    { [op]: [] },
+    [`operator:${op}`],
+    16020,
+    loc(16020),
+    arityMessage(op, 2, 0)
+  );
+}
+for (const op of ['$round', '$trunc']) {
+  for (const [label, arg, count] of [
+    ['no-arguments', [], 0],
+    ['three-arguments', ['$a', '$b', '$c'], 3],
+  ] as const) {
+    const message = `Expression ${op} takes at least 1 arguments, and at most 2, but ${count} were passed in.`;
+    stageRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      28667,
+      loc(28667),
+      message
+    );
+    exprRow(
+      `${op.slice(1)}-${label}`,
+      { [op]: arg },
+      [`operator:${op}`],
+      28667,
+      loc(28667),
+      message
+    );
+  }
+}
+for (const [label, arg, code, message] of [
+  ['not-an-object', 1, 10065, 'invalid parameter: expected an object ($rand)'],
+  ['field-path', '$a', 10065, 'invalid parameter: expected an object ($rand)'],
+  ['object-with-a-field', { a: 1 }, 3040501, '$rand does not currently accept arguments'],
+  ['array-with-an-element', [1], 3040501, '$rand does not currently accept arguments'],
+] as const) {
+  stageRow(`rand-${label}`, { $rand: arg }, ['operator:$rand'], code, loc(code), message);
+  exprRow(`rand-${label}`, { $rand: arg }, ['operator:$rand'], code, loc(code), message);
+}
+
+// The variadic operators have no argument check of their own, but their operands are parsed.
+for (const op of ['$add', '$multiply', '$and', '$or']) {
+  stageRow(
+    `${op.slice(1)}-undefined-variable`,
+    { [op]: ['$a', '$$no'] },
+    [`operator:${op}`],
+    17276,
+    loc(17276),
+    NO
+  );
+  exprRow(
+    `${op.slice(1)}-undefined-variable`,
+    { [op]: ['$a', '$$no'] },
+    [`operator:${op}`],
+    17276,
+    loc(17276),
+    NO
+  );
+  stageRow(
+    `${op.slice(1)}-unknown-operator-in-argument`,
+    { [op]: ['$a', { $nope: 1 }] },
+    [`operator:${op}`],
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'"
+  );
+}
+// A bare argument is one operand, as on the server.
+stageRow(
+  'and-bare-argument-is-parsed',
+  { $and: { $not: [] } },
+  ['operator:$and', 'operator:$not'],
+  16020,
+  loc(16020),
+  arityMessage('$not', 1, 0)
+);
+stageRow(
+  'or-bare-argument-is-parsed',
+  { $or: { $not: [] } },
+  ['operator:$or', 'operator:$not'],
+  16020,
+  loc(16020),
+  arityMessage('$not', 1, 0)
+);
+stageRow(
+  'add-bare-argument-is-parsed',
+  { $add: { $abs: [] } },
+  ['operator:$add', 'operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 0)
+);
+
+// An operand is parsed whatever its position, its operator and its siblings.
+stageRow('abs-undefined-variable', { $abs: '$$no' }, ['operator:$abs'], 17276, loc(17276), NO);
+stageRow('not-undefined-variable', { $not: '$$no' }, ['operator:$not'], 17276, loc(17276), NO);
+stageRow(
+  'round-undefined-variable-in-precision',
+  { $round: ['$a', '$$no'] },
+  ['operator:$round'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'trunc-undefined-variable-in-precision',
+  { $trunc: ['$a', '$$no'] },
+  ['operator:$trunc'],
+  17276,
+  loc(17276),
+  NO
+);
+stageRow(
+  'eq-unknown-operator-in-argument',
+  { $eq: ['$a', { $nope: 1 }] },
+  ['operator:$eq'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+stageRow(
+  'divide-unknown-operator-in-argument',
+  { $divide: ['$a', { $nope: 1 }] },
+  ['operator:$divide'],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+stageRow(
+  'abs-bad-path',
+  { $abs: '$a..' },
+  ['operator:$abs'],
+  40353,
+  loc(40353),
+  "FieldPath must not end with a '.'."
+);
+stageRow(
+  'eq-two-expressions-in-one-object',
+  { $eq: ['$a', { $b: 1, $c: 2 }] },
+  ['operator:$eq'],
+  15983,
+  loc(15983),
+  'An object representing an expression must have exactly one field: { $b: 1, $c: 2 }'
+);
+
+// Nesting: in an untaken branch, a binder's body and inside each other.
+stageRow(
+  'divide-in-untaken-cond-branch',
+  { $cond: [true, 1, { $divide: ['$a'] }] },
+  ['operator:$cond', 'operator:$divide'],
+  16020,
+  loc(16020),
+  arityMessage('$divide', 2, 1)
+);
+stageRow(
+  'abs-in-ifNull-default',
+  { $ifNull: ['$a', { $abs: [] }] },
+  ['operator:$ifNull', 'operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 0)
+);
+stageRow(
+  'mod-in-map-body',
+  { $map: { input: '$arr', as: 'e', in: { $mod: ['$$e'] } } },
+  ['operator:$map', 'operator:$mod'],
+  16020,
+  loc(16020),
+  arityMessage('$mod', 2, 1)
+);
+stageRow(
+  'abs-in-let-body',
+  { $let: { vars: { v: '$a' }, in: { $abs: ['$$v', '$$v'] } } },
+  ['operator:$let', 'operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 2)
+);
+stageRow(
+  'undefined-variable-beside-a-bound-one',
+  { $let: { vars: { v: '$a' }, in: { $add: ['$$v', '$$w'] } } },
+  ['operator:$let', 'operator:$add'],
+  17276,
+  loc(17276),
+  'Use of undefined variable: w'
+);
+stageRow(
+  'not-in-or-in-and',
+  { $and: [{ $or: [{ $not: [] }] }] },
+  ['operator:$and', 'operator:$or', 'operator:$not'],
+  16020,
+  loc(16020),
+  arityMessage('$not', 1, 0)
+);
+stageRow(
+  'eq-in-not',
+  { $not: [{ $eq: ['$a'] }] },
+  ['operator:$not', 'operator:$eq'],
+  16020,
+  loc(16020),
+  arityMessage('$eq', 2, 1)
+);
+for (const stage of ['$addFields', '$set'] as const) {
+  stageRow(
+    'abs-no-arguments',
+    { $abs: [] },
+    ['operator:$abs'],
+    16020,
+    loc(16020),
+    arityMessage('$abs', 1, 0),
+    stage
+  );
+  stageRow(
+    'gt-one-argument',
+    { $gt: ['$a'] },
+    ['operator:$gt'],
+    16020,
+    loc(16020),
+    arityMessage('$gt', 2, 1),
+    stage
+  );
+}
+exprRow(
+  'eq-in-untaken-cond-branch',
+  { $cond: [true, 1, { $eq: ['$a'] }] },
+  ['operator:$cond', 'operator:$eq'],
+  16020,
+  loc(16020),
+  arityMessage('$eq', 2, 1)
+);
+add({
+  id: 'expr/abs-no-arguments-in-or-branch',
+  entry: 'find',
+  operand: { $or: [{ a: 1 }, { $expr: { $abs: [] } }] },
+  covers: ['top:$expr', 'top:$or', 'operator:$abs'],
+  expected: cmd(16020, loc(16020), arityMessage('$abs', 1, 0)),
+});
+add({
+  id: 'update-pipeline/$set/abs-no-arguments',
+  entry: 'updatePipeline',
+  operand: [{ $set: { x: { $abs: [] } } }],
+  covers: ['stage:$set', 'operator:$abs'],
+  expected: write(16020, `Invalid $set :: caused by :: ${arityMessage('$abs', 1, 0)}`),
+});
+
 // ---- Stage arguments and nested pipelines (piece 10) -------------------------------------
 
 add({
