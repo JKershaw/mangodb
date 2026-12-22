@@ -4,11 +4,11 @@ A file-based MongoDB drop-in replacement for TypeScript/Node.js.
 
 **SQLite is to SQL as MangoDB is to MongoDB.**
 
-MangoDB stores your data as simple JSON files on disk while exposing the same API as the official MongoDB driver. Write your application once, develop locally without any database setup, then deploy to real MongoDB by changing a single environment variable.
+MangoDB stores your data as plain-text files on disk while exposing the same API as the official MongoDB driver. Write your application once, develop locally without any database setup, then deploy to real MongoDB by changing a single environment variable.
 
 ## Why MangoDB?
 
-Working with MongoDB during development often means running local instances, configuring Docker containers, or connecting to cloud databases just to run your tests. MangoDB removes that friction entirely - your data lives in plain JSON files that you can inspect, version control, or simply delete between test runs.
+Working with MongoDB during development often means running local instances, configuring Docker containers, or connecting to cloud databases just to run your tests. MangoDB removes that friction entirely - your data lives in plain-text JSON files (one document per line) that you can inspect, version control, or simply delete between test runs.
 
 The best part: when you're ready for production, your code doesn't change. Just point to a real MongoDB instance and everything works.
 

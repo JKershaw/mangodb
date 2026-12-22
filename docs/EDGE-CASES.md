@@ -384,14 +384,21 @@ a `Binary` (as the driver returns them):
 ```
 
 Store file contents with `GridFSBucket` rather than in documents: collection files are
-rewritten whole on every write, while GridFS bytes are plain files beside them.
+rewritten whole by every update, replace and delete, while GridFS bytes are plain files beside them.
 
 ---
 
 ## Large collections and cursor iteration
 
-Each collection is one JSON file, and every write rewrites it, so the whole
-collection is in memory whenever it is written. Reads can do better.
+Each collection is one NDJSON file (the file-format row under
+[Deviations](./COMPATIBILITY.md#deviations)). An `insertOne` or `insertMany`
+appends to the end of it and loads no stored document, so its cost does not grow
+with the collection once the process has its key state (the first insert in a
+process scans the file once, and a collection over the key cap scans it on every
+insert: see [TROUBLESHOOTING](./TROUBLESHOOTING.md#the-first-write-after-opening-a-large-collection-is-slow)).
+An update, replace or delete rewrites the file with only the live documents, so
+the whole collection is in memory whenever one of those runs. Reads can do
+better.
 
 ### Which reads stream
 
@@ -411,17 +418,19 @@ These need the whole collection and load it, though iterating them still works
   on a huge collection still loads it. The in-memory index is built from the
   whole collection; closing this needs a different storage format.
 - `toArray()` always loads everything, as do `aggregate()` and every update,
-  replace, delete and insert.
+  replace and delete. An upsert reads the file to match its filter, and an
+  insert (`insertOne`, `insertMany`) does not.
 
 Results are the same either way; only memory and early exit differ.
 
 ### An iterating cursor sees a snapshot
 
 An iterating cursor holds no lock, so a slow consumer never blocks writes.
-Writes replace the file by renaming a new one over it, so a cursor that has
-opened the file keeps reading the version it opened. It sees the collection as
-of its first read (the first `next()`), not as of `find()`, and never a
-half-written file or later writes. MongoDB cursors are not snapshots in the
+An update, replace or delete replaces the file by renaming a new one over it,
+and an insert appends to the end of it; a cursor that has opened the file keeps
+reading the version it opened either way. It sees the collection as of its
+first read (the first `next()`), not as of `find()`, and never a half-written
+file or later writes (an insert made after its first `next()` is not returned). MongoDB cursors are not snapshots in the
 same way; a read that must see another call's write should start after it.
 
 ### Close what you abandon
@@ -502,7 +511,7 @@ The window is tested in `test/integration/gridfs/commit-window.test.ts`.
 
 ## Concurrency Limitations
 
-**One process per data directory.** A second process that writes to the same directory loses updates silently: each process keeps its own write queue, so two read-modify-write cycles can overlap, and the later one overwrites the earlier one. Nothing throws and the file stays valid JSON, so the loss shows only as a wrong count or a missing change.
+**One process per data directory.** A second process that writes to the same directory loses updates silently: each process keeps its own write queue, so two read-modify-write cycles can overlap, and the later one overwrites the earlier one. Often nothing throws and the loss shows only as a wrong count or a missing change; but two processes appending at once can also interleave their writes, and the next read then throws `Corrupt collection file <path>, line <n>: ...` (two processes inserting 150 documents each into one collection did this within one run). Recover from a backup; there is no repair.
 
 ```javascript
 // DON'T: two processes on one data directory
