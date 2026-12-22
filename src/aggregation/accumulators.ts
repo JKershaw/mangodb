@@ -7,7 +7,8 @@
  * It also owns the accumulators' argument rules (MAN-94, the parse contract of
  * `operators/index.ts`): `parseAccumulator` is the one place that knows what an accumulator
  * argument may be, `createAccumulator` calls it, and the command-level walk
- * (`prepareAccumulatorStage` in `parse.ts`) calls the same functions without a document.
+ * (`prepareExpressions` in `cursor.ts`, through `parseGroupSpec`'s `visit`) calls the same functions
+ * without a document.
  */
 import type { Document } from '../types.ts';
 import type { VariableContext } from './types.ts';
