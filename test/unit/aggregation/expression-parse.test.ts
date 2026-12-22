@@ -399,8 +399,9 @@ describe('Expression parse contract', () => {
       () => prepareExpression({ $setField: { field: '$$no', input: '$a', value: 1 } }),
       { code: 17276 }
     );
-    // A variable a binder defines is a field path: the walk lets it by (the scope is known there),
-    // the server refuses it, and the handler does so when a document reaches it.
+    // A variable a binder defines is a field path too: the walk refuses it at the command (its
+    // check runs after the operands are walked, so the variable is known to be in scope), and the
+    // handler refuses it again when a document reaches it.
     const bound = {
       $let: { vars: { f: 'a' }, in: { $setField: { field: '$$f', input: '$a', value: 1 } } },
     };
@@ -410,6 +411,8 @@ describe('Expression parse contract', () => {
         "'$f' is a field path reference which is not allowed in this context. Did you mean {$literal: '$f'}?",
     });
     assert.throws(() => evaluateExpression(bound, { a: {} }), { code: 4161108 });
+    // Also in an untaken branch, where no document could reach it.
+    assert.throws(() => prepareExpression({ $cond: [false, bound, 1] }), { code: 4161108 });
   });
 
   it('$getField: the long form needs its input, an operator-keyed object is the short form', () => {

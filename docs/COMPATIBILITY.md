@@ -651,11 +651,6 @@ Known gaps in the parse:
   (`{$toInt: 'abc'}`, `{$asin: 5}`, `{$mergeObjects: 1}`, `{$toObjectId: 'xyz'}`; code 241,
   50989, 40400 and others), and for `$convert`'s `to`, which names no type (`'bogus'`, `99`): the
   server reads it when it evaluates, or, with a constant `input` too, when it optimizes.
-- `$setField`'s `field` must be a constant string (a plain one or `{$literal: s}`). A variable
-  that only a binder defines (`{$let: {vars: {f: 'a'}, in: {$setField: {field: '$$f', ...}}}}`) is
-  a field path and is refused as one by the server at the command; here it is refused when a
-  document reaches the operator, since the walk cannot tell it from a constant before the binder
-  is read.
 - MangoDB has no time zones. The `timezone` of a date operator is parsed (its expression is
   walked, as on the server) and then ignored by `$dateAdd`, `$dateSubtract`, `$dateDiff`,
   `$dateFromParts`, `$dateToParts`, `$dateFromString` and `$dateToString`, whose result is
