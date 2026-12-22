@@ -29,6 +29,7 @@
 import type { EntryPoint } from './parse-time-oracle-run.ts';
 import { OTHER } from './parse-time-oracle-run.ts';
 import { DATE_PART_OPERATORS } from '../../../src/aggregation/operators/date.ts';
+import { operators } from '../../../src/aggregation/operators/index.ts';
 
 /** The pieces of the MAN-47 plan that fix rows (plan-f3dd1317, slices in landing order). */
 export const OWNERS = {
@@ -1967,8 +1968,7 @@ add({
   operand: [{ $group: { _id: null, x: { $sum: [1, 2] } } }],
   covers: ['stage:$group'],
   expected: cmd(40237, 'Location40237', 'The $sum accumulator is a unary operator'),
-  owner: 'piece-10',
-  note: 'the accumulator check is family 4f (piece 9); $group must call it (piece 10)',
+  note: 'green since MAN-94: the accumulator check is family 4f and `$group` calls it before any document',
 });
 
 // ---- Update pipelines: a malformed expression is a write error (piece 11) ----------------
@@ -3044,5 +3044,480 @@ stageRow(
   'FailedToParse',
   "Missing 'to' parameter to $convert"
 );
+
+// ---- Family 4f: accumulators (MAN-94) -----------------------------------------------------
+//
+// Probed on a server (mongod 8.2.4 locally, mongo:8.3 in CI), on an empty collection. The
+// accumulators have three homes and three grammars:
+//
+//   - `$group` (and `$bucket`/`$bucketAuto` `output`): one accumulator per field, an array
+//     argument is 40237 ("The $sum accumulator is a unary operator", before the name is looked
+//     up: `{$bogus: [1, 2]}` is 40237, `{$bogus: 1}` 15952), `$count` takes only `{}` (14, before
+//     its argument is read), and the argument is ONE expression, so an object is an object
+//     literal (16410, 16412) and its children are parsed. The fields are read in key order and
+//     `_id` where it stands: the missing-`_id` error (15955) comes after the last field. The
+//     errors carry no stage prefix.
+//   - a window function in `$setWindowFields` `output`: the argument is one operand and an array
+//     is an array expression (`{$sum: [1, 2]}` is accepted), `$count` takes only `{}` (code 9,
+//     "$count only accepts an empty object as input").
+//   - the expression operators `$sum`, `$avg`, `$min`, `$max`, `$stdDevPop` and `$stdDevSamp`
+//     (`$project`, `$addFields`, `$expr`): a list of operands or one; no arity error. Their rows
+//     prove the children are parsed.
+//
+// Every row uses a field path where it names a value. `$top`, `$bottom`, the `N` family,
+// `$median` and `$percentile` are not implemented by MangoDB at all (15952 here, a feature gap
+// and not a parse-time one), so they have no row.
+
+/** An aggregate row for one `$group` field `x`, no stage prefix. */
+function groupRow(
+  id: string,
+  spec: unknown,
+  covers: string[],
+  code: number,
+  codeName: string,
+  message: string
+): void {
+  add({
+    id: `accumulator/group/${id}`,
+    entry: 'aggregate',
+    operand: [{ $group: spec }],
+    covers: ['stage:$group', ...covers],
+    expected: cmd(code, codeName, message),
+  });
+}
+
+const GROUP_ACCUMULATORS = [
+  '$sum',
+  '$avg',
+  '$min',
+  '$max',
+  '$first',
+  '$last',
+  '$push',
+  '$addToSet',
+  '$stdDevPop',
+  '$stdDevSamp',
+  '$mergeObjects',
+  '$count',
+] as const;
+/** The ones the expression registry also has: the inventory names them. */
+const coversOf = (op: string): string[] => (op in operators ? [`operator:${op}`] : []);
+
+for (const op of GROUP_ACCUMULATORS) {
+  const slug = op.slice(1);
+  const unary = `The ${op} accumulator is a unary operator`;
+  for (const [label, arg] of [
+    ['two-element-list', ['$a', '$b']],
+    ['empty-list', []],
+    ['one-element-list', ['$a']],
+  ] as const) {
+    groupRow(
+      `${slug}-${label}`,
+      { _id: null, x: { [op]: arg } },
+      coversOf(op),
+      40237,
+      loc(40237),
+      unary
+    );
+  }
+  if (op === '$count') continue;
+  groupRow(
+    `${slug}-undefined-variable`,
+    { _id: null, x: { [op]: '$$no' } },
+    coversOf(op),
+    17276,
+    loc(17276),
+    NO
+  );
+  groupRow(
+    `${slug}-unknown-operator-child`,
+    { _id: null, x: { [op]: { $nope: 1 } } },
+    coversOf(op),
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'"
+  );
+  groupRow(
+    `${slug}-nested-arity`,
+    { _id: null, x: { [op]: { $abs: [] } } },
+    coversOf(op),
+    16020,
+    loc(16020),
+    arityMessage('$abs', 1, 0)
+  );
+  groupRow(
+    `${slug}-dollar-key-in-object-literal`,
+    { _id: null, x: { [op]: { a: '$a', $b: 1 } } },
+    coversOf(op),
+    16410,
+    loc(16410),
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$b'."
+  );
+  groupRow(
+    `${slug}-dotted-key-in-object-literal`,
+    { _id: null, x: { [op]: { 'a.b': 1 } } },
+    coversOf(op),
+    16412,
+    loc(16412),
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not contain '.', given 'a.b'."
+  );
+}
+
+const COUNT_TEXT = '$count takes no arguments, i.e. $count:{}';
+for (const [label, arg] of [
+  ['number', 1],
+  ['null', null],
+  ['string', '$a'],
+  ['non-empty-object', { a: 1 }],
+  ['undefined-variable', '$$no'],
+  ['unknown-operator', { $nope: 1 }],
+] as const) {
+  groupRow(`count-${label}`, { _id: null, x: { $count: arg } }, [], 14, 'TypeMismatch', COUNT_TEXT);
+}
+groupRow(
+  'unknown-accumulator',
+  { _id: null, x: { $bogus: 1 } },
+  [],
+  15952,
+  loc(15952),
+  "unknown group operator '$bogus'"
+);
+groupRow(
+  'unknown-accumulator-after-list',
+  { _id: null, x: { $bogus: ['$a', '$b'] } },
+  [],
+  40237,
+  loc(40237),
+  'The $bogus accumulator is a unary operator'
+);
+
+// The group key is an expression, and the fields are read in key order.
+groupRow('id-undefined-variable', { _id: '$$no' }, [], 17276, loc(17276), NO);
+groupRow(
+  'id-unknown-operator',
+  { _id: { $nope: 1 } },
+  [],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+groupRow(
+  'id-object-child-unknown-operator',
+  { _id: { a: { $nope: 1 } } },
+  [],
+  168,
+  'InvalidPipelineOperator',
+  "Unrecognized expression '$nope'"
+);
+groupRow(
+  'id-arity',
+  { _id: { $abs: [] } },
+  ['operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 0)
+);
+groupRow(
+  'id-two-keys-with-operator',
+  { _id: { $add: [1], b: 1 } },
+  ['operator:$add'],
+  15983,
+  loc(15983),
+  'An object representing an expression must have exactly one field: { $add: [ 1 ], b: 1 }'
+);
+groupRow(
+  'id-variable-before-accumulator-arity',
+  { _id: '$$no', x: { $sum: [1, 2] } },
+  ['operator:$sum'],
+  17276,
+  loc(17276),
+  NO
+);
+groupRow(
+  'accumulator-arity-before-id-variable',
+  { x: { $sum: [1, 2] }, _id: '$$no' },
+  ['operator:$sum'],
+  40237,
+  loc(40237),
+  'The $sum accumulator is a unary operator'
+);
+groupRow(
+  'first-accumulator-variable-before-second-arity',
+  { _id: null, x: { $sum: '$$no' }, y: { $sum: [1, 2] } },
+  ['operator:$sum'],
+  17276,
+  loc(17276),
+  NO
+);
+groupRow(
+  'first-accumulator-arity-before-second-variable',
+  { _id: null, x: { $sum: [1, 2] }, y: { $sum: '$$no' } },
+  ['operator:$sum'],
+  40237,
+  loc(40237),
+  'The $sum accumulator is a unary operator'
+);
+groupRow(
+  'unknown-accumulator-before-second-arity',
+  { _id: null, y: { $bogus: 1 }, x: { $sum: [1, 2] } },
+  ['operator:$sum'],
+  15952,
+  loc(15952),
+  "unknown group operator '$bogus'"
+);
+groupRow(
+  'not-an-accumulator-before-arity',
+  { _id: null, y: 1, x: { $sum: [1, 2] } },
+  ['operator:$sum'],
+  40234,
+  loc(40234),
+  "The field 'y' must be an accumulator object"
+);
+groupRow(
+  'two-accumulators-before-arity',
+  { _id: null, y: { $sum: 1, $avg: 1 }, x: { $sum: [1, 2] } },
+  ['operator:$sum', 'operator:$avg'],
+  40238,
+  loc(40238),
+  "The field 'y' must specify one accumulator: y: { $sum: 1, $avg: 1 }"
+);
+groupRow(
+  'accumulator-arity-before-missing-id',
+  { x: { $sum: [1, 2] } },
+  ['operator:$sum'],
+  40237,
+  loc(40237),
+  'The $sum accumulator is a unary operator'
+);
+groupRow(
+  'untaken-branch-in-id',
+  { _id: { $cond: [true, 1, { $sum: { $abs: [] } }] } },
+  ['operator:$cond', 'operator:$sum', 'operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 0)
+);
+groupRow(
+  'untaken-branch-in-accumulator-argument',
+  { _id: null, x: { $push: { $cond: [true, 1, { $abs: [] }] } } },
+  ['operator:$cond', 'operator:$abs'],
+  16020,
+  loc(16020),
+  arityMessage('$abs', 1, 0)
+);
+
+// The same accumulators in the other stages that run the engine, and in nested pipelines.
+add({
+  id: 'accumulator/bucket/output-arity',
+  entry: 'aggregate',
+  operand: [
+    { $bucket: { groupBy: '$a', boundaries: [0, 1], output: { x: { $sum: ['$a', '$b'] } } } },
+  ],
+  covers: ['operator:$sum'],
+  expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
+});
+add({
+  id: 'accumulator/bucket/output-undefined-variable',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [0, 1], output: { x: { $sum: '$$no' } } } }],
+  covers: ['operator:$sum'],
+  expected: cmd(17276, loc(17276), NO),
+});
+add({
+  id: 'accumulator/bucket/output-not-an-accumulator',
+  entry: 'aggregate',
+  operand: [{ $bucket: { groupBy: '$a', boundaries: [0, 1], output: { n: { $sum: 1 }, x: 1 } } }],
+  covers: ['operator:$sum'],
+  expected: cmd(40234, loc(40234), "The field 'x' must be an accumulator object"),
+  note: 'the $bucket stage itself is piece 10 (so it is not `covers`); its output is read by the one accumulator parse',
+});
+add({
+  id: 'accumulator/bucket/output-count-argument',
+  entry: 'aggregate',
+  operand: [
+    {
+      $bucket: { groupBy: '$a', boundaries: [0, 1], output: { n: { $sum: 1 }, x: { $count: 1 } } },
+    },
+  ],
+  covers: ['operator:$sum'],
+  expected: cmd(14, 'TypeMismatch', COUNT_TEXT),
+});
+add({
+  id: 'accumulator/bucketAuto/output-arity',
+  entry: 'aggregate',
+  operand: [{ $bucketAuto: { groupBy: '$a', buckets: 2, output: { x: { $sum: ['$a', '$b'] } } } }],
+  covers: ['operator:$sum'],
+  expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
+});
+add({
+  id: 'accumulator/bucketAuto/output-unknown-accumulator',
+  entry: 'aggregate',
+  operand: [
+    { $bucketAuto: { groupBy: '$a', buckets: 2, output: { n: { $sum: 1 }, x: { $bogus: 1 } } } },
+  ],
+  covers: ['operator:$sum'],
+  expected: cmd(15952, loc(15952), "unknown group operator '$bogus'"),
+});
+for (const [label, wrap] of [
+  ['facet', (stage: unknown) => [{ $facet: { f: [stage] } }]],
+  ['unionWith', (stage: unknown) => [{ $unionWith: { coll: OTHER, pipeline: [stage] } }]],
+] as const) {
+  add({
+    id: `accumulator/group/arity-in-${label}`,
+    entry: 'aggregate',
+    operand: wrap({ $group: { _id: null, x: { $sum: [1, 2] } } }),
+    covers: ['operator:$sum'],
+    expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
+  });
+}
+add({
+  id: 'accumulator/group/arity-in-lookup-pipeline',
+  entry: 'aggregate',
+  operand: [
+    {
+      $lookup: {
+        from: OTHER,
+        pipeline: [{ $group: { _id: null, x: { $sum: [1, 2] } } }],
+        as: 'j',
+      },
+    },
+  ],
+  covers: ['stage:$lookup', 'operator:$sum'],
+  expected: cmd(40237, loc(40237), 'The $sum accumulator is a unary operator'),
+  owner: 'piece-10',
+  note: 'empty outer input: no document ever runs the inner pipeline; piece 10 prepares a $lookup pipeline, with `let` in scope',
+});
+
+// Window functions: the argument is one operand (an array is an array expression); `$count`
+// takes only `{}`. The window stage's own checks are piece 10's, so these rows name only the
+// operator.
+const WINDOW_ACCUMULATORS = [
+  '$sum',
+  '$avg',
+  '$min',
+  '$max',
+  '$stdDevPop',
+  '$stdDevSamp',
+  '$first',
+  '$last',
+  '$push',
+  '$addToSet',
+] as const;
+function windowRow(
+  id: string,
+  fn: Record<string, unknown>,
+  covers: string[],
+  code: number,
+  codeName: string,
+  message: string
+): void {
+  // `$push`, `$addToSet` and `$count` are not in the inventory's vocabulary (`stage:$count` is
+  // the other stage), and the window stage's own entry is piece 10's: such a row is filed
+  // under `$sum`, with a valid window `$sum` field beside the one under test.
+  const filed = covers.length > 0;
+  add({
+    id: `accumulator/window/${id}`,
+    entry: 'aggregate',
+    operand: [
+      {
+        $setWindowFields: {
+          partitionBy: '$k',
+          sortBy: { a: 1 },
+          output: {
+            ...(filed ? {} : { y: { $sum: '$a' } }),
+            x: { ...fn, window: { documents: ['unbounded', 'current'] } },
+          },
+        },
+      },
+    ],
+    covers: filed ? covers : ['operator:$sum'],
+    expected: cmd(code, codeName, message),
+  });
+}
+for (const op of WINDOW_ACCUMULATORS) {
+  const slug = op.slice(1);
+  windowRow(`${slug}-undefined-variable`, { [op]: '$$no' }, coversOf(op), 17276, loc(17276), NO);
+  windowRow(
+    `${slug}-unknown-operator-child`,
+    { [op]: { $nope: 1 } },
+    coversOf(op),
+    168,
+    'InvalidPipelineOperator',
+    "Unrecognized expression '$nope'"
+  );
+  windowRow(
+    `${slug}-list-child-error`,
+    { [op]: ['$a', { $abs: [] }] },
+    coversOf(op),
+    16020,
+    loc(16020),
+    arityMessage('$abs', 1, 0)
+  );
+  windowRow(
+    `${slug}-dollar-key-in-object-literal`,
+    { [op]: { a: 1, $b: 1 } },
+    coversOf(op),
+    16410,
+    loc(16410),
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not start with '$', given '$b'."
+  );
+}
+for (const [label, arg] of [
+  ['number', 1],
+  ['string', '$a'],
+  ['non-empty-object', { a: 1 }],
+  ['list', []],
+] as const) {
+  windowRow(
+    `count-${label}`,
+    { $count: arg },
+    [],
+    9,
+    'FailedToParse',
+    '$count only accepts an empty object as input'
+  );
+}
+
+// The expression operators: no arity error, the children are parsed.
+for (const op of ['$sum', '$avg', '$min', '$max', '$stdDevPop', '$stdDevSamp']) {
+  childRows(op, (child) => child, 'bare');
+  childRows(op, (child) => ['$a', child], 'list');
+  childRows(op, (child) => [child], 'one-element-list');
+  childRows(op, (child) => ({ a: child }), 'object');
+  stageRow(
+    `${op.slice(1)}-dotted-key`,
+    { [op]: { 'a.b': 1 } },
+    [`operator:${op}`],
+    16412,
+    loc(16412),
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not contain '.', given 'a.b'."
+  );
+  exprRow(
+    `${op.slice(1)}-dotted-key`,
+    { [op]: { 'a.b': 1 } },
+    [`operator:${op}`],
+    16412,
+    loc(16412),
+    "Consider using $getField or $setField for a field path with '.' or '$'. :: caused by :: FieldPath field names may not contain '.', given 'a.b'."
+  );
+  stageRow(
+    `${op.slice(1)}-in-untaken-cond-branch`,
+    { $cond: [true, 1, { [op]: ['$a', { $abs: [] }] }] },
+    ['operator:$cond', `operator:${op}`],
+    16020,
+    loc(16020),
+    arityMessage('$abs', 1, 0)
+  );
+}
+for (const op of ['$push', '$addToSet', '$count']) {
+  stageRow(
+    `${op.slice(1)}-is-not-an-expression`,
+    { [op]: '$a' },
+    [],
+    31325,
+    loc(31325),
+    `Unknown expression ${op}`
+  );
+}
 
 export const ORACLE_ROWS: readonly OracleRow[] = rows;
