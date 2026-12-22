@@ -8,7 +8,7 @@ import type { VariableContext, EvaluateExpressionFn } from '../types.ts';
 import { getBSONTypeName } from '../helpers.ts';
 import { MongoServerError } from '../../errors.ts';
 import { expressionParseError } from '../stage-errors.ts';
-import { operand, bound, checkVariableName, type Operand } from '../operand.ts';
+import { operand, bound, checkVariableName, exactOperands, type Operand } from '../operand.ts';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -36,14 +36,8 @@ export function parseCond(args: unknown): CondParsed {
     if (!parsed.else) throw expressionParseError("Missing 'else' parameter to $cond", 17082);
     return parsed as CondParsed;
   }
-  const argCount = Array.isArray(args) ? args.length : 1;
-  if (!Array.isArray(args) || argCount !== 3) {
-    throw expressionParseError(
-      `Expression $cond takes exactly 3 arguments. ${argCount} were passed in.`,
-      16020
-    );
-  }
-  return { if: operand(args[0]), then: operand(args[1]), else: operand(args[2]) };
+  const [ifOperand, thenOperand, elseOperand] = exactOperands('$cond', args, 3);
+  return { if: ifOperand, then: thenOperand, else: elseOperand };
 }
 
 export function evalCond(

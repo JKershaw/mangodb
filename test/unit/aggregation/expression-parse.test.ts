@@ -43,6 +43,52 @@ const SAMPLES: Record<string, unknown[]> = {
     { input: '$arr', cond: '$$this' },
   ],
   $reduce: [{ input: '$arr', initialValue: 0, in: { $add: ['$$value', '$$this'] } }],
+  // Family 4a (MAN-89): each in its list form and, where the server allows it, bare.
+  $add: [[], '$a', ['$a', 1, { $abs: '$$outerVar' }]],
+  $multiply: [[], '$a', ['$a', 2, '$$outerVar']],
+  $subtract: [
+    ['$a', 1],
+    ['$a', '$$outerVar'],
+  ],
+  $divide: [
+    ['$a', 2],
+    ['$a', '$$outerVar'],
+  ],
+  $mod: [
+    ['$a', 2],
+    ['$a', '$$outerVar'],
+  ],
+  $pow: [
+    ['$a', 2],
+    ['$a', '$$outerVar'],
+  ],
+  $log: [
+    ['$a', 10],
+    ['$a', 2],
+  ],
+  $abs: ['$a', ['$a'], '$$outerVar'],
+  $ceil: ['$a', ['$a'], '$$outerVar'],
+  $floor: ['$a', ['$a'], '$$outerVar'],
+  $exp: ['$a', ['$a']],
+  $ln: ['$a', ['$a']],
+  $log10: ['$a', ['$a']],
+  $sqrt: ['$a', ['$a'], '$$outerVar'],
+  $round: ['$a', ['$a'], ['$a', 1], ['$a', '$$outerVar']],
+  $trunc: ['$a', ['$a'], ['$a', 1], ['$a', '$$outerVar']],
+  $rand: [{}, []],
+  $eq: [
+    ['$a', 1],
+    ['$a', '$$outerVar'],
+  ],
+  $ne: [['$a', 1]],
+  $gt: [['$a', 1]],
+  $gte: [['$a', 1]],
+  $lt: [['$a', 1]],
+  $lte: [['$a', 1]],
+  $cmp: [['$a', 1]],
+  $and: [[], '$a', ['$a', '$$outerVar']],
+  $or: [[], '$a', ['$a', '$$outerVar']],
+  $not: ['$a', ['$a'], '$$outerVar'],
 };
 
 const DOC = { a: 1, arr: [1, 2, 3] };
@@ -73,7 +119,8 @@ describe('Expression parse contract', () => {
         ) => unknown;
         handler(args, DOC, outer, recorder);
 
-        assert.ok(seen.length > 0);
+        // An operator with no operands ($rand, an empty $add) evaluates nothing.
+        assert.strictEqual(seen.length > 0, declared.length > 0);
         for (const call of seen) {
           const match = declared.find((o) => o.expr === call.expr);
           assert.ok(
