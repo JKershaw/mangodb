@@ -3,6 +3,6 @@
   { "area": "errors", "paths": ["src/errors.ts", "src/bson-format.ts", "src/aggregation/stage-errors.ts", "src/regex-guard.ts", "test/integration/errors/"] },
   { "area": "indexes", "paths": ["src/index-manager.ts", "src/query-analyzer.ts", "test/integration/indexes/"] },
   { "area": "packaging", "paths": ["package.json", "tsconfig.build.json"] },
-  { "area": "storage", "paths": ["src/gridfs.ts", "src/document-utils.ts", "src/stream-json.ts", "src/collection-file.ts", "src/cursor.ts", "src/collection.ts", "src/key-state.ts", "src/db.ts", "src/client.ts"] },
+  { "area": "storage", "paths": ["src/gridfs.ts", "src/document-utils.ts", "src/stream-json.ts", "src/collection-file.ts", "src/cursor.ts", "src/collection.ts", "src/key-state.ts", "src/size-warning.ts", "src/db.ts", "src/client.ts"] },
   { "area": "test-harness", "paths": ["test/test-harness.ts", "test/fuzz/", ".github/"] }
 ]
