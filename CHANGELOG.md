@@ -145,6 +145,19 @@ named when it is cut.
 
 ### Changed
 
+- **A malformed filter is refused when the command is parsed, whatever the collection holds**
+  (MAN-87, part of MAN-47). `find`, `findOne`, `countDocuments`, `distinct`, the delete, update,
+  replace and `findOneAnd*` verbs, `bulkWrite`, `listCollections`, array filters, `$pull`
+  conditions and `$elemMatch` projections walk the whole filter once, at the command, and raise the
+  server's code, message and prefix for `{a: {$in: 1}}`, `{$and: []}`, a bad `$regex`, `$size`,
+  `$type`, `$mod`, bit operator, `$jsonSchema` and the rest, on an absent or empty collection, on
+  one with no matching document, in a branch of `$or` no document reaches and with an index. They
+  used to raise only when a document reached the operator. Valid filters are untouched. Visible
+  differences: a regex under `$gt`/`$gte`/`$lt`/`$lte`/`$ne`, a `$in` entry that is an operator
+  document, a `$where`, `$sampleRate` or `$alwaysTrue` of the wrong type and an `$and`/`$or`/`$nor`
+  entry that is not an object are now refused as on the server; `{$regex, $options}` inside
+  `$elemMatch` is one test (it used to be two, and its `$options` alone was refused). See
+  [Filters are parsed at the command](docs/COMPATIBILITY.md#filters-are-parsed-at-the-command).
 - **Inserts no longer rewrite the collection** (MAN-83, MAN-84, MAN-44). `insertOne`, `insertMany`,
   upserts and `$merge` inserts append one batch to the end of the file, fsync it and write a
   commit line; bytes written per insert no longer grow with the collection (100 against 5,000

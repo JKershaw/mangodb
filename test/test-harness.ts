@@ -212,7 +212,10 @@ export interface TestCollection<T extends Document = Document> {
   }>;
   findOne(filter?: Partial<T>, options?: FindOptions): Promise<T | null>;
   find(filter?: Partial<T>, options?: FindOptions): TestCursor<T>;
-  deleteOne(filter: Partial<T>): Promise<{ acknowledged: boolean; deletedCount: number }>;
+  deleteOne(
+    filter: Partial<T>,
+    options?: { hint?: string | Document }
+  ): Promise<{ acknowledged: boolean; deletedCount: number }>;
   deleteMany(filter: Partial<T>): Promise<{ acknowledged: boolean; deletedCount: number }>;
   updateOne(
     filter: Partial<T>,
@@ -265,7 +268,11 @@ export interface TestCollection<T extends Document = Document> {
   aggregate(pipeline: Document[]): AggregationCursor<T>;
   // Phase 15: Administrative Operations
   estimatedDocumentCount(): Promise<number>;
-  distinct(field: string, filter?: Partial<T>): Promise<unknown[]>;
+  distinct(
+    field: string,
+    filter?: Partial<T>,
+    options?: { hint?: string | Document }
+  ): Promise<unknown[]>;
   drop(): Promise<boolean>;
   stats(): Promise<CollectionStats>;
   rename(newName: string, options?: RenameOptions): Promise<TestCollection<T>>;

@@ -6,6 +6,7 @@
  * happened to a plain value (the error's identity, or `{ ok: result }`), so the test
  * and the probe script compare the same thing on both targets.
  */
+import { BSONRegExp } from 'bson';
 import type { Document, TestCollection, TestDb } from '../../test-harness.ts';
 
 /**
@@ -46,6 +47,29 @@ export type EntryPoint =
   | 'elemMatchProjection'
   /** `db.listCollections(operand)` */
   | 'listCollections'
+  /** `find(operand).hint('bogus')`: the filter is parsed before the hint is looked at */
+  | 'findWithBadHint'
+  /** `find(operand, { projection: { a: 1, b: 0 } })`: a mixed projection comes second */
+  | 'findWithMixedProjection'
+  /** `find(operand).skip(-1)`: the one error that comes before the filter */
+  | 'findWithNegativeSkip'
+  /** `countDocuments(operand, { skip: -1 })`: here the filter comes first */
+  | 'countDocumentsWithNegativeSkip'
+  | 'countDocumentsWithBadHint'
+  | 'distinctWithBadHint'
+  | 'deleteOneWithBadHint'
+  | 'updateOneWithBadHint'
+  | 'findOneAndUpdateWithBadHint'
+  /** `updateOne(operand, { $inc: { z: 'x' } })`: an update document error comes before the filter */
+  | 'updateWithBadDocument'
+  /** `updateOne({ a: { $size: 'x' } }, { $set: ... }, { arrayFilters: operand })` */
+  | 'arrayFiltersBeforeFilter'
+  /** `updateOne({ a: { $size: 'x' } }, { $pull: { arr: operand } })` */
+  | 'pullBeforeFilter'
+  /** `bulkWrite([insertOne, deleteOne(filter: operand), insertOne])`, in order */
+  | 'bulkWriteSecondOperation'
+  /** The same, `ordered: false` */
+  | 'bulkWriteSecondOperationUnordered'
   /** `aggregate(operand)` */
   | 'aggregate'
   /** `updateOne({}, operand)` where operand is an update pipeline */
@@ -115,8 +139,21 @@ export async function prepareCollection(
  */
 export const OTHER = '$$OTHER_COLLECTION';
 
+/**
+ * An operand is plain data. The one BSON value a row needs, a regex, is written
+ * `{ $regularExpression: { pattern, options } }` (extended JSON) and revived here; the rest
+ * of extended JSON is not read, since `{ $regex, $options }` is a filter, not a legacy regex.
+ */
 function withOther<T>(value: T, name: string): T {
-  return JSON.parse(JSON.stringify(value).split(OTHER).join(`other_${name}`)) as T;
+  return JSON.parse(
+    JSON.stringify(value).split(OTHER).join(`other_${name}`),
+    (_key, revived: unknown) => {
+      const regex = (
+        revived as { $regularExpression?: { pattern: string; options: string } } | null
+      )?.$regularExpression;
+      return regex ? new BSONRegExp(regex.pattern, regex.options) : revived;
+    }
+  ) as T;
 }
 
 /**
@@ -166,6 +203,49 @@ export async function runEntry(
       return coll.find({}, { projection: { arr: { $elemMatch: operand } } }).toArray();
     case 'listCollections':
       return db.listCollections(operand).toArray();
+    case 'findWithBadHint':
+      return coll.find(operand).hint('bogus').toArray();
+    case 'findWithMixedProjection':
+      return coll.find(operand, { projection: { a: 1, b: 0 } }).toArray();
+    case 'findWithNegativeSkip':
+      return coll.find(operand).skip(-1).toArray();
+    case 'countDocumentsWithNegativeSkip':
+      return coll.countDocuments(operand, { skip: -1 });
+    case 'countDocumentsWithBadHint':
+      return coll.countDocuments(operand, { hint: 'bogus' });
+    case 'distinctWithBadHint':
+      return coll.distinct('a', operand, { hint: 'bogus' });
+    case 'deleteOneWithBadHint':
+      return coll.deleteOne(operand, { hint: 'bogus' });
+    case 'updateOneWithBadHint':
+      return coll.updateOne(operand, { $set: { z: 1 } }, { hint: 'bogus' });
+    case 'findOneAndUpdateWithBadHint':
+      return coll.findOneAndUpdate(operand, { $set: { z: 1 } }, { hint: 'bogus' });
+    case 'updateWithBadDocument':
+      return coll.updateOne(operand, { $inc: { z: 'x' } } as never);
+    case 'arrayFiltersBeforeFilter':
+      return coll.updateOne(
+        { a: { $size: 'x' } },
+        { $set: { 'arr.$[e]': 1 } },
+        { arrayFilters: operand as never }
+      );
+    case 'pullBeforeFilter':
+      return coll.updateOne({ a: { $size: 'x' } }, { $pull: { arr: operand } });
+    case 'bulkWriteSecondOperation':
+      return coll.bulkWrite([
+        { insertOne: { document: { _id: 9001 } } },
+        { deleteOne: { filter: operand } },
+        { insertOne: { document: { _id: 9002 } } },
+      ]);
+    case 'bulkWriteSecondOperationUnordered':
+      return coll.bulkWrite(
+        [
+          { insertOne: { document: { _id: 9001 } } },
+          { deleteOne: { filter: operand } },
+          { insertOne: { document: { _id: 9002 } } },
+        ],
+        { ordered: false }
+      );
     case 'aggregate':
       return coll.aggregate(operand).toArray();
     case 'updatePipeline':

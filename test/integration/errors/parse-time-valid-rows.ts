@@ -244,6 +244,66 @@ valid('binder/lookup-let/in-unionWith', [
   { $sort: { _id: 1, joined: 1 } },
 ]);
 
+// Filters (MAN-87): valid input that the filter walk visits and must accept, run through the
+// entry points that prepare a filter. Each is a form the server accepts.
+function filterRow(id: string, operand: unknown, entry: EntryPoint = 'find'): void {
+  rows.push({ id: `filter/${id}`, entry, operand, kind: 'valid' });
+}
+const REGEX = (pattern: string, options = ''): unknown => ({
+  $regularExpression: { pattern, options },
+});
+filterRow('operators-and-comment', {
+  $or: [{ a: { $gte: 1, $lt: 5 } }, { s: { $regex: 'D', $options: 'i' } }],
+  $comment: { anything: [1, 2] },
+});
+filterRow('eq-and-ne-with-regex', { $and: [{ s: { $eq: REGEX('abc') } }, { b: { $ne: 5 } }] });
+filterRow('in-with-regex-null-and-documents', {
+  a: { $in: [1, null, REGEX('^x'), { p: 1 }] },
+});
+filterRow('nin', { a: { $nin: [1, 99] } });
+filterRow('not-operators-and-regex', {
+  $and: [{ a: { $not: { $gt: 3 } } }, { s: { $not: REGEX('^z') } }],
+});
+filterRow('nor-with-nested-and', { $nor: [{ $and: [{ a: 1 }, { b: 2 }] }, { a: 99 }] });
+filterRow('elemMatch-range-on-scalars', { arr: { $elemMatch: { $gt: 1, $lt: 3 } } });
+filterRow('elemMatch-regex-with-options', {
+  tags: { $elemMatch: { $regex: 'X', $options: 'i' } },
+});
+filterRow('all-values-and-elemMatch', {
+  $and: [{ arr: { $all: [1, 2] } }, { arr: { $all: [{ $elemMatch: { $gte: 3 } }] } }],
+});
+filterRow('type-mod-size-bits', {
+  $and: [
+    { a: { $type: ['int', 'double'] } },
+    { a: { $mod: [2, 0] } },
+    { arr: { $size: 2 } },
+    { a: { $bitsAnySet: [2] } },
+  ],
+});
+filterRow('exists-and-dotted-path', {
+  $and: [{ a: { $exists: true } }, { 'o.p': { $gt: 1 } }, { missing: { $exists: false } }],
+});
+filterRow('jsonSchema', {
+  $jsonSchema: {
+    bsonType: 'object',
+    required: ['a'],
+    properties: { a: { bsonType: ['int', 'double'] }, s: { type: 'string' } },
+    additionalProperties: true,
+    anyOf: [{ required: ['b'] }, { required: ['tags'] }],
+  },
+});
+filterRow(
+  'countDocuments-same-forms',
+  { a: { $in: [1, 4] }, s: { $regex: 'a', $options: 'i' } },
+  'countDocuments'
+);
+filterRow('distinct-same-forms', { $or: [{ a: 1 }, { b: { $in: [2] } }] }, 'distinct');
+filterRow('deleteMany-no-match', { a: { $in: [99] }, $comment: 'none' }, 'deleteMany');
+filterRow('updateMany-no-match', { $nor: [{ a: { $exists: true } }] }, 'updateMany');
+filterRow('pull-operators', { $gt: 3 }, 'pull');
+filterRow('arrayFilters-operators', [{ e: { $gte: 2 } }], 'arrayFilters');
+filterRow('listCollections-name', { name: { $in: ['x'] }, type: 'collection' }, 'listCollections');
+
 // Lazy: not an error until (and unless) a document reaches it. Run where none can.
 const NO_DOCUMENTS: readonly CollectionState[] = ['absent', 'empty'];
 function lazy(id: string, operand: unknown): void {

@@ -100,6 +100,7 @@ export {
   evaluateGeoWithin,
   evaluateGeoIntersects,
   evaluateNear,
+  parseNearSpec,
   extractNearQuery,
   hasNearQuery,
   calculateDistance,
