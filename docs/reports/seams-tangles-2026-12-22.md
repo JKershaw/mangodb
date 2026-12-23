@@ -30,7 +30,7 @@ Nothing here breaks a build or touches safety, and no live secret was found. Fin
 | Install | `npm ci --ignore-scripts` first: the checkout's `node_modules` was stale against `package.json` (the `bson6`/`bson7` aliases from MAN-70 were missing, so `typecheck` failed with TS2307), as `docs/areas/test-harness.md` warns |
 | `npm run typecheck` | exit 0 |
 | `npm run lint` | exit 0 |
-| `FUZZ_RUNS=25 npm test` | TESTS_PENDING |
+| `FUZZ_RUNS=25 npm test` | exit 0, run to completion (547 s, Node 25.9.0, MangoDB mode, no `MONGODB_URI`): 21,008 tests in 880 suites, 20,981 pass, **0 fail**, 27 skipped (the dual-target fuzz comparisons, "MONGODB_URI is not set, so nothing is compared with MongoDB"; CI's `test-mongodb` and `fuzz-tests` jobs have a server). Local, one environment; CI is the full proof |
 | Measuring tool | **None is committed.** Searched `package.json` scripts, `scripts/`, `tools/`, `test/`, `.github/`, `docs/` and `git log --all --diff-filter=A`: no import-graph, SCC, area-link or change-coupling tool exists (the `generate-*` files under `test/` build test fixtures). The measurement is throwaway scripts in the scratchpad, never committed, no new dependency (they borrow the repo's own `typescript`). Their text is Appendix A. `finding-b8b90d41` (the Drift report's scripts are not committed either) is the same gap |
 | Guides | **A** = the committed `docs/areas/areas.json` (first match wins; unedited). **B** = a proposed finer guide, the table under "Guide B", labelled as a proposal. Every table below says which guide it uses |
 | Import graph | TypeScript compiler API over `src/**/*.ts`: value, type-only and dynamic `import()` edges kept apart; `export … from` counts as an import; type-only = `import type`, `export type`, or every named specifier `type`. 67 files, 321 edges (253 value, 68 type-only, 0 dynamic), **0 files unparsed, 0 specifiers unresolved** |
@@ -90,7 +90,7 @@ None: this is the baseline. What the window changed in the graph, as context for
 | primitives | in unmapped (`utils`, `bson-types`) and storage (`document-utils`) | 14 |
 | update / query / geo / schema / gridfs | in unmapped / storage | 11 / 10 / 9 / 5 / 5 |
 
-The parse-at-the-command contract (MAN-86..MAN-97: `aggregation/parse.ts`, `operators/*`, `parse-tripwire.ts`) is the newest and least settled code. Its graph shape is sound: `parse.ts` imports only `parse-tripwire.ts` and the type files, `parse-tripwire.ts` imports only `bson-types.ts`, and neither sits in a cycle. The one cycle it created is the 4-module one, and that came with MAN-77's accumulator engine rather than the parse work.
+The parse-at-the-command contract (MAN-86..MAN-97: `aggregation/parse.ts`, `operators/*`, `parse-tripwire.ts`) is the newest and least settled code. Its graph shape is sound but it is not a leaf region: `parse-tripwire.ts` imports only `bson-types.ts` and is a leaf; `aggregation/parse.ts` imports `bson-types.ts`, `parse-tripwire.ts`, `operand.ts`, `stage-errors.ts` and `operators/index.ts` (`parse.ts:19-23`), so it sits **downstream of K2** (a K2 member imports it nowhere, so it is in no cycle), and it is imported by `aggregation/cursor.ts`, `aggregation/stage-specs.ts` and `query-matcher.ts:27`. That makes a second value route from the matcher into the whole operator table (`query-matcher` → `parse` → `operators/index`), besides the `aggregation/index.ts` barrel. It creates no cycle, so the cuts in finding 1 are unaffected, but it means the matcher cannot be loaded or tested without the operator table whichever import it uses. (Corrected after the second read, which caught an earlier statement that `parse.ts` imports only the tripwire and type files.) The one cycle the window created is the 4-module one, and that came with MAN-77's accumulator engine rather than the parse work.
 
 ## Import links and knots
 
@@ -130,7 +130,7 @@ So the edge Drift names removes six modules but not the cycle. Sets of edges (`r
 | all three of `utils` → `query-matcher`, `schema/validator` → `query-matcher`, `query-matcher` → `aggregation/index` | **4 only** (K1 gone) |
 | `query-matcher` imports `aggregation/expression.ts` directly instead of the `aggregation/index.ts` barrel, nothing else changed | 4, 7 |
 
-The last row is the cheapest single change in the table, and it is a one-line import: `query-matcher.ts:26` imports only `evaluateExpression`, but the barrel `aggregation/index.ts` also exports `AggregationCursor` (`aggregation/index.ts:7`), so the matcher's `$expr` loads the 3,680-line `cursor.ts`, which imports the matcher back (`aggregation/cursor.ts:4`). (`query-matcher.ts:27` also imports `aggregation/parse.ts`, which is a leaf and is not in the cycle.)
+The last row is the cheapest single change in the table, and it is a one-line import: `query-matcher.ts:26` imports only `evaluateExpression`, but the barrel `aggregation/index.ts` also exports `AggregationCursor` (`aggregation/index.ts:7`), so the matcher's `$expr` loads the 3,680-line `cursor.ts`, which imports the matcher back (`aggregation/cursor.ts:4`). (`query-matcher.ts:27` also imports `aggregation/parse.ts`, which is in no cycle but imports `operators/index.ts` (K2), so the matcher still reaches the operator table by that route; see "Changes since the previous report".)
 
 ### Area links, Guide A (committed guide; value and type-only edges)
 
@@ -330,7 +330,7 @@ What stops each area being refactored or rebuilt behind its entry files. Cost-fr
 | indexes | **Yes** | planner imports no engine; `index-manager.ts` imports the matcher (`:19`) for the candidate filter, by design |
 | geo | Once `utils.ts` leaves K1 | `geo/shapes.ts` imports `utils.ts` formatters (`geo/shapes.ts:8-14`), which is why `geo/*` is in K1; single entry `geo/index.ts` |
 | schema | Not yet | mutual with the matcher through four type-table symbols (finding 1) |
-| storage | **Yes** | four entry files, importers are `collection.ts`, `db.ts`, `gridfs.ts` and (by value) `aggregation/cursor.ts` for the database-name classifier, plus `index-manager.ts` (type) |
+| storage | **Yes** | four entry files, importers are `collection.ts`, `db.ts`, `gridfs.ts` and (by value) `aggregation/cursor.ts` for the database-name classifier, plus `index-manager.ts` (type). The import graph does not show process-global mutable state in this area: `collection-file.ts` (`appending` `:259`, `knownClean` `:502`, test hooks `faultHook` `:404`, `appendHook` `:598`), `key-state.ts` (`states` `:39`) and `lock-registry.ts` (`entries` `:31`), so a second implementation behind the same entry files would have to honour that shared state |
 | gridfs | **Yes** | one file, one importer; type-only reach into the driver classes |
 | errors | **Yes** (leaves), one edge out | `stage-errors.ts` → `aggregation/helpers.ts` |
 | primitives | `bson-types.ts`, `document-utils.ts`: yes; **`utils.ts`: no** | it imports the matcher and is the K1 hinge; its three jobs (sort-key order, projection, server-style formatting) are consumed by different areas |
@@ -433,7 +433,7 @@ Measured above: 51 of 67 files, 21,783 of 31,104 lines, 65% of the window's chan
 - **One way in for the package.** `exports` is `"."`; `main`/`types` agree; `files` is `dist` and `CHANGELOG.md`; no shipped file is reachable from outside except through `dist/index.js`.
 - **Planner decoupled from the matcher.** `query-analyzer.ts` imports no engine (`types.ts` type-only and `bson-types.ts`); `index-manager.ts` imports the matcher once, by design.
 - **`gridfs.ts` ↔ `collection.ts` ↔ `collection-file.ts`.** No cycle; `gridfs.ts` takes the driver classes as types only.
-- **`parse-tripwire.ts` and the parse-at-the-command files.** Leaves; not in a cycle.
+- **`parse-tripwire.ts` and the parse-at-the-command files.** `parse-tripwire.ts` is a leaf; `aggregation/parse.ts` is downstream of K2 and in no cycle.
 - **Type-only edges.** 68, none in a cycle; one points up (`types.ts` → `schema/types.ts`).
 - **Dynamic imports, inline markers.** 0 and 0.
 - **Typecheck and lint.** Both exit 0 at HEAD.
@@ -476,7 +476,19 @@ Nothing is `to` the person: no finding concerns their own systems and nothing is
 
 ## Adversarial Second-Read
 
-SECOND_READ_PENDING
+**Tier 2** (a fresh-context sub-agent with no memory of the report-writing turn; given only the repo, the report path and the question). Tier 1 (a separate session) was not available inside this run.
+
+**Question:** "What is the largest item in this window that this report missed or misfiled?"
+
+**Reader's answer, in full:** the report misfiles the parse-at-the-command contract (MAN-86..97), the window's biggest and least-settled change, by calling it a leaf. `src/aggregation/parse.ts:19-30` imports `../bson-types.ts`, `../parse-tripwire.ts`, `./operators/index.ts` (a K2 member), `./operand.ts` and `./stage-errors.ts`, so it sits downstream of K2. `stage-specs.ts` imports `checkFieldName` from `./parse.ts`, and `cursor.ts` imports both. `query-matcher.ts:27` imports `parse.ts` by value, so the matcher has a second value route into the whole operator table (`query-matcher` → `parse.ts` → `operators/index.ts` → K2) that the "cheapest single change" (matcher imports `expression.ts` instead of the barrel) does not cut. The "not in a cycle" half holds (its own SCC pass found exactly the 11 and the 4, 67 files); the mistake is the "leaf" description and the "sound" verdict. The same contract also puts a test-only tripwire into 7 production importers across 5 areas, which the report leaves to `finding-b25f411f`. Spot-checks all held: the SCCs and their members, the three edge-cut results (5, 7, and 4 only), the history table (`dffb290~1` 55 files / 12-cycle, `dffb290` 56 / [4, 11], `e91ba4e` 48 / 15), the load-order failure (it probed all 67 modules, one process each: only `operators/accumulators.ts` fails), the window counts (44 and 46 commits; 237 and 247 file changes; 94 of 237 = 40% in `aggregation/`), and every file:line claim it tried. It also noted that the 18-module probe in the report was narrower than 67 (nothing else fails), that `collection-file.ts`, `key-state.ts` and `lock-registry.ts` hold process-global mutable state the import graph cannot show, and that the change-coupling counts cover all history, not the window (the report says so).
+
+**Probe of the answer against source:** `src/aggregation/parse.ts:19-30` read at HEAD, and the graph re-run for `parse.ts`, `stage-specs.ts` and `parse-tripwire.ts`: `parse.ts` out-edges are `bson-types`, `parse-tripwire`, `aggregation/operators/index`, `aggregation/operand`, `aggregation/stage-errors`; in-edges are `aggregation/cursor`, `aggregation/stage-specs`, `query-matcher`. The reader is right: the report's sentence "`parse.ts` imports only `parse-tripwire.ts` and the type files" was wrong, and "Leaves; not in a cycle" overstated `parse.ts`. The globals are at `collection-file.ts:259,404,502,598`, `key-state.ts:39`, `lock-registry.ts:31`.
+
+**Fixed in place:** "Changes since the previous report", the Finding-1 cycle paragraph, "Items judged sound" and the storage row of "Rebuild readiness" now say that `parse.ts` is downstream of K2 (no cycle, a second matcher-to-operator-table route) and that storage's shared mutable state is outside the import graph. No finding changes: nothing here breaks or blocks anything beyond what finding 1 already says.
+
+- **outcome:** disagree
+- **differed:** yes (the reader's answer, the parse region described as a leaf, differs from the report's own top finding, the 11-module cycle)
+- **disposition:** fixed in place
 
 ## Appendix A: scripts and commands
 
