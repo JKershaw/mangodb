@@ -10,8 +10,19 @@ tracker; `docs/COMPATIBILITY.md` is the register of what MangoDB does and does n
 
 ## [Unreleased]
 
-Everything merged after the 0.2.0 tag (`v0.2.0`, `7ac19e0`). The release that carries it is
-named when it is cut.
+## [0.3.0] - 2026-12-23
+
+Everything merged since the 0.2.0 tag (`v0.2.0`, `7ac19e0`).
+
+**Upgrading from 0.2.0 or older: read this first.**
+
+- Collection files change format the first time they are written (by any insert, update,
+  replace or delete). A file that is only read is left as it is.
+- 0.2.0 and older cannot read a converted file.
+- Copy your data folder before you upgrade, for example `cp -r ./data ./data.backup`.
+
+To go back, see the NDJSON bullet under **Breaking** below and
+[Convert a collection file back to a JSON array](docs/MIGRATION.md#convert-a-collection-file-back-to-a-json-array).
 
 ### Breaking
 
