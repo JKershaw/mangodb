@@ -760,7 +760,7 @@ export class MangoCollection<T extends Document = Document> {
     stamp: string | null
   ): Promise<T[] | null> {
     if (stamp === null) {
-      return null; // Files changed mid-read: no state to tie an index to
+      return null; // Files changed mid-read, or an append was in flight: no state to tie an index to
     }
 
     await this.indexManager.ensureBuiltFor(documents, stamp);
@@ -1210,7 +1210,7 @@ export class MangoCollection<T extends Document = Document> {
    * collection is read once, the state is built from that read, and the
    * same validator runs on it. Either way `collectWriteErrors` is the one body
    * (MAN-82). `state` is the state the validator updated, or null when there
-   * is none (the documents were given, or the files changed during the read);
+   * is none (the documents were given, or the files changed or were being appended to during the read);
    * the caller owns it and must `keepKeyState` it, or drop it by not doing so.
    */
   private async validateInserts(
