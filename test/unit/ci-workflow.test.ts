@@ -4,7 +4,7 @@
  *  - every `uses:` in a workflow is pinned to a full commit SHA, with a version comment;
  *  - ci.yml grants the token read-only access at the top level;
  *  - ci.yml runs on a schedule, and only the MongoDB-backed jobs run on it;
- *  - release.yml stages a tagged version on npm with OIDC, and cannot publish it directly;
+ *  - release.yml publishes a tagged version with OIDC, only from the job a person approves;
  *  - Dependabot watches both npm and github-actions.
  *
  * It runs in plain `npm test` with no MongoDB. It is a guard on the files, not a model of
@@ -123,32 +123,46 @@ describe('ci.yml', () => {
 });
 
 describe('release.yml', () => {
-  // Read in each test, so a missing file fails these tests and not the whole module. The name
-  // is part of the contract: npm's trusted publisher is configured with `release.yml`.
+  // Read in each test, so a missing file fails these tests and not the whole module. The file
+  // name and the environment name are part of the contract: npm's trusted publisher names both.
   const release = () => readFileSync(new URL('release.yml', workflowDir), 'utf8');
 
   it('runs on a pushed v* tag and on nothing else', () => {
     assert.match(release(), /^on:\n {2}push:\n {4}tags: \['v\*'\]\n\n/m);
   });
 
-  it('may write nothing but the OIDC token', () => {
-    assert.match(release(), /^permissions:\n {2}contents: read\n/m);
-    const writes = release().match(/^\s*[\w-]+: write\s*$/gm) ?? [];
-    assert.deepStrictEqual(
-      writes.map((l) => l.trim()),
-      ['id-token: write']
-    );
+  it('publishes only from the job that waits for approval, after the build job', () => {
+    const publish = jobBlock(release(), 'publish');
+    assert.match(publish, /^ {4}needs: build$/m);
+    assert.match(publish, /^ {4}environment: npm$/m);
+    assert.match(publish, /run: npm publish /);
+    assert.doesNotMatch(jobBlock(release(), 'build'), /npm publish/);
   });
 
-  it('stages the version, holds no token and never publishes directly', () => {
-    assert.match(release(), /run: npm stage publish$/m);
-    assert.doesNotMatch(release(), /npm publish/);
+  it('gives the OIDC token to the publish job alone, and no other write access', () => {
+    assert.match(release(), /^permissions:\n {2}contents: read\n/m);
+    const writes = (text: string) => (text.match(/[\w-]+: write\b/g) ?? []).sort();
+    assert.deepStrictEqual(writes(release()), ['id-token: write']);
+    assert.deepStrictEqual(writes(jobBlock(release(), 'publish')), ['id-token: write']);
+  });
+
+  it('runs no dependency or repository code next to the OIDC token', () => {
+    assert.doesNotMatch(jobBlock(release(), 'publish'), /npm (ci|install|run|test)|checkout@/);
+  });
+
+  it('holds no npm token', () => {
     assert.doesNotMatch(release(), /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN/);
   });
 
-  it('checks the tag against package.json before it stages', () => {
-    const check = release().indexOf('GITHUB_REF_NAME');
-    assert.ok(check !== -1 && check < release().indexOf('run: npm stage publish'));
+  it('checks the tag and runs the whole suite before it packs', () => {
+    const build = jobBlock(release(), 'build');
+    const steps = ['GITHUB_REF_NAME', 'run: npm run prepublishOnly', 'run: npm pack'];
+    const at = steps.map((step) => build.indexOf(step));
+    assert.ok(!at.includes(-1), `missing one of ${steps.join(', ')}`);
+    assert.deepStrictEqual(
+      at,
+      [...at].sort((a, b) => a - b)
+    );
   });
 
   it('does not restore a cache into a release build', () => {
