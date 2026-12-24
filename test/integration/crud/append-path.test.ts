@@ -15,6 +15,8 @@ import assert from 'node:assert';
 import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import fsp from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { MangoClient } from '../../../src/index.ts';
 import type { MangoCollection } from '../../../src/index.ts';
 import {
@@ -648,6 +650,72 @@ describe('Append path (MangoDB)', { skip: isMongoDBMode() }, () => {
       release();
       await saving;
       setAppendFaultHook(undefined);
+
+      assert.deepStrictEqual(
+        (await items.find({ k: 'a' }).toArray()).map((d) => d._id),
+        [1, 2, 3]
+      );
+    });
+
+    it('an indexed search whose first stamp is slow does not hide a document appended meanwhile (MAN-104)', async () => {
+      await items.createIndex({ k: 1 });
+      await items.insertOne({ _id: 1, k: 'a' });
+      await items.insertOne({ _id: 2, k: 'a' });
+
+      // Park the search's stat of the data file: first before it runs (stage 1), then, once
+      // the documents are read, before the closing stamp (stage 2).
+      const realStat = fsp.stat;
+      const fspRecord = fsp as unknown as Record<string, unknown>;
+      let parkNext: { parked: () => void; resume: Promise<void> } | null = null;
+      fspRecord.stat = async (...args: Parameters<typeof realStat>) => {
+        const park = String(args[0]) === file ? parkNext : null;
+        if (park) {
+          parkNext = null;
+          park.parked();
+          await park.resume;
+        }
+        return realStat(...args);
+      };
+      syncBuiltinESMExports();
+      const parkStat = () => {
+        let parked!: () => void;
+        let resume!: () => void;
+        const atStat = new Promise<void>((r) => (parked = r));
+        const resumed = new Promise<void>((r) => (resume = r));
+        parkNext = { parked, resume: resumed };
+        return { atStat, resume };
+      };
+
+      let reached!: () => void;
+      let release!: () => void;
+      const atSync = new Promise<void>((r) => (reached = r));
+      const gate = new Promise<void>((r) => (release = r));
+      try {
+        const first = parkStat();
+        const searching = items.find({ k: 'a' }).toArray();
+        await first.atStat; // the search has not yet looked at the file
+
+        setAppendFaultHook(async (step) => {
+          if (step === 'sync-commit') {
+            reached();
+            await gate;
+          }
+        });
+        const saving = items.insertOne({ _id: 3, k: 'a' });
+        await atSync; // the commit line is written, the append is not acknowledged
+        const second = parkStat();
+        first.resume(); // the first stamp now already names the final file
+        await second.atStat; // the search has read its documents, which stop at the old end
+        release();
+        await saving; // the append is acknowledged before the closing stamp
+        setAppendFaultHook(undefined);
+        second.resume();
+        assert.strictEqual((await searching).length, 2);
+      } finally {
+        setAppendFaultHook(undefined);
+        fspRecord.stat = realStat;
+        syncBuiltinESMExports();
+      }
 
       assert.deepStrictEqual(
         (await items.find({ k: 'a' }).toArray()).map((d) => d._id),

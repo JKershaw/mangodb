@@ -624,10 +624,16 @@ export class MangoCollection<T extends Document = Document> {
    * readers stop at the old end, so the documents are not what that stamp
    * names. An append that starts and ends between the two stamps changes the
    * size, so the stamps differ.
+   *
+   * The first check comes after the first stamp, not before it: an append can
+   * begin after an earlier check yet write its commit line before a slow stat
+   * runs, making `before` already final. Any append whose commit line is in
+   * `before` started before that stat finished, so at this check it is either
+   * still in flight (null stamp) or acknowledged (the read below is complete).
    */
   private async readDocumentsWithStamp(): Promise<{ documents: T[]; stamp: string | null }> {
-    const appendingBefore = isAppending(this.filePath);
     const before = await this.storageStamp();
+    const appendingBefore = isAppending(this.filePath);
     const documents = await this.readDocuments();
     const after = await this.storageStamp();
     const settled = !appendingBefore && !isAppending(this.filePath);
