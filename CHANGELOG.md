@@ -10,6 +10,16 @@ tracker; `docs/COMPATIBILITY.md` is the register of what MangoDB does and does n
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
+### Fixed
+
+- **A saved document could stay hidden from searches that use an index until something else was
+  saved to the collection** (MAN-104). It was in 0.3.0 only. The document was always safe in the
+  file; a `find` that ran in the short moment between the document being written and the save
+  being confirmed could leave the index without it. Such a search no longer keeps the index it
+  built, so the next one builds it again from the whole file.
+
 ## [0.3.0] - 2026-12-23
 
 Everything merged since the 0.2.0 tag (`v0.2.0`, `7ac19e0`).

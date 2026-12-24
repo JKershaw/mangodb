@@ -19,6 +19,7 @@ import {
   countStoredDocuments,
   ensureRecovered,
   fileStamp,
+  isAppending,
   forgetClean,
   markClean,
   streamStoredEntries,
@@ -616,12 +617,21 @@ export class MangoCollection<T extends Document = Document> {
    * Read the documents together with the stamp of the on-disk state they
    * came from. The stamp is null when the files changed during the read, so
    * the documents cannot be tied to one state (the index is then not used).
+   *
+   * It is also null when an append to the data file is in progress at either
+   * end of the read (MAN-104): from the commit line being written until the
+   * append is acknowledged the file already has its final size and time, but
+   * readers stop at the old end, so the documents are not what that stamp
+   * names. An append that starts and ends between the two stamps changes the
+   * size, so the stamps differ.
    */
   private async readDocumentsWithStamp(): Promise<{ documents: T[]; stamp: string | null }> {
+    const appendingBefore = isAppending(this.filePath);
     const before = await this.storageStamp();
     const documents = await this.readDocuments();
     const after = await this.storageStamp();
-    return { documents, stamp: before === after ? before : null };
+    const settled = !appendingBefore && !isAppending(this.filePath);
+    return { documents, stamp: settled && before === after ? before : null };
   }
 
   private async writeDocuments(documents: T[]): Promise<void> {
