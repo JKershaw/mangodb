@@ -366,7 +366,7 @@ export class IndexManager {
 
   /**
    * Whether the in-memory index data was built from the on-disk state `stamp`.
-   * A null stamp (state unknown, e.g. the file changed mid-read) never matches.
+   * A null stamp (state unknown, see readDocumentsWithStamp in collection.ts) never matches.
    */
   isBuiltFor(stamp: string | null): boolean {
     return stamp !== null && this.builtStamp === stamp;

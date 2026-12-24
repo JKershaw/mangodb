@@ -19,6 +19,7 @@ import {
   countStoredDocuments,
   ensureRecovered,
   fileStamp,
+  isAppending,
   forgetClean,
   markClean,
   streamStoredEntries,
@@ -616,12 +617,21 @@ export class MangoCollection<T extends Document = Document> {
    * Read the documents together with the stamp of the on-disk state they
    * came from. The stamp is null when the files changed during the read, so
    * the documents cannot be tied to one state (the index is then not used).
+   *
+   * It is also null when an append to the data file is in progress at either
+   * end of the read (MAN-104): from the commit line being written until the
+   * append is acknowledged the file already has its final size and time, but
+   * readers stop at the old end, so the documents are not what that stamp
+   * names. An append that starts and ends between the two stamps changes the
+   * size, so the stamps differ.
    */
   private async readDocumentsWithStamp(): Promise<{ documents: T[]; stamp: string | null }> {
+    const appendingBefore = isAppending(this.filePath);
     const before = await this.storageStamp();
     const documents = await this.readDocuments();
     const after = await this.storageStamp();
-    return { documents, stamp: before === after ? before : null };
+    const settled = !appendingBefore && !isAppending(this.filePath);
+    return { documents, stamp: settled && before === after ? before : null };
   }
 
   private async writeDocuments(documents: T[]): Promise<void> {
@@ -750,7 +760,7 @@ export class MangoCollection<T extends Document = Document> {
     stamp: string | null
   ): Promise<T[] | null> {
     if (stamp === null) {
-      return null; // Files changed mid-read: no state to tie an index to
+      return null; // Null stamp: state unknown (see readDocumentsWithStamp)
     }
 
     await this.indexManager.ensureBuiltFor(documents, stamp);
@@ -1200,7 +1210,8 @@ export class MangoCollection<T extends Document = Document> {
    * collection is read once, the state is built from that read, and the
    * same validator runs on it. Either way `collectWriteErrors` is the one body
    * (MAN-82). `state` is the state the validator updated, or null when there
-   * is none (the documents were given, or the files changed during the read);
+   * is none (the documents were given, or the stamp was null: see
+   * readDocumentsWithStamp);
    * the caller owns it and must `keepKeyState` it, or drop it by not doing so.
    */
   private async validateInserts(

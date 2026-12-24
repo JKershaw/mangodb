@@ -259,6 +259,17 @@ function firstNonWhitespace(text: string): number {
 const appending = new Map<string, number>();
 
 /**
+ * Whether a frame is being appended to `path` by this process right now, from
+ * its first byte until the append is acknowledged or taken back. Readers cap
+ * their end at the old one in that window, so documents read in it are not the
+ * file's state at any stamp it can have: a stamp taken then must not be kept
+ * for them (MAN-104).
+ */
+export function isAppending(path: string): boolean {
+  return appending.has(resolve(path));
+}
+
+/**
  * Open `path` and read it up to its size at the moment it was opened, from the
  * one descriptor: a writer that renames a new file over the path leaves this
  * reader on the old inode, and a frame appended later lies beyond the end it
