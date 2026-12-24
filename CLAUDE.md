@@ -32,7 +32,7 @@ Test environment variables:
 - `MANGODB_PARSE_TRIPWIRE` - `1` makes `matchesFilter` and `evaluateExpression` refuse a filter or expression no command walk visited (`src/parse-tripwire.ts`); every test script sets it, and it is off in production
 - `INDEX_SCAN_SEED` - Seed of the generated index-vs-scan test (`test/integration/indexes/index-vs-scan.test.ts`)
 - `CI=true` - The dual-target fuzz tests fail, instead of skipping, when there is no `MONGODB_URI`
-- `FUZZ_ALLOW_SKIP=true` - Lets them skip under `CI=true`. Only the CI job that has no MongoDB sets it; locally use `CI=true FUZZ_ALLOW_SKIP=true npm test` to run what CI's MangoDB job runs
+- `FUZZ_ALLOW_SKIP=true` - Lets them skip under `CI=true`. Only the jobs that have no MongoDB set it (`test-mangodb`, `test-bson7`, and the release workflow); locally use `CI=true FUZZ_ALLOW_SKIP=true npm test` to run what CI's MangoDB job runs
 - `EXPECT_BSON_MAJOR` - `6` or `7`: `test/unit/own-bson.test.ts` fails when MangoDB's own `bson` is another major. CI sets it (`test-mangodb` 6, `test-bson7` 7, which runs `npm install --no-save bson@^7.4.0` first); unset locally
 
 ## Environment
