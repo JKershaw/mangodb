@@ -625,5 +625,34 @@ describe('Append path (MangoDB)', { skip: isMongoDBMode() }, () => {
         [1, 2, 3]
       );
     });
+
+    it('an indexed search made in that gap does not hide the document once the append is acknowledged (MAN-104)', async () => {
+      await items.createIndex({ k: 1 });
+      await items.insertOne({ _id: 1, k: 'a' });
+      await items.insertOne({ _id: 2, k: 'a' });
+
+      let reached!: () => void;
+      let release!: () => void;
+      const atSync = new Promise<void>((resolve) => (reached = resolve));
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      setAppendFaultHook(async (step) => {
+        if (step === 'sync-commit') {
+          reached();
+          await gate;
+        }
+      });
+      const saving = items.insertOne({ _id: 3, k: 'a' });
+      await atSync;
+      // The file already has its final size and time; the reader stops at the old end.
+      assert.strictEqual((await items.find({ k: 'a' }).toArray()).length, 2);
+      release();
+      await saving;
+      setAppendFaultHook(undefined);
+
+      assert.deepStrictEqual(
+        (await items.find({ k: 'a' }).toArray()).map((d) => d._id),
+        [1, 2, 3]
+      );
+    });
   });
 });
