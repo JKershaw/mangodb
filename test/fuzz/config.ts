@@ -56,9 +56,9 @@ export type DualTargetPolicy =
  * What the dual-target (MangoDB vs MongoDB) tests do:
  *  - with MONGODB_URI: run;
  *  - without it: skip, reported as skipped, never as passed;
- *  - without it under CI=true: fail, unless FUZZ_ALLOW_SKIP=true. That opt-out is set on the one
- *    CI job that has no MongoDB by design (test-mangodb); any other job that loses its URI
- *    goes red instead of quietly comparing nothing.
+ *  - without it under CI=true: fail, unless FUZZ_ALLOW_SKIP=true. That opt-out is set on the
+ *    jobs that have no MongoDB by design (test-mangodb, test-bson7, release.yml); any other job
+ *    that loses its URI goes red instead of quietly comparing nothing.
  */
 export function dualTargetPolicy(env: Env): DualTargetPolicy {
   if (env.MONGODB_URI) return { mode: 'run' };

@@ -4,6 +4,7 @@
  *  - every `uses:` in a workflow is pinned to a full commit SHA, with a version comment;
  *  - ci.yml grants the token read-only access at the top level;
  *  - ci.yml runs on a schedule, and only the MongoDB-backed jobs run on it;
+ *  - release.yml stages a tagged version on npm with OIDC, and cannot publish it directly;
  *  - Dependabot watches both npm and github-actions.
  *
  * It runs in plain `npm test` with no MongoDB. It is a guard on the files, not a model of
@@ -118,6 +119,40 @@ describe('ci.yml', () => {
       assert.match(jobBlock(ci, name), /image: mongo:8\.3\b/, `${name} must use mongo:8.3`);
     }
     assert.doesNotMatch(ci, /mongo:8\.2/);
+  });
+});
+
+describe('release.yml', () => {
+  // Read in each test, so a missing file fails these tests and not the whole module. The name
+  // is part of the contract: npm's trusted publisher is configured with `release.yml`.
+  const release = () => readFileSync(new URL('release.yml', workflowDir), 'utf8');
+
+  it('runs on a pushed v* tag and on nothing else', () => {
+    assert.match(release(), /^on:\n {2}push:\n {4}tags: \['v\*'\]\n\n/m);
+  });
+
+  it('may write nothing but the OIDC token', () => {
+    assert.match(release(), /^permissions:\n {2}contents: read\n/m);
+    const writes = release().match(/^\s*[\w-]+: write\s*$/gm) ?? [];
+    assert.deepStrictEqual(
+      writes.map((l) => l.trim()),
+      ['id-token: write']
+    );
+  });
+
+  it('stages the version, holds no token and never publishes directly', () => {
+    assert.match(release(), /run: npm stage publish$/m);
+    assert.doesNotMatch(release(), /npm publish/);
+    assert.doesNotMatch(release(), /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN/);
+  });
+
+  it('checks the tag against package.json before it stages', () => {
+    const check = release().indexOf('GITHUB_REF_NAME');
+    assert.ok(check !== -1 && check < release().indexOf('run: npm stage publish'));
+  });
+
+  it('does not restore a cache into a release build', () => {
+    assert.doesNotMatch(release(), /^\s*cache:/m);
   });
 });
 

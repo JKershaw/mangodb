@@ -1,0 +1,51 @@
+name: Release
+
+# Pushing a vX.Y.Z tag builds and tests that commit and stages it on npm. The version is not
+# public until a maintainer approves it on npmjs.com with 2FA. How to cut a release:
+# docs/areas/packaging.md.
+#
+# There is no npm token: npm trusts this repository and this file name (trusted publishing over
+# OIDC), so renaming the file breaks releases until npm's settings are changed too.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    name: Stage on npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # No npm cache here: a release is built from the lockfile, not from what an earlier run left.
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          # `npm stage` needs npm 11.15; 24.18 is the first Node 24 that ships it (22 has npm 10).
+          node-version: '>=24.18.0 <25'
+
+      - name: Check the tag matches package.json
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json, which says $expected"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      # prepublishOnly runs first: clean, build and the whole suite.
+      - name: Stage on npm
+        run: npm stage publish
+        env:
+          # No MongoDB in this job; ci.yml compared this commit with one before it was tagged.
+          FUZZ_ALLOW_SKIP: true
