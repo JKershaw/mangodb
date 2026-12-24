@@ -1,11 +1,12 @@
 name: Release
 
-# Pushing a vX.Y.Z tag builds and tests that commit and stages it on npm. The version is not
-# public until a maintainer approves it on npmjs.com with 2FA. How to cut a release:
-# docs/areas/packaging.md.
+# Pushing a vX.Y.Z tag builds and tests that commit and packs it. The run then waits: nothing is
+# published until a reviewer of the `npm` environment approves it on the run's page. How to cut a
+# release: docs/areas/packaging.md.
 #
-# There is no npm token: npm trusts this repository and this file name (trusted publishing over
-# OIDC), so renaming the file breaks releases until npm's settings are changed too.
+# There is no npm token: npm trusts this repository, this file name and the environment name
+# (trusted publishing over OIDC), so renaming any of them breaks releases until npm's settings
+# are changed too.
 on:
   push:
     tags: ['v*']
@@ -14,12 +15,9 @@ permissions:
   contents: read
 
 jobs:
-  stage:
-    name: Stage on npm
+  build:
+    name: Build and test
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
 
     steps:
       - name: Checkout
@@ -29,8 +27,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # `npm stage` needs npm 11.15; 24.18 is the first Node 24 that ships it (22 has npm 10).
-          node-version: '>=24.18.0 <25'
+          node-version: '24'
 
       - name: Check the tag matches package.json
         run: |
@@ -43,9 +40,43 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # prepublishOnly runs first: clean, build and the whole suite.
-      - name: Stage on npm
-        run: npm stage publish
+      - name: Clean, build and run the whole suite
+        run: npm run prepublishOnly
         env:
           # No MongoDB in this job; ci.yml compared this commit with one before it was tagged.
           FUZZ_ALLOW_SKIP: true
+
+      - name: Pack
+        run: npm pack
+
+      - name: Keep the tarball for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: '*.tgz'
+          if-no-files-found: error
+
+  # Publishes the tarball the build job tested. It has no checkout and installs nothing, so no
+  # dependency's code runs in the one job that can publish.
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Get the tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+
+      # Trusted publishing needs npm 11.5.1: Node 24 has it, Node 22 has npm 10.
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Publish
+        run: npm publish ./*.tgz

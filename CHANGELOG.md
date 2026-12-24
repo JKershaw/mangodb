@@ -10,6 +10,15 @@ tracker; `docs/COMPATIBILITY.md` is the register of what MangoDB does and does n
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
+The code is the same as 0.3.1.
+
+### Changed
+
+- **Releases are built, tested and uploaded to npm by GitHub Actions**, from a version tag in this
+  repository, and approved by a maintainer. Earlier versions were published from a local machine.
+
 ## [0.3.1] - 2026-12-24
 
 ### Fixed
